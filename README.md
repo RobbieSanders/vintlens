@@ -1,2 +1,35 @@
-# vintlens
-Free, independent multiplatform Vivint security camera viewer for Smart TVs.
+# VintLens
+
+**Your home. Always in sight.**
+
+Independent, free, experimental Vivint camera viewer for smart TVs, developed by [@1TickRob](https://x.com/1TickRob). No ads or subscriptions. Not affiliated with, endorsed by, or supported by Vivint.
+
+## Android TV / Google TV
+
+Version 0.14 is the initial VintLens rebrand of the tested 0.13 application. Android 8.0 (API 26) or newer is required. Sign in to your own Vivint account, complete verification, create a PIN and view compatible local cameras. Your TV must be able to reach the local RTSP streams returned by your account.
+
+- Automatic camera discovery; SD/HD live video, audio and four-camera dashboard.
+- Remote-friendly navigation and docked or floating controls.
+- Local encrypted session, configurable PIN prompts and optional read-only event notifications.
+- No developer-operated analytics or video upload service. Native recorded playback is not implemented.
+
+## Platforms
+
+| Platform | Status |
+| --- | --- |
+| Android TV / Google TV | Original 0.13 verified on Sony Bravia Android 9; VintLens 0.14 build and device testing pending |
+| Fire OS (Android-based Fire TV) | Candidate; untested |
+| Samsung Tizen | Planned playback feasibility research |
+| LG webOS | Planned |
+| Roku | Planned |
+| Amazon Vega OS | Planned |
+
+Other operating systems do not run the Android APK. Streaming, notifications and installation methods may differ. No support is promised until verified on real hardware.
+
+## Install and develop
+
+See [installation](docs/install.md), [compatibility](docs/compatibility.md), [building](docs/building.md), and [platform roadmap](docs/roadmap.md). Public release distribution is not yet configured. The standalone Android source is under `android-tv/`.
+
+## Legal and safety
+
+Free of charge, provided as is without warranties to the extent allowed by law. Use only authorized accounts and cameras; follow service terms and applicable law. Not a substitute for official alarm monitoring, emergency response or critical security decisions. API access and compatibility can change without notice. See [third-party notices](android-tv/app/src/main/assets/licenses/THIRD-PARTY.txt). A complete redistribution and service-terms review remains pending before public release.
