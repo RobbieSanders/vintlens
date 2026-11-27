@@ -1,0 +1,4 @@
+Vivint API research: https://github.com/natekspencer/vivintpy (MIT, Nathan Spencer).
+LibVLC for Android 3.6.5: https://code.videolan.org/videolan/libvlcjni and https://code.videolan.org/videolan/vlc ; LGPL 2.1 text included. Native modules and transitive dependencies may carry additional licenses. See https://www.videolan.org/legal.html .
+OkHttp 4.12.0: https://github.com/square/okhttp ; Apache 2.0. Okio and Kotlin runtime are transitive dependencies; consult their upstream notices.
+These notices are not a complete audit of the exact APK's native dependencies. Review corresponding source and redistribution requirements before public distribution.
