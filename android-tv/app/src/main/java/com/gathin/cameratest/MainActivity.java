@@ -1077,7 +1077,7 @@ public final class MainActivity extends Activity {
                 toggle("Passive popup (do not interrupt remote controls)","passivePopup",false,null);
                 toggle("Live video preview (experimental, muted)","livePreview",false,null);
                 toggle("Automatically open highest-priority camera (experimental)","autoView",false,null);
-                root.addView(text("Preview and auto-open require a valid remembered PIN session. Passive popups have no remote actions. Test notification remains interactive.",13,MUTED));
+                root.addView(text("Preview and auto-open require a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
                 button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
                 button("Popup size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
                 toggle("Quiet hours","quietEnabled",false,null);
@@ -1089,6 +1089,10 @@ public final class MainActivity extends Activity {
                 root.addView(text("One alert at a time. Priority follows the current alarm mode. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
                 root.addView(text("Disarmed: doorbell > lingering > person > motion.\nArmed Stay: lingering > doorbell > person > motion.\nArmed Away: lingering > person > doorbell > motion.",13,MUTED));
                 button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
+                button("Test popup in 15 seconds",()->{
+                    if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
+                    status.setText(AlertService.test(this,allCameras.get(0).name,true)?"Test in 15 seconds. Open YouTube now.":"Could not start notification service.");
+                });
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
                 root.addView(text("Default: UTC. Enable only if diagnostic event times are offset from the Vivint app.",13,MUTED));

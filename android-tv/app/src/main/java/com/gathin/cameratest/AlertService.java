@@ -20,8 +20,9 @@ public final class AlertService extends Service {
     private final AlertWindow alertWindow=new AlertWindow();
     private VivintClient.Alert activeAlert;
     private SharedPreferences.OnSharedPreferenceChangeListener preferenceListener;
-    static boolean test(Context c,String camera){
-        Intent i=new Intent(c,AlertService.class).setAction(TEST).putExtra("camera",camera);
+    static boolean test(Context c,String camera){return test(c,camera,false);}
+    static boolean test(Context c,String camera,boolean delayed){
+        Intent i=new Intent(c,AlertService.class).setAction(TEST).putExtra("camera",camera).putExtra("delayed",delayed);
         try{c.startForegroundService(i);return true;}catch(RuntimeException ignored){return false;}
     }
     private void diagnostic(String result){
@@ -48,7 +49,7 @@ public final class AlertService extends Service {
     private SessionVault vault;
     private WindowManager windows;
     private View overlay;
-    private Runnable expiry;
+    private Runnable expiry,pendingTest;
     private BroadcastReceiver screenReceiver;
     static void start(Context c){
         try{c.startForegroundService(new Intent(c,AlertService.class));}catch(RuntimeException ignored){}
@@ -120,13 +121,21 @@ public final class AlertService extends Service {
         }
         if(test){
             String camera=i.getStringExtra("camera");
-            if(camera==null){diagnostic("No test camera supplied.");}
-            else if(!MainActivity.visible&&!awake()){diagnostic("TV is not interactive.");}
-            else if(activeAlert!=null&&!"test".equals(activeAlert.key))diagnostic("A real alert is already showing. Dismiss it before testing.");
-            else if(!showEvent(new VivintClient.Alert("test",camera,"Test notification","Demo",System.currentTimeMillis()))&&worker==null)stopSelf();
-            if(activeAlert==null&&worker==null)stopSelf();
+            if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}
+            if(i.getBooleanExtra("delayed",false)){
+                diagnostic("Test scheduled in 15 seconds; switch to YouTube now.");
+                pendingTest=()->{pendingTest=null;runTest(camera);};
+                ui.postDelayed(pendingTest,15000L);
+            }else runTest(camera);
         }
         return options.enabled()?START_STICKY:START_NOT_STICKY;
+    }
+    private void runTest(String camera){
+        if(camera==null)diagnostic("No test camera supplied.");
+        else if(!awake()||!vault.exists())diagnostic("TV or session is unavailable.");
+        else if(activeAlert!=null&&!"test".equals(activeAlert.key))diagnostic("A real alert is already showing. Dismiss it before testing.");
+        else showEvent(new VivintClient.Alert("test",camera,"Test notification","Demo",System.currentTimeMillis()));
+        if(activeAlert==null&&worker==null)stopSelf();
     }
     private boolean awake(){
         PowerManager power=getSystemService(PowerManager.class);
@@ -196,7 +205,9 @@ public final class AlertService extends Service {
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
             if(options.get("autoView",false)&&AlertWindow.priority(event.kind,event.arm)==4&&previewAuthorized()&&!MainActivity.visible){
-                try{open(event.camera).send();clearPopup();extras.record(event.kind,"Automatic live view requested");}catch(PendingIntent.CanceledException ignored){}
+                try{open(event.camera).send();extras.record(event.kind,"Automatic live view requested");
+                    ui.postDelayed(()->{if(MainActivity.visible&&activeAlert==event)clearPopup();},1500L);
+                }catch(PendingIntent.CanceledException ignored){}
             }
         }else extras.record(event.kind,"No notification surface available");
     }
@@ -335,7 +346,7 @@ public final class AlertService extends Service {
             GradientDrawable bg=new GradientDrawable();bg.setColor(0xff172130);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xff6e899e);box.setBackground(bg);
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(15);box.addView(heading);
             TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(18);box.addView(detail);
-            boolean interactive=!options.get("passivePopup",false)||"test".equals(a.key);
+            boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
             if(options.get("livePreview",false)&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
@@ -366,7 +377,7 @@ public final class AlertService extends Service {
             return true;
         }catch(RuntimeException e){hideOverlay();return false;}
     }
-    private void dismissPopup(){if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Dismissed or opened");clearPopup();if(worker==null)stopSelf();}
+    private void dismissPopup(){if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Dismissed or opened");clearPopup();if(worker==null)stopSelf();}
     private void clearPopup(){hideOverlay();nm().cancel(EVENT);activeAlert=null;}
     private void hideOverlay(){
         stopPreview();
@@ -376,7 +387,7 @@ public final class AlertService extends Service {
     @Override public void onDestroy(){
         running=false;monitoring=false;
         if(worker!=null){worker.shutdownNow();worker=null;}
-        clearPopup();previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
+        clearPopup();pendingTest=null;previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
         if(preferenceListener!=null)options.prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         if(screenReceiver!=null)try{unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}
         nm().cancel(EVENT);stopForeground(true);super.onDestroy();
