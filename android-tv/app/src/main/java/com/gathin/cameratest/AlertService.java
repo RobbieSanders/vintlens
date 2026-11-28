@@ -44,7 +44,7 @@ public final class AlertService extends Service {
     private static volatile boolean monitoring;
     static boolean monitoring(){return monitoring;}
     private SharedPreferences diagnostics(){return getSharedPreferences("alert_diagnostics",MODE_PRIVATE);}
-    private long nextPollAllowed;
+    private long nextPollAllowed,lastPollFinished=-1;
     private AlertPreferences options;
     private SessionVault vault;
     private WindowManager windows;
@@ -109,7 +109,7 @@ public final class AlertService extends Service {
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
             if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
-            if(!options.get("livePreview",false))stopPreview();
+            if(!options.previewEnabled())stopPreview();
         });
         options.prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
     }
@@ -130,7 +130,7 @@ public final class AlertService extends Service {
         if(options.enabled()&&worker==null){
             started=System.currentTimeMillis();running=true;monitoring=true;
             worker=Executors.newSingleThreadScheduledExecutor();
-            worker.scheduleWithFixedDelay(this::poll,0,30,TimeUnit.SECONDS);
+            worker.scheduleWithFixedDelay(this::pollIfDue,0,1,TimeUnit.SECONDS);
         }
         if(test){
             String camera=i.getStringExtra("camera");
@@ -155,21 +155,30 @@ public final class AlertService extends Service {
         KeyguardManager keyguard=getSystemService(KeyguardManager.class);
         return power!=null&&power.isInteractive()&&(keyguard==null||!keyguard.isKeyguardLocked());
     }
+    private void pollIfDue(){
+        if(!running)return;
+        long now=SystemClock.elapsedRealtime();
+        if(now<nextPollAllowed||!AlertTiming.due(lastPollFinished,now,options.pollSeconds()))return;
+        try{poll();}finally{lastPollFinished=SystemClock.elapsedRealtime();}
+    }
     private void poll(){
         if(!running)return;
         if(!options.enabled()||!vault.usable()){ui.post(this::stopSelf);return;}
-        if(!awake()||System.currentTimeMillis()<nextPollAllowed)return;
+        if(!awake())return;
         android.net.ConnectivityManager network=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
         if(network!=null&&network.getActiveNetwork()==null){diagnostics().edit().putString("pollState","Network unavailable; waiting to reconnect").apply();return;}
         try{
-            diagnostics().edit().putLong("lastAttempt",System.currentTimeMillis()).putString("pollState","Checking history").apply();
+            long requestedAt=System.currentTimeMillis(),requestStart=SystemClock.elapsedRealtime();
+            long previousSuccess=diagnostics().getLong("lastSuccess",0);
+            diagnostics().edit().putLong("lastAttempt",requestedAt).putString("pollState","Checking history").apply();
             VivintClient.AlertBatch batch=vault.use(client->client.alerts(options.get("historyLocalTime",false)));
+            long receivedAt=System.currentTimeMillis(),requestMs=SystemClock.elapsedRealtime()-requestStart;
             if(!running||!vault.exists())return;
-            SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report());
-            if(batch.stats.historyResponses>0)info.putLong("lastSuccess",System.currentTimeMillis());
+            SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report()).putLong("lastRequestMs",requestMs);
+            if(batch.stats.historyResponses>0)info.putLong("lastSuccess",receivedAt);
             info.putString("pollState",batch.stats.historyResponses==0?"No compatible history response":batch.stats.historyFailures>0?"Partial history response":"History retrieved").apply();
             if(batch.stats.historyResponses==0){backoff();return;}
-            failedPolls=0;nextPollAllowed=0;
+            if(batch.stats.historyFailures>0)backoff();else{failedPolls=0;nextPollAllowed=0;diagnostics().edit().putString("retryDelay","None").apply();}
             List<VivintClient.Alert> events=batch.events;
             events.sort(Comparator.comparingLong(a->a.time));
             VivintClient.Alert newest=null;
@@ -188,20 +197,20 @@ public final class AlertService extends Service {
                     +" · before start: "+beforeStart+" · blocked by settings: "+blocked+" · other eligible events grouped: "+Math.max(0,eligible-1)).apply();
             if(newest!=null){
                 VivintClient.Alert event=newest;
-                ui.post(()->deliverReal(event));
+                ui.post(()->deliverReal(event,requestedAt,receivedAt,requestMs,previousSuccess));
             }
         }catch(Exception e){
-            diagnostics().edit().putString("pollState","History request failed; retry with backoff").putInt("eligible",0).apply();
+            diagnostics().edit().putString("pollState",AlertTiming.rateLimited(e)?"Vivint rate limit; retry with backoff":"History request failed; retry with backoff").putInt("eligible",0).apply();
             backoff();
             if(!vault.exists())ui.post(this::stopSelf);
         }
     }
-    private void backoff(){failedPolls=Math.min(5,failedPolls+1);nextPollAllowed=System.currentTimeMillis()+Math.min(900000L,60000L*(1L<<failedPolls));}
+    private void backoff(){failedPolls=Math.min(5,failedPolls+1);long delay=AlertTiming.backoffMs(failedPolls);nextPollAllowed=SystemClock.elapsedRealtime()+delay;diagnostics().edit().putString("retryDelay","Backing off "+(delay/1000L)+" seconds").apply();}
     private static String alertPanel(VivintClient.Alert event){
         int separator=event.key.indexOf(':');
         return separator>0?event.key.substring(0,separator):null;
     }
-    private void deliverReal(VivintClient.Alert event){
+    private void deliverReal(VivintClient.Alert event,long requestedAt,long receivedAt,long requestMs,long previousSuccess){
         if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists())return;
         if(MainActivity.visible&&!MainActivity.foregroundAlertAllowed()){
             diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();extras.record(event.kind,"Withheld on locked screen");return;
@@ -219,12 +228,17 @@ public final class AlertService extends Service {
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
             long deliveryTime=System.currentTimeMillis();
             diagnostics().edit().putString("eventLatency",EventTimestamp.display(event.time)+" → "+EventTimestamp.display(deliveryTime)
-                +" · "+Math.max(0,(deliveryTime-event.time)/1000)+" seconds from event timestamp to notification submission").apply();
+                +" · "+Math.max(0,(deliveryTime-event.time)/1000)+" seconds from event timestamp to notification submission")
+                .putString("eventTiming","Event: "+EventTimestamp.display(event.time)+"\nPrevious successful history poll: "+EventTimestamp.display(previousSuccess)
+                    +"\nDetecting request began: "+EventTimestamp.display(requestedAt)+"\nHistory received: "+EventTimestamp.display(receivedAt)
+                    +" · "+requestMs+" ms request\nEvent age on receipt: "+Math.max(0,(receivedAt-event.time)/1000)+" seconds"
+                    +"\nReceipt to popup submission: "+Math.max(0,deliveryTime-receivedAt)+" ms").apply();
             diagnostics().edit().putString("autoViewState","Manual viewing only; camera opens when View live is selected").apply();
         }else extras.record(event.kind,"No notification surface available");
     }
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
+        if(!test)diagnostics().edit().putString("previewState","No preview started yet").putString("previewSource",options.previewMode()+(options.preferRecording()?" · recorded source unavailable; live fallback":"")).apply();
         long duration=options.durationFor(test)*1000L;
         closePopup("Replaced by a new popup");
         boolean granted=Settings.canDrawOverlays(this);
@@ -319,7 +333,7 @@ public final class AlertService extends Service {
                             ui.post(()->{
                                 if(generation!=previewGeneration)return;
                                 if(count>0){previewOutput=true;state.setText("Connecting video…");diagnostics().edit().putString("previewState","Video output reported; waiting for frames").apply();}
-                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){previewWorker.execute(()->vault.invalidateCameraInventory());stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){vault.invalidateCameraInventory();stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
                             });
                         });
                         previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;previewFallbackReported=false;
@@ -335,7 +349,7 @@ public final class AlertService extends Service {
                         ui.postDelayed(previewTimeout,20000L);
                         previewGuard=new Runnable(){public void run(){
                             if(generation!=previewGeneration)return;
-                            if(!previewAuthorized()||!options.get("livePreview",false)||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
+                            if(!previewAuthorized()||!options.previewEnabled()||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
                             updatePreviewProgress(event,state);
                             ui.postDelayed(this,1000);
                         }};
@@ -430,7 +444,10 @@ public final class AlertService extends Service {
             boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
-            if(options.get("livePreview",false)&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
+            if(options.preferRecording()&&!"test".equals(a.key)){
+                TextView fallback=new TextView(this);fallback.setText("Recording unavailable · Live fallback");fallback.setTextColor(0xffa8bdd0);fallback.setTextSize(11);box.addView(fallback);
+            }
+            if(options.previewEnabled()&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
                 preview=new org.videolan.libvlc.util.VLCVideoLayout(this);
                 preview.setFocusable(false);
                 int previewHeight=Math.min((width-dp(20))*9/16,Math.round(getResources().getDisplayMetrics().heightPixels*0.23f));

@@ -596,7 +596,7 @@ final class VivintClient {
             }
             JSONArray list;
             try{list=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");}
-            catch(Exception e){batch.stats.historyFailures++;continue;}
+            catch(Exception e){if(AlertTiming.rateLimited(e))throw e;batch.stats.historyFailures++;continue;}
             if(list==null){batch.stats.historyFailures++;continue;}
             batch.stats.historyResponses++;
             for(int j=0;j<list.length();j++){

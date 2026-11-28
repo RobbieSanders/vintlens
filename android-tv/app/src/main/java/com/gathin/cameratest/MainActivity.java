@@ -1075,7 +1075,10 @@ public final class MainActivity extends Activity {
                 button("Per-camera notifications",this::chooseAlertCameras);
                 toggle("Optional notification chime","chime",false,null);
                 toggle("Passive popup (no remote buttons; auto-dismiss only)","passivePopup",false,null);
-                toggle("Live video preview (experimental, muted)","livePreview",false,null);
+                button("Preview source: "+alerts.previewMode(),()->chooseAlertText("Notification preview source","previewMode",new String[]{AlertTiming.LIVE,AlertTiming.RECORDING,AlertTiming.TEXT}));
+                root.addView(text("Recorded playback is not available yet. Prefer recording currently uses a clearly labeled live fallback. Text only opens the notification without video.",13,MUTED));
+                button("Event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Seconds between history checks","pollSeconds",new String[]{"15","30","60"}));
+                root.addView(text("15 seconds: faster experimental checks. 30 or 60 seconds reduce API traffic. Requests never overlap and failures back off. Vivint may publish events late.",13,MUTED));
                 root.addView(text("Interactive popups offer Dismiss and View live. VintLens never opens a camera automatically. Interactive mode temporarily receives remote focus; enable passive mode only if you prefer a hands-free popup.",13,MUTED));
                 root.addView(text("Live preview requires a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
                 button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
@@ -1098,7 +1101,7 @@ public final class MainActivity extends Activity {
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
                 root.addView(text("Default: UTC. Enable only if diagnostic event times are offset from the Vivint app.",13,MUTED));
-                root.addView(text("Overlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")+" · Alerts poll about every 30 seconds.",13,MUTED));
+                root.addView(text("Overlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")+" · Alerts check history every "+alerts.pollSeconds()+" seconds after the previous request finishes.",13,MUTED));
                 break;
             case "Storage":
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
@@ -1116,7 +1119,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.24",22,WHITE));
+        root.addView(text("VintLens · Version 0.25",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1189,11 +1192,11 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
-                if("profile".equals(key))alerts.applyProfile(values[i]);else alerts.setText(key,values[i]);
+                if("profile".equals(key))alerts.applyProfile(values[i]);else if("previewMode".equals(key))alerts.previewMode(values[i]);else alerts.setText(key,values[i]);
                 d.dismiss();showSettings();
             }else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
@@ -1274,10 +1277,14 @@ public final class MainActivity extends Activity {
             +"\nPreview state: "+d.getString("previewState","None")
             +"\nAuto-open state: "+d.getString("autoViewState","None")
             +"\nEvent-to-notification latency: "+d.getString("eventLatency","None")
+            +"\n"+d.getString("eventTiming","No real event timing yet")
+            +"\nLast history request duration: "+d.getLong("lastRequestMs",0)+" ms"
+            +"\nRetry backoff: "+d.getString("retryDelay","None")
+            +"\nLast real preview source: "+d.getString("previewSource","None")
             +"\nQuiet hours currently: "+(alerts.quietNow()?"Active":"Inactive")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
             +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."
-            +"\nNormal polling: 30 seconds while TV is awake. Failed requests back off."
+            +"\nNormal polling: "+alerts.pollSeconds()+" seconds after the previous check completes, while TV is awake. Failed requests back off."
             +"\nCounts are from the existing panel history endpoint, not all Vivint recordings. No raw event data or account details are stored.";
         TextView details=text(report,15,WHITE);details.setPadding(dp(12),dp(8),dp(12),dp(8));
         ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(details);
