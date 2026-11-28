@@ -1074,7 +1074,7 @@ public final class MainActivity extends Activity {
                 button("Notification profile: "+alerts.profile(),()->chooseAlertText("Notification profile","profile",new String[]{"Casual","Balanced","Security"}));
                 button("Per-camera notifications",this::chooseAlertCameras);
                 toggle("Optional notification chime","chime",false,null);
-                toggle("Passive popup (do not interrupt remote controls)","passivePopup",false,null);
+                toggle("Passive popup (do not interrupt remote controls)","passivePopup",true,null);
                 toggle("Live video preview (experimental, muted)","livePreview",false,null);
                 toggle("Automatically open highest-priority camera (experimental)","autoView",false,null);
                 root.addView(text("Preview and auto-open require a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
@@ -1112,7 +1112,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.20",22,WHITE));
+        root.addView(text("VintLens · Version 0.21",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1264,6 +1264,10 @@ public final class MainActivity extends Activity {
             +"\nLast delivery: "+d.getString("delivery","None")
             +"\nPopup duration: "+durationLabel(alerts.durationSeconds())+" · one alert at a time"
             +"\nPriority decision: "+d.getString("priorityDecision","None")
+            +"\nLast popup opened: "+d.getString("popupOpened","None")
+            +"\nLast popup closed: "+d.getString("popupClosed","None")
+            +"\nWindow visibility callback: "+d.getString("windowVisibility","None")
+            +"\nPreview state: "+d.getString("previewState","None")
             +"\nQuiet hours currently: "+(alerts.quietNow()?"Active":"Inactive")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
             +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."

@@ -50,6 +50,9 @@ public final class AlertService extends Service {
     private WindowManager windows;
     private View overlay;
     private Runnable expiry,pendingTest;
+    private long popupShownAt;
+    private boolean previewOutput;
+    private Runnable previewTimeout;
     private BroadcastReceiver screenReceiver;
     static void start(Context c){
         try{c.startForegroundService(new Intent(c,AlertService.class));}catch(RuntimeException ignored){}
@@ -90,12 +93,12 @@ public final class AlertService extends Service {
         NotificationChannel events=new NotificationChannel(ALERT_CHANNEL,"Security alerts",NotificationManager.IMPORTANCE_HIGH);
         events.setSound(null,null);events.enableVibration(false);events.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         nm().createNotificationChannel(status);nm().createNotificationChannel(events);
-        screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){clearPopup();if(worker==null)stopSelf();}};
+        screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){closePopup("TV screen turned off");if(worker==null)stopSelf();}};
         IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
-            if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))clearPopup();
+            if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
             if(!options.get("livePreview",false))stopPreview();
         });
         options.prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
@@ -206,7 +209,7 @@ public final class AlertService extends Service {
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
             if(options.get("autoView",false)&&AlertWindow.priority(event.kind,event.arm)==4&&previewAuthorized()&&!MainActivity.visible){
                 try{open(event.camera).send();extras.record(event.kind,"Automatic live view requested");
-                    ui.postDelayed(()->{if(MainActivity.visible&&activeAlert==event)clearPopup();},1500L);
+                    ui.postDelayed(()->{if(MainActivity.visible&&activeAlert==event)closePopup("Automatic camera opened");},1500L);
                 }catch(PendingIntent.CanceledException ignored){}
             }
         }else extras.record(event.kind,"No notification surface available");
@@ -214,7 +217,7 @@ public final class AlertService extends Service {
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
         long duration=options.durationMs();
-        clearPopup();
+        closePopup("Replaced by a new popup");
         boolean granted=Settings.canDrawOverlays(this);
         boolean overlayShown=false;
         if(granted&&(test||options.get("overlay",false)))overlayShown=showOverlay(a);
@@ -238,8 +241,9 @@ public final class AlertService extends Service {
         boolean delivered=overlayShown||posted||toast;
         if(delivered&&options.get("chime",false))playChime();
         if(delivered){
-            activeAlert=a;
-            expiry=()->{if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Timed out");clearPopup();if(worker==null)stopSelf();};
+            activeAlert=a;popupShownAt=SystemClock.elapsedRealtime();
+            diagnostics().edit().putString("popupOpened",EventTimestamp.display(System.currentTimeMillis())+" · "+options.durationSeconds()+" seconds · "+(overlayShown?"overlay":posted?"system notification":"toast")).apply();
+            expiry=()->{if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Timed out");closePopup("Configured timeout elapsed");if(worker==null)stopSelf();};
             ui.postDelayed(expiry,duration);
         }
         if(!test)diagnostics().edit().putString("delivery",overlayShown?"Overlay submitted":posted?"System notification submitted":toast?"In-app toast submitted":"No popup submitted; check TV permissions").apply();
@@ -284,7 +288,7 @@ public final class AlertService extends Service {
                         ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching=1000","--no-video-title-show"));
                         previewVlc=new org.videolan.libvlc.LibVLC(this,args);
                         previewPlayer=new org.videolan.libvlc.MediaPlayer(previewVlc);
-                        previewPlayer.attachViews(layout,null,false,false);
+                        previewPlayer.attachViews(layout,null,false,true);
                         previewMedia=new org.videolan.libvlc.Media(previewVlc,android.net.Uri.parse(stream.address));
                         previewMedia.setHWDecoderEnabled(true,false);
                         previewMedia.addOption(":rtsp-tcp");previewMedia.addOption(":rtsp-user="+stream.username);
@@ -295,14 +299,23 @@ public final class AlertService extends Service {
                             int count=type==org.videolan.libvlc.MediaPlayer.Event.Vout?e.getVoutCount():0;
                             ui.post(()->{
                                 if(generation!=previewGeneration)return;
-                                if(count>0)state.setText("Live preview · Muted");
-                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){stopPreview();state.setText("Preview unavailable · Open camera to retry");}
+                                if(count>0){previewOutput=true;state.setText("Live preview · Muted");diagnostics().edit().putString("previewState","Video output reported (not proof of visible frames)").apply();}
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
                             });
                         });
+                        previewOutput=false;
+                        diagnostics().edit().putString("previewState","Connecting using TextureView").apply();
                         previewPlayer.play();
+                        previewTimeout=()->{
+                            if(generation==previewGeneration&&!previewOutput){
+                                stopPreview();state.setText("Preview unavailable · Open camera to retry");
+                                diagnostics().edit().putString("previewState","Video output startup timed out").apply();
+                            }
+                        };
+                        ui.postDelayed(previewTimeout,20000L);
                         previewGuard=new Runnable(){public void run(){
                             if(generation!=previewGeneration)return;
-                            if(!previewAuthorized()||!options.get("livePreview",false)||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");return;}
+                            if(!previewAuthorized()||!options.get("livePreview",false)||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
                             ui.postDelayed(this,1000);
                         }};
                         ui.postDelayed(previewGuard,1000);
@@ -313,6 +326,7 @@ public final class AlertService extends Service {
     }
     private void stopPreview(){
         previewGeneration++;
+        if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
         if(previewGuard!=null){ui.removeCallbacks(previewGuard);previewGuard=null;}
         if(previewPlayer!=null){
             try{previewPlayer.setEventListener(null);previewPlayer.stop();}catch(RuntimeException ignored){}
@@ -337,8 +351,13 @@ public final class AlertService extends Service {
         hideOverlay();
         try{
             LinearLayout box=new LinearLayout(this){
+                @Override protected void onWindowVisibilityChanged(int visibility){
+                    super.onWindowVisibilityChanged(visibility);
+                    if(overlay==this||overlay==null)diagnostics().edit().putString("windowVisibility",
+                        (visibility==View.VISIBLE?"Window reports visible":visibility==View.INVISIBLE?"Window reports invisible":"Window reports gone")+" · "+EventTimestamp.display(System.currentTimeMillis())).apply();
+                }
                 @Override public boolean dispatchKeyEvent(KeyEvent e){
-                    if(e.getKeyCode()==KeyEvent.KEYCODE_BACK){if(e.getAction()==KeyEvent.ACTION_UP){dismissPopup();}return true;}
+                    if(e.getKeyCode()==KeyEvent.KEYCODE_BACK){if(e.getAction()==KeyEvent.ACTION_UP){dismissPopup("Remote Back button");}return true;}
                     return super.dispatchKeyEvent(e);
                 }
             };
@@ -346,7 +365,7 @@ public final class AlertService extends Service {
             GradientDrawable bg=new GradientDrawable();bg.setColor(0xff172130);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xff6e899e);box.setBackground(bg);
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(15);box.addView(heading);
             TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(18);box.addView(detail);
-            boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
+            boolean interactive=!options.get("passivePopup",true)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
             if(options.get("livePreview",false)&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
@@ -356,9 +375,9 @@ public final class AlertService extends Service {
                 previewStatus=new TextView(this);previewStatus.setText("Connecting preview…");previewStatus.setTextColor(Color.WHITE);box.addView(previewStatus);
             }
             LinearLayout actions=new LinearLayout(this);
-            Button no=popupButton("Dismiss",false);no.setOnClickListener(v->dismissPopup());
+            Button no=popupButton("Dismiss",false);no.setOnClickListener(v->dismissPopup("Dismiss button"));
             Button yes=popupButton("View live",true);yes.setOnClickListener(v->{
-                dismissPopup();
+                dismissPopup("View live button");
                 try{open(a.camera).send();}catch(PendingIntent.CanceledException ignored){}
             });
             LinearLayout.LayoutParams noParams=new LinearLayout.LayoutParams(0,dp(44),1);noParams.setMargins(0,dp(10),dp(5),0);
@@ -366,7 +385,7 @@ public final class AlertService extends Service {
             actions.addView(no,noParams);actions.addView(yes,yesParams);
             if(interactive)box.addView(actions);
             int width="Small".equals(options.size())?280:"Large".equals(options.size())?440:360;
-            int flags=WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_SECURE;
+            int flags=WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
             if(!interactive)flags|=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(width),WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT);
@@ -377,7 +396,16 @@ public final class AlertService extends Service {
             return true;
         }catch(RuntimeException e){hideOverlay();return false;}
     }
-    private void dismissPopup(){if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Dismissed or opened");clearPopup();if(worker==null)stopSelf();}
+    private void dismissPopup(){dismissPopup("System notification dismiss");}
+    private void dismissPopup(String reason){
+        if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}
+        if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,reason);
+        closePopup(reason);if(worker==null)stopSelf();
+    }
+    private void closePopup(String reason){
+        if(activeAlert!=null)diagnostics().edit().putString("popupClosed",reason+" · after "+Math.max(0,(SystemClock.elapsedRealtime()-popupShownAt)/1000)+" seconds · "+EventTimestamp.display(System.currentTimeMillis())).apply();
+        clearPopup();
+    }
     private void clearPopup(){hideOverlay();nm().cancel(EVENT);activeAlert=null;}
     private void hideOverlay(){
         stopPreview();
@@ -387,7 +415,7 @@ public final class AlertService extends Service {
     @Override public void onDestroy(){
         running=false;monitoring=false;
         if(worker!=null){worker.shutdownNow();worker=null;}
-        clearPopup();pendingTest=null;previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
+        closePopup("Monitoring service stopped");pendingTest=null;previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
         if(preferenceListener!=null)options.prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         if(screenReceiver!=null)try{unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}
         nm().cancel(EVENT);stopForeground(true);super.onDestroy();
