@@ -1059,6 +1059,8 @@ public final class MainActivity extends Activity {
                 toggle("Interactive top-right popup","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
                 button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
                 button("Notification diagnostics",this::showNotificationDiagnostics);
+                toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
+                root.addView(text("Default: UTC. Enable only if diagnostic event times are offset from the Vivint app.",13,MUTED));
                 root.addView(text("Overlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")+" · Alerts poll about every 30 seconds.",13,MUTED));
                 break;
             case "Storage":
@@ -1075,7 +1077,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.15",22,WHITE));
+        root.addView(text("VintLens · Version 0.16",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1173,6 +1175,7 @@ public final class MainActivity extends Activity {
             +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
             +"\nLast delivery: "+d.getString("delivery","None")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
+            +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."
             +"\nNormal polling: 30 seconds while TV is awake. Failed requests back off."
             +"\nCounts are from the existing panel history endpoint, not all Vivint recordings. No raw event data or account details are stored.";
         TextView details=text(report,15,WHITE);details.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -1194,7 +1197,7 @@ public final class MainActivity extends Activity {
         overviewLoading=true;int g=generation;
         worker.execute(()->{
             try{
-                VivintClient.Overview value=vault.use(VivintClient::overview);
+                VivintClient.Overview value=vault.use(client->client.overview(alerts.get("historyLocalTime",false)));
                 ui.post(()->{
                     overviewLoading=false;if(!current(g))return;
                     boolean changed=overview==null||!sameHistory(overview,value);
@@ -1265,7 +1268,7 @@ public final class MainActivity extends Activity {
         busy=true;status.setText("Checking for a compatible Smart Drive…");int g=generation;
         worker.execute(()->{
             try{
-                VivintClient.Overview value=vault.use(VivintClient::overview);
+                VivintClient.Overview value=vault.use(client->client.overview(alerts.get("historyLocalTime",false)));
                 ui.post(()->{
                     if(!current(g)||!"settings".equals(screen))return;
                     busy=false;overview=value;overviewAt=SystemClock.elapsedRealtime();

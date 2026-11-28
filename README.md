@@ -6,7 +6,7 @@ Independent, free, experimental Vivint camera viewer for smart TVs, developed by
 
 ## Android TV / Google TV
 
-Version 0.15 adds experimental event diagnostics, person-seen recognition, separate person alerts and automatic activity refresh. Live camera playback on the developer's Sony was verified on 0.14; real event delivery and 0.15 device testing remain pending. Android 8.0 (API 26) or newer is required. Sign in to your own Vivint account, complete verification, create a PIN and view compatible local cameras. Your TV must be able to reach the local RTSP streams returned by your account.
+Version 0.16 adds timezone-free history timestamp parsing, a configurable timezone assumption and timestamp-format diagnostics, alongside 0.15's person alerts and automatic activity refresh. Live camera playback on the developer's Sony was verified on 0.14; real event delivery and 0.16 device testing remain pending. Android 8.0 (API 26) or newer is required. Sign in to your own Vivint account, complete verification, create a PIN and view compatible local cameras. Your TV must be able to reach the local RTSP streams returned by your account.
 
 - Automatic camera discovery; SD/HD live video, audio and four-camera dashboard.
 - Remote-friendly navigation and docked or floating controls.
@@ -17,7 +17,7 @@ Version 0.15 adds experimental event diagnostics, person-seen recognition, separ
 
 | Platform | Status |
 | --- | --- |
-| Android TV / Google TV | VintLens 0.14 verified by developer on Sony Bravia Android 9; 0.15 event testing pending |
+| Android TV / Google TV | VintLens 0.14 verified by developer on Sony Bravia Android 9; 0.16 event testing pending |
 | Fire OS (Android-based Fire TV) | Candidate; untested |
 | Samsung Tizen | Planned playback feasibility research |
 | LG webOS | Planned |

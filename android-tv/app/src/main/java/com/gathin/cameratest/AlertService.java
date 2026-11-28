@@ -123,7 +123,7 @@ public final class AlertService extends Service {
         if(!awake()||System.currentTimeMillis()<nextPollAllowed)return;
         try{
             diagnostics().edit().putLong("lastAttempt",System.currentTimeMillis()).putString("pollState","Checking history").apply();
-            VivintClient.AlertBatch batch=vault.use(VivintClient::alerts);
+            VivintClient.AlertBatch batch=vault.use(client->client.alerts(options.get("historyLocalTime",false)));
             if(!running||!vault.exists())return;
             SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report());
             if(batch.stats.historyResponses>0)info.putLong("lastSuccess",System.currentTimeMillis());

@@ -438,7 +438,17 @@ final class VivintClient {
         int received,recognized,unknown,invalidTime,unmatched,historyResponses,historyFailures;
         int iconFields,messageFields,deviceFields,contextFields;
         String lastKind="";
-        long lastEventTime=0;
+        long lastEventTime=0,latestReceived=0;
+        final Map<String,Integer> formats=new java.util.TreeMap<>();
+        String assumedZone="UTC";
+        int knownTypesBeforeTime=0;
+        void inspectTime(JSONObject event,long time,String kind,java.time.ZoneId zone){
+            assumedZone=zone.getId();
+            String format=EventTimestamp.format(event.optString("ts",""));
+            formats.put(format,formats.getOrDefault(format,0)+1);
+            if(kind!=null)knownTypesBeforeTime++;
+            if(time>latestReceived)latestReceived=time;
+        }
         void inspect(JSONObject event){
             received++;
             if(event==null)return;
@@ -456,16 +466,14 @@ final class VivintClient {
                 +"\nEvents received: "+received+" · recognized: "+recognized+" · unrecognized: "+unknown
                 +"\nInvalid timestamp: "+invalidTime+" · camera not matched: "+unmatched
                 +"\nFields present (counts): icon "+iconFields+", message "+messageFields+", device "+deviceFields+", context "+contextFields
-                +"\nLatest recognized type: "+(lastKind.isEmpty()?"None":lastKind);
+                +"\nTimestamp formats: "+formats+" · assumed zone: "+assumedZone
+                +"\nLatest received time (TV clock): "+EventTimestamp.display(latestReceived)
+                +"\nKnown types before time filtering: "+knownTypesBeforeTime
+                +"\nLatest recognized type: "+(lastKind.isEmpty()?"None":lastKind)+" · "+EventTimestamp.display(lastEventTime);
         }
     }
-    private static long eventTime(JSONObject event){
-        String raw=event.optString("ts","").trim();
-        try{
-            if(raw.matches("[0-9]{10}"))return Long.parseLong(raw)*1000L;
-            if(raw.matches("[0-9]{13}"))return Long.parseLong(raw);
-            return java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli();
-        }catch(Exception e){return -1;}
+    private static long eventTime(JSONObject event,java.time.ZoneId zone){
+        return EventTimestamp.parse(event.optString("ts",""),zone);
     }
     private static String eventDevice(JSONObject event){
         String name=event.optString("dn","").trim();
@@ -477,7 +485,8 @@ final class VivintClient {
         String arm="Unknown";boolean dvr,historyAvailable=true;final List<History> events=new ArrayList<>();
         final EventStats stats=new EventStats();
     }
-    Overview overview()throws Exception{
+    Overview overview(boolean localTime)throws Exception{
+        java.time.ZoneId zone=EventTimestamp.zone(localTime);
         Overview result=new Overview();
         JSONObject account=get(API+"/authuser",true),user=account.optJSONObject("u");
         JSONArray systems=user==null?null:user.optJSONArray("system");
@@ -504,9 +513,10 @@ final class VivintClient {
             result.stats.historyResponses++;
             for(int j=0;j<history.length();j++){
                 JSONObject event=history.optJSONObject(j);result.stats.inspect(event);if(event==null){result.stats.unknown++;continue;}
-                long time=eventTime(event);
-                if(time<=0){result.stats.invalidTime++;continue;}
+                long time=eventTime(event,zone);
                 String icon=event.optString("icon",""),kind=SecurityPolicy.kind(icon,event.optString("me",""));
+                result.stats.inspectTime(event,time,kind,zone);
+                if(time<=0){result.stats.invalidTime++;continue;}
                 if(kind==null){
                     if("armed_stay".equals(icon))kind="System armed stay";
                     else if("armed_away".equals(icon))kind="System armed away";
@@ -535,7 +545,8 @@ final class VivintClient {
         final List<Alert> events=new ArrayList<>();
         final EventStats stats=new EventStats();
     }
-    AlertBatch alerts() throws Exception {
+    AlertBatch alerts(boolean localTime) throws Exception {
+        java.time.ZoneId zone=EventTimestamp.zone(localTime);
         JSONObject account=get(API+"/authuser",true);
         JSONObject user=account.optJSONObject("u");
         JSONArray systems=user==null?null:user.optJSONArray("system");
@@ -573,9 +584,10 @@ final class VivintClient {
             for(int j=0;j<list.length();j++){
                 JSONObject event=list.optJSONObject(j);batch.stats.inspect(event);
                 if(event==null){batch.stats.unknown++;continue;}
-                long time=eventTime(event);
-                if(time<=0){batch.stats.invalidTime++;continue;}
+                long time=eventTime(event,zone);
                 String kind=SecurityPolicy.kind(event.optString("icon",""),event.optString("me",""));
+                batch.stats.inspectTime(event,time,kind,zone);
+                if(time<=0){batch.stats.invalidTime++;continue;}
                 if(kind==null){batch.stats.unknown++;continue;}
                 batch.stats.recognized(kind,time);
                 String device=eventDevice(event).toLowerCase(Locale.ROOT);
