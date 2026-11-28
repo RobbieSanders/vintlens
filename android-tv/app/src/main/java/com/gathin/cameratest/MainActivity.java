@@ -1076,7 +1076,9 @@ public final class MainActivity extends Activity {
                 toggle("Optional notification chime","chime",false,null);
                 toggle("Passive popup (do not interrupt remote controls)","passivePopup",true,null);
                 toggle("Live video preview (experimental, muted)","livePreview",false,null);
-                toggle("Automatically open highest-priority camera (experimental)","autoView",false,null);
+                toggle("Automatically open highest-priority camera after preview (experimental)","autoView",false,null);
+                button("Automatic opening delay: "+alerts.autoViewDelaySeconds()+" seconds",()->chooseAlertText("Seconds of live preview before automatic opening","autoViewDelay",new String[]{"5","10","15","30"}));
+                root.addView(text("Automatic opening waits for a working live preview. If preview frames cannot be verified, it stays in popup mode.",13,MUTED));
                 root.addView(text("Preview and auto-open require a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
                 button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
                 button("Popup size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
@@ -1112,7 +1114,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.21",22,WHITE));
+        root.addView(text("VintLens · Version 0.22",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1185,7 +1187,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1268,6 +1270,8 @@ public final class MainActivity extends Activity {
             +"\nLast popup closed: "+d.getString("popupClosed","None")
             +"\nWindow visibility callback: "+d.getString("windowVisibility","None")
             +"\nPreview state: "+d.getString("previewState","None")
+            +"\nAuto-open state: "+d.getString("autoViewState","None")
+            +"\nEvent-to-notification latency: "+d.getString("eventLatency","None")
             +"\nQuiet hours currently: "+(alerts.quietNow()?"Active":"Inactive")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
             +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."

@@ -12,6 +12,10 @@ final class AlertPreferences {
     int durationSeconds(){return AlertWindow.durationSeconds(prefs.getInt("popupDuration",AlertWindow.DEFAULT_SECONDS));}
     long durationMs(){return durationSeconds()*1000L;}
     void durationSeconds(int value){prefs.edit().putInt("popupDuration",AlertWindow.durationSeconds(value)).apply();}
+    int autoViewDelaySeconds(){
+        try{int seconds=Integer.parseInt(prefs.getString("autoViewDelay","15"));return seconds==5||seconds==10||seconds==15||seconds==30?seconds:15;}
+        catch(RuntimeException ignored){return 15;}
+    }
     String position(){return prefs.getString("popupPosition","Top right");}
     String size(){return prefs.getString("popupSize","Medium");}
     String profile(){return prefs.getString("profile","Custom");}

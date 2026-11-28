@@ -52,6 +52,8 @@ public final class AlertService extends Service {
     private Runnable expiry,pendingTest;
     private long popupShownAt;
     private boolean previewOutput;
+    private long previewReadySince,lastPreviewFrames,lastPreviewFrameAt;
+    private boolean autoOpenRequested;
     private Runnable previewTimeout;
     private BroadcastReceiver screenReceiver;
     static void start(Context c){
@@ -207,11 +209,11 @@ public final class AlertService extends Service {
             extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted");
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
-            if(options.get("autoView",false)&&AlertWindow.priority(event.kind,event.arm)==4&&previewAuthorized()&&!MainActivity.visible){
-                try{open(event.camera).send();extras.record(event.kind,"Automatic live view requested");
-                    ui.postDelayed(()->{if(MainActivity.visible&&activeAlert==event)closePopup("Automatic camera opened");},1500L);
-                }catch(PendingIntent.CanceledException ignored){}
-            }
+            long deliveryTime=System.currentTimeMillis();
+            diagnostics().edit().putString("eventLatency",EventTimestamp.display(event.time)+" → "+EventTimestamp.display(deliveryTime)
+                +" · "+Math.max(0,(deliveryTime-event.time)/1000)+" seconds from event timestamp to notification submission").apply();
+            diagnostics().edit().putString("autoViewState",options.get("autoView",false)&&AlertWindow.priority(event.kind,event.arm)==4
+                ?"Waiting for confirmed preview frames; no automatic opening if preview is unavailable":"Automatic opening not selected for this event").apply();
         }else extras.record(event.kind,"No notification surface available");
     }
     private boolean showEvent(VivintClient.Alert a){
@@ -303,7 +305,7 @@ public final class AlertService extends Service {
                                 if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
                             });
                         });
-                        previewOutput=false;
+                        previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;
                         diagnostics().edit().putString("previewState","Connecting using TextureView").apply();
                         previewPlayer.play();
                         previewTimeout=()->{
@@ -316,6 +318,7 @@ public final class AlertService extends Service {
                         previewGuard=new Runnable(){public void run(){
                             if(generation!=previewGeneration)return;
                             if(!previewAuthorized()||!options.get("livePreview",false)||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
+                            updatePreviewProgress(event,state);
                             ui.postDelayed(this,1000);
                         }};
                         ui.postDelayed(previewGuard,1000);
@@ -324,8 +327,59 @@ public final class AlertService extends Service {
             }catch(Exception e){ui.post(()->{if(generation==previewGeneration)state.setText("Preview unavailable");});}
         });
     }
+    private long displayedPreviewFrames(){
+        if(previewMedia==null)return -1;
+        try{
+            Object stats=previewMedia.getClass().getMethod("getStats").invoke(previewMedia);
+            if(stats==null)return 0;
+            return ((Number)stats.getClass().getField("displayedPictures").get(stats)).longValue();
+        }catch(Exception|LinkageError e){return -1;}
+    }
+    private void updatePreviewProgress(VivintClient.Alert event,TextView state){
+        if(activeAlert!=event||overlay==null||autoOpenRequested)return;
+        long now=SystemClock.elapsedRealtime(),frames=displayedPreviewFrames();
+        if(frames>lastPreviewFrames&&frames>0){
+            lastPreviewFrames=frames;lastPreviewFrameAt=now;
+            if(previewReadySince==0){
+                previewReadySince=now;
+                diagnostics().edit().putString("previewState","Displayed-picture counter advancing").apply();
+            }
+        }
+        if(frames>=0&&previewReadySince>0&&now-lastPreviewFrameAt>4000L){
+            previewReadySince=0;
+            state.setText("Preview buffering…");
+        }
+        boolean autoEligible=!"test".equals(event.key)&&options.get("autoView",false)
+            &&AlertWindow.priority(event.kind,event.arm)==4&&options.enabled()&&options.matches(event)
+            &&previewAuthorized()&&!MainActivity.visible;
+        if(!autoEligible){if(previewReadySince>0)state.setText("Live preview · Muted");return;}
+        if(frames<0){
+            diagnostics().edit().putString("autoViewState","Automatic opening withheld: frame statistics unavailable").apply();
+            return;
+        }
+        if(previewReadySince==0||!previewOutput||overlay.getWindowVisibility()!=View.VISIBLE)return;
+        long remaining=options.autoViewDelaySeconds()*1000L-(now-previewReadySince);
+        if(remaining>0){
+            long seconds=(remaining+999L)/1000L;
+            state.setText("Live preview · Opening in "+seconds+"s");
+            diagnostics().edit().putString("autoViewState","Preview frames reported · countdown "+seconds+"s").apply();
+            return;
+        }
+        if(now-lastPreviewFrameAt>2500L)return;
+        autoOpenRequested=true;
+        try{
+            open(event.camera).send();
+            extras.record(event.kind,"Automatic live view requested after preview");
+            diagnostics().edit().putString("autoViewState","Automatic opening requested after preview countdown").apply();
+            ui.postDelayed(()->{if(MainActivity.visible&&activeAlert==event)closePopup("Automatic camera opened after preview");},1500L);
+        }catch(PendingIntent.CanceledException e){
+            state.setText("Live preview · Open camera manually");
+            diagnostics().edit().putString("autoViewState","Automatic opening failed; popup retained").apply();
+        }
+    }
     private void stopPreview(){
         previewGeneration++;
+        previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
         if(previewGuard!=null){ui.removeCallbacks(previewGuard);previewGuard=null;}
         if(previewPlayer!=null){
