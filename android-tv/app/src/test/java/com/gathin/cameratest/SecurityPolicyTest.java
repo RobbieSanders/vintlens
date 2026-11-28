@@ -31,6 +31,14 @@ public class SecurityPolicyTest {
         assertFalse(SecurityPolicy.permitted("Person seen","Unknown",true,true,true,true,true,true,true));
         assertFalse(SecurityPolicy.permitted("Motion detected","Disarmed",true,true,true,true,true,false,true));
     }
+    @Test public void recognizesDoorbellWordingFromOfficialApp(){
+        assertEquals("Doorbell pressed",SecurityPolicy.kind("","Someone rang your Doorbell"));
+        assertEquals("Doorbell pressed",SecurityPolicy.kind("","Someone rang the doorbell"));
+        assertEquals("Doorbell pressed",SecurityPolicy.kind("doorbell_rung",""));
+        assertNull(SecurityPolicy.kind("","Doorbell battery low"));
+        assertEquals("Doorbell-related",SecurityPolicy.unknownEventCategory("","Doorbell battery low"));
+        assertEquals("Other",SecurityPolicy.unknownEventCategory("","Private arbitrary name"));
+    }
     @Test public void explicitEventAndAlarmFilters(){
         assertEquals("Person lingering",SecurityPolicy.kind("person_lingering",""));
         assertNull(SecurityPolicy.kind("armed_stay","Smart Deter enabled"));

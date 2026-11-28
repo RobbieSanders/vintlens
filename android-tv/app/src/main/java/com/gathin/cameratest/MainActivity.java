@@ -1077,7 +1077,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.16",22,WHITE));
+        root.addView(text("VintLens · Version 0.17",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1173,6 +1173,7 @@ public final class MainActivity extends Activity {
             +"\nLast successful sync: "+(success==0?"Never":android.text.format.DateFormat.format("MMM d h:mm:ss a",success))
             +"\n"+d.getString("pollReport","No event counts yet")
             +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
+            +"\n"+d.getString("filterReport","No filter counts yet")
             +"\nLast delivery: "+d.getString("delivery","None")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
             +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."

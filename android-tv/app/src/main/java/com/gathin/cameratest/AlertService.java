@@ -132,17 +132,21 @@ public final class AlertService extends Service {
             List<VivintClient.Alert> events=batch.events;
             events.sort(Comparator.comparingLong(a->a.time));
             VivintClient.Alert newest=null;
-            int eligible=0;
+            int eligible=0,duplicates=0,beforeStart=0,blocked=0,cooled=0;
             for(VivintClient.Alert a:events){
-                if(!seen.add(a.key))continue;
-                if(a.time>=started && options.matches(a)){
-                    String key=a.camera+":"+a.kind;
-                    long last=cooldown.getOrDefault(key,0L);
-                    if(a.time-last>=90000L){newest=a;eligible++;}
-                }
+                if(!seen.add(a.key)){duplicates++;continue;}
+                if(a.time<started){beforeStart++;continue;}
+                if(!options.matches(a)){blocked++;continue;}
+                String key=a.camera+":"+a.kind;
+                long last=cooldown.getOrDefault(key,0L);
+                if(!"Doorbell pressed".equals(a.kind)&&a.time-last<90000L){cooled++;continue;}
+                eligible++;
+                if(newest==null||"Doorbell pressed".equals(a.kind)||!"Doorbell pressed".equals(newest.kind))newest=a;
             }
             while(seen.size()>300){Iterator<String> it=seen.iterator();it.next();it.remove();}
-            diagnostics().edit().putInt("eligible",eligible).apply();
+            diagnostics().edit().putInt("eligible",eligible)
+                .putString("filterReport","Recent matched: "+events.size()+" · duplicates: "+duplicates
+                    +" · before start: "+beforeStart+" · blocked by settings: "+blocked+" · cooldown: "+cooled).apply();
             if(newest!=null){
                 VivintClient.Alert event=newest;
                 cooldown.put(event.camera+":"+event.kind,event.time);

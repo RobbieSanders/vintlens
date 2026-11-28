@@ -442,7 +442,18 @@ final class VivintClient {
         long lastEventTime=0,latestReceived=0;
         final Map<String,Integer> formats=new java.util.TreeMap<>();
         String assumedZone="UTC";
-        int knownTypesBeforeTime=0;
+        int knownTypesBeforeTime=0,tooOld=0,future=0;
+        long lastUnknownTime=0;
+        String lastUnknownCategory="";
+        final Map<String,Integer> recognizedTypes=new java.util.TreeMap<>();
+        final Map<String,Integer> unknownCategories=new java.util.TreeMap<>();
+        void unrecognized(JSONObject event,long time){
+            unknown++;
+            if(event==null)return;
+            String category=SecurityPolicy.unknownEventCategory(event.optString("icon",""),event.optString("me",""));
+            unknownCategories.put(category,unknownCategories.getOrDefault(category,0)+1);
+            if(time>=lastUnknownTime){lastUnknownTime=time;lastUnknownCategory=category;}
+        }
         void inspectTime(JSONObject event,long time,String kind,java.time.ZoneId zone){
             assumedZone=zone.getId();
             String format=EventTimestamp.format(event.optString("ts",""));
@@ -460,6 +471,7 @@ final class VivintClient {
         }
         void recognized(String kind,long time){
             recognized++;
+            recognizedTypes.put(kind,recognizedTypes.getOrDefault(kind,0)+1);
             if(time>=lastEventTime){lastEventTime=time;lastKind=kind;}
         }
         String report(){
@@ -470,7 +482,11 @@ final class VivintClient {
                 +"\nTimestamp formats: "+formats+" · assumed zone: "+assumedZone
                 +"\nLatest received time (TV clock): "+EventTimestamp.display(latestReceived)
                 +"\nKnown types before time filtering: "+knownTypesBeforeTime
-                +"\nLatest recognized type: "+(lastKind.isEmpty()?"None":lastKind)+" · "+EventTimestamp.display(lastEventTime);
+                +"\nLatest recognized type: "+(lastKind.isEmpty()?"None":lastKind)+" · "+EventTimestamp.display(lastEventTime)
+                +"\nRecognized types: "+recognizedTypes
+                +"\nUnrecognized categories: "+unknownCategories
+                +"\nLatest unrecognized: "+(lastUnknownCategory.isEmpty()?"None":lastUnknownCategory)+" · "+EventTimestamp.display(lastUnknownTime)
+                +"\nOutside alert time window: old "+tooOld+", future "+future;
         }
     }
     private static long eventTime(JSONObject event,java.time.ZoneId zone){
@@ -522,7 +538,7 @@ final class VivintClient {
                     if("armed_stay".equals(icon))kind="System armed stay";
                     else if("armed_away".equals(icon))kind="System armed away";
                     else if("disarmed".equals(icon))kind="System disarmed";
-                    else {result.stats.unknown++;continue;}
+                    else {result.stats.unrecognized(event,time);continue;}
                 }
                 result.stats.recognized(kind,time);
                 String camera=eventDevice(event);
@@ -553,7 +569,6 @@ final class VivintClient {
         JSONArray systems=user==null?null:user.optJSONArray("system");
         if(systems==null)throw new Exception("No compatible panels.");
         AlertBatch batch=new AlertBatch();
-        long now=System.currentTimeMillis();
         for(int i=0;i<systems.length();i++){
             JSONObject summary=systems.optJSONObject(i);
             if(summary==null)continue;
@@ -589,12 +604,14 @@ final class VivintClient {
                 String kind=SecurityPolicy.kind(event.optString("icon",""),event.optString("me",""));
                 batch.stats.inspectTime(event,time,kind,zone);
                 if(time<=0){batch.stats.invalidTime++;continue;}
-                if(kind==null){batch.stats.unknown++;continue;}
+                if(kind==null){batch.stats.unrecognized(event,time);continue;}
                 batch.stats.recognized(kind,time);
                 String device=eventDevice(event).toLowerCase(Locale.ROOT);
                 String name=names.get(device);
                 if(name==null){batch.stats.unmatched++;continue;}
-                if(time>now+5000||now-time>300000L)continue;
+                long now=System.currentTimeMillis();
+                if(time>now+5000){batch.stats.future++;continue;}
+                if(now-time>300000L){batch.stats.tooOld++;continue;}
                 batch.events.add(new Alert(panel+":"+time+":"+device+":"+kind,name,kind,arms.get(device),time));
             }
         }

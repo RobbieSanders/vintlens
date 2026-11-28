@@ -22,10 +22,18 @@ final class SecurityPolicy {
     static String kind(String icon,String message){
         String text=(icon+" "+message).toLowerCase(Locale.ROOT).replace('_',' ').replace('-',' ');
         if(text.contains("lingering")||text.contains("loitering")||text.contains("person linger")||text.contains("person loiter"))return "Person lingering";
-        if(text.contains("doorbell pressed")||text.contains("doorbell rang")||text.contains("doorbell ring")||text.contains("doorbell press")||text.contains("doorbell button pressed")||text.contains("doorbell button press"))return "Doorbell pressed";
+        if(text.contains("doorbell pressed")||text.contains("doorbell rang")||text.contains("doorbell ring")||text.contains("doorbell press")||text.contains("doorbell button pressed")||text.contains("doorbell button press")||text.contains("rang your doorbell")||text.contains("rang the doorbell")||text.contains("pressed your doorbell")||text.contains("pressed the doorbell")||text.contains("doorbell was rung")||text.contains("doorbell was pressed")||text.contains("doorbell rung"))return "Doorbell pressed";
         if(text.contains("person seen")||text.contains("person detected")||text.contains("person detection"))return "Person seen";
         if(text.contains("motion detected")||text.contains("camera motion")||text.contains("motion seen"))return "Motion detected";
         return null;
+    }
+    static String unknownEventCategory(String icon,String message){
+        String text=(icon+" "+message).toLowerCase(Locale.ROOT).replace('_',' ').replace('-',' ');
+        if(text.contains("doorbell"))return "Doorbell-related";
+        if(text.contains("motion")||text.contains("person")||text.contains("visitor")||text.contains("camera"))return "Camera-related";
+        if(text.contains("armed")||text.contains("disarm")||text.contains("alarm"))return "Alarm-related";
+        if(text.contains("door")||text.contains("lock")||text.contains("sensor"))return "Sensor-related";
+        return "Other";
     }
     static boolean permitted(String kind,String arm,boolean stay,boolean away,boolean disarmed,boolean lingering,boolean doorbell,boolean motion){
         return permitted(kind,arm,stay,away,disarmed,lingering,doorbell,motion,motion);
