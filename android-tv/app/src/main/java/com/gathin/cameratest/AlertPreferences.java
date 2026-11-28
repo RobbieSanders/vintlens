@@ -9,6 +9,9 @@ final class AlertPreferences {
     boolean get(String key,boolean fallback){return prefs.getBoolean(key,fallback);}
     void put(String key,boolean value){prefs.edit().putBoolean(key,value).apply();}
     boolean enabled(){return get("enabled",false);}
+    int durationSeconds(){return AlertWindow.durationSeconds(prefs.getInt("popupDuration",AlertWindow.DEFAULT_SECONDS));}
+    long durationMs(){return durationSeconds()*1000L;}
+    void durationSeconds(int value){prefs.edit().putInt("popupDuration",AlertWindow.durationSeconds(value)).apply();}
     boolean matches(VivintClient.Alert a){
         if(get("dnd",false))return false;
         return SecurityPolicy.permitted(a.kind,a.arm,get("stay",true),get("away",true),get("disarmed",false),

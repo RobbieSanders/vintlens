@@ -24,11 +24,16 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
     static volatile boolean visible=false;
     private static java.lang.ref.WeakReference<MainActivity> foreground=new java.lang.ref.WeakReference<>(null);
-    static boolean foregroundAlert(String kind){
+    static boolean foregroundAlertAllowed(){
         MainActivity a=foreground.get();
         if(a==null||!visible||a.stopped||a.isFinishing()||a.isDestroyed()||!a.unlockedScreen()
             ||"settingsPin".equals(a.screen)||"changePin".equals(a.screen)
             ||a.sessionUntil<=System.currentTimeMillis()||a.viewUntil<=System.currentTimeMillis())return false;
+        return true;
+    }
+    static boolean foregroundAlert(String kind){
+        MainActivity a=foreground.get();
+        if(a==null||!foregroundAlertAllowed())return false;
         Toast.makeText(a,"VintLens: "+kind,Toast.LENGTH_LONG).show();
         return true;
     }
@@ -1057,6 +1062,8 @@ public final class MainActivity extends Activity {
                 toggle("Person seen / person detection","person",alerts.get("motion",false),null);
                 root.addView(text("TV alerts use events already recorded in Vivint history. Phone push notifications can be off, but the camera must still generate a compatible event. These switches do not change your Vivint camera settings.",14,MUTED));
                 toggle("Interactive top-right popup","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
+                button("Popup duration: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
+                root.addView(text("One alert at a time. Doorbell > lingering > person > motion. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
                 button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
@@ -1077,7 +1084,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.17",22,WHITE));
+        root.addView(text("VintLens · Version 0.18",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1148,6 +1155,19 @@ public final class MainActivity extends Activity {
             securityPrefs().edit().putInt("hours",hours[index]).apply();dialog.dismiss();grantAfterPin(sessionUntil);showSettings();
         }).setNegativeButton("Cancel",null).show();
     }
+    private String durationLabel(int seconds){return seconds<60?seconds+" seconds":seconds==60?"1 minute":(seconds/60)+" minutes";}
+    private void choosePopupDuration(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        int[] values={15,30,60,120,180,300};
+        String[] labels=new String[values.length];
+        int selected=0;
+        for(int i=0;i<values.length;i++){labels[i]=durationLabel(values[i]);if(values[i]==alerts.durationSeconds())selected=i;}
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Popup duration")
+            .setSingleChoiceItems(labels,selected,(dialog,index)->{
+                if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime()){dialog.dismiss();return;}
+                alerts.durationSeconds(values[index]);dialog.dismiss();showSettings();
+            }).setNegativeButton("Cancel",null).show();
+    }
     private void testNotification(){
         if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
         final int request=++testRequest;
@@ -1175,6 +1195,8 @@ public final class MainActivity extends Activity {
             +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
             +"\n"+d.getString("filterReport","No filter counts yet")
             +"\nLast delivery: "+d.getString("delivery","None")
+            +"\nPopup duration: "+durationLabel(alerts.durationSeconds())+" · one alert at a time"
+            +"\nPriority decision: "+d.getString("priorityDecision","None")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
             +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."
             +"\nNormal polling: 30 seconds while TV is awake. Failed requests back off."
