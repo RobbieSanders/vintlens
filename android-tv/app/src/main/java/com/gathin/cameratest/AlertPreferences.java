@@ -11,6 +11,8 @@ final class AlertPreferences {
     boolean enabled(){return get("enabled",false);}
     int durationSeconds(){return AlertWindow.durationSeconds(prefs.getInt("popupDuration",AlertWindow.DEFAULT_SECONDS));}
     long durationMs(){return durationSeconds()*1000L;}
+    int testDurationSeconds(){try{return AlertWindow.durationSeconds(Integer.parseInt(prefs.getString("testDuration","60")));}catch(RuntimeException e){return 60;}}
+    int durationFor(boolean test){return test?testDurationSeconds():durationSeconds();}
     void durationSeconds(int value){prefs.edit().putInt("popupDuration",AlertWindow.durationSeconds(value)).apply();}
     int autoViewDelaySeconds(){
         try{int seconds=Integer.parseInt(prefs.getString("autoViewDelay","15"));return seconds==5||seconds==10||seconds==15||seconds==30?seconds:15;}

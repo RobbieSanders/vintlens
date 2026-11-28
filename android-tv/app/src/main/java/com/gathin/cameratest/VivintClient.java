@@ -443,6 +443,7 @@ final class VivintClient {
         final Map<String,Integer> formats=new java.util.TreeMap<>();
         String assumedZone="UTC";
         int knownTypesBeforeTime=0,tooOld=0,future=0;
+        final RecordingFields recordingFields=new RecordingFields();
         long lastUnknownTime=0;
         String lastUnknownCategory="";
         final Map<String,Integer> recognizedTypes=new java.util.TreeMap<>();
@@ -541,6 +542,7 @@ final class VivintClient {
                     else {result.stats.unrecognized(event,time);continue;}
                 }
                 result.stats.recognized(kind,time);
+                if(!kind.startsWith("System "))result.stats.recordingFields.inspect(event,kind);
                 String camera=eventDevice(event);
                 result.events.add(new History(kind,camera,time));
             }
@@ -606,6 +608,7 @@ final class VivintClient {
                 if(time<=0){batch.stats.invalidTime++;continue;}
                 if(kind==null){batch.stats.unrecognized(event,time);continue;}
                 batch.stats.recognized(kind,time);
+                batch.stats.recordingFields.inspect(event,kind);
                 String device=eventDevice(event).toLowerCase(Locale.ROOT);
                 String name=names.get(device);
                 if(name==null){batch.stats.unmatched++;continue;}

@@ -1088,6 +1088,8 @@ public final class MainActivity extends Activity {
                 toggle("Allow highest-priority event during quiet hours","quietOverride",false,null);
                 button("Notification history",this::showAlertHistory);
                 button("Popup duration: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
+                button("Test popup duration: "+durationLabel(alerts.testDurationSeconds()),()->chooseAlertText("Test duration (seconds)","testDuration",new String[]{"15","30","60","120","180","300"}));
+                button("Dismiss active popup",()->AlertService.dismiss(this));
                 root.addView(text("One alert at a time. Priority follows the current alarm mode. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
                 root.addView(text("Disarmed: doorbell > lingering > person > motion.\nArmed Stay: lingering > doorbell > person > motion.\nArmed Away: lingering > person > doorbell > motion.",13,MUTED));
                 button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
@@ -1103,6 +1105,7 @@ public final class MainActivity extends Activity {
             case "Storage":
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 button("Smart Drive compatibility",this::showRecordingStatus);
+                button("Event recording capability report",this::showEventRecordingReport);
                 root.addView(text("Recorded playback is not yet implemented.",14,MUTED));break;
             case "Account":
                 long days=Math.max(1,(sessionUntil-System.currentTimeMillis()+86399999L)/86400000L);
@@ -1114,7 +1117,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.22",22,WHITE));
+        root.addView(text("VintLens · Version 0.23",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1187,7 +1190,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1357,6 +1360,23 @@ public final class MainActivity extends Activity {
             if(displayed==0)root.addView(text("No matching events in the available history.",15,MUTED));
         }
         button("Back to cameras",this::showGrid);
+    }
+    private void showEventRecordingReport(){
+        if(busy||!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        busy=true;status.setText("Inspecting recent camera event metadata…");int g=generation;
+        worker.execute(()->{
+            try{
+                VivintClient.Overview value=vault.use(client->client.overview(alerts.get("historyLocalTime",false)));
+                String report=value.stats.recordingFields.report();
+                ui.post(()->{
+                    if(!current(g)||!"settings".equals(screen))return;
+                    busy=false;TextView details=text(report,15,WHITE);details.setPadding(dp(12),dp(8),dp(12),dp(8));
+                    ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(details);
+                    protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Event recording capability report").setView(scroll).setPositiveButton("Close",null).show();
+                    status.setText("Event recording capability report ready.");
+                });
+            }catch(Exception e){ui.post(()->{if(current(g)&&"settings".equals(screen)){busy=false;status.setText("Event metadata unavailable. Try again later.");}});}
+        });
     }
     private void showRecordingDiagnostics(){
         if(busy)return;

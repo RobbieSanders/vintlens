@@ -50,7 +50,9 @@ public final class AlertService extends Service {
     private WindowManager windows;
     private View overlay;
     private Runnable expiry,pendingTest;
-    private long popupShownAt;
+    private long popupShownAt,popupDeadline;
+    private TextView popupCountdown;
+    private Runnable countdownTick;
     private boolean previewOutput;
     private long previewReadySince,lastPreviewFrames,lastPreviewFrameAt;
     private boolean autoOpenRequested;
@@ -58,6 +60,9 @@ public final class AlertService extends Service {
     private BroadcastReceiver screenReceiver;
     static void start(Context c){
         try{c.startForegroundService(new Intent(c,AlertService.class));}catch(RuntimeException ignored){}
+    }
+    static void dismiss(Context c){
+        try{c.startService(new Intent(c,AlertService.class).setAction(DISMISS));}catch(RuntimeException ignored){}
     }
     static void stop(Context c){
         c.stopService(new Intent(c,AlertService.class));
@@ -113,7 +118,7 @@ public final class AlertService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int id){
         if(i!=null&&DISMISS.equals(i.getAction())){
             dismissPopup();
-            return START_NOT_STICKY;
+            return options.enabled()&&worker!=null?START_STICKY:START_NOT_STICKY;
         }
         boolean test=i!=null&&TEST.equals(i.getAction());
         if(!vault.exists()||(!options.enabled()&&!test)){if(test)diagnostic("Sign in to VintLens before testing.");stopSelf();return START_NOT_STICKY;}
@@ -218,7 +223,7 @@ public final class AlertService extends Service {
     }
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
-        long duration=options.durationMs();
+        long duration=options.durationFor(test)*1000L;
         closePopup("Replaced by a new popup");
         boolean granted=Settings.canDrawOverlays(this);
         boolean overlayShown=false;
@@ -243,15 +248,23 @@ public final class AlertService extends Service {
         boolean delivered=overlayShown||posted||toast;
         if(delivered&&options.get("chime",false))playChime();
         if(delivered){
-            activeAlert=a;popupShownAt=SystemClock.elapsedRealtime();
-            diagnostics().edit().putString("popupOpened",EventTimestamp.display(System.currentTimeMillis())+" · "+options.durationSeconds()+" seconds · "+(overlayShown?"overlay":posted?"system notification":"toast")).apply();
+            activeAlert=a;popupShownAt=SystemClock.elapsedRealtime();popupDeadline=popupShownAt+duration;
+            if(popupCountdown!=null){
+                countdownTick=new Runnable(){public void run(){
+                    if(activeAlert!=a||popupCountdown==null)return;
+                    long seconds=Math.max(0,(popupDeadline-SystemClock.elapsedRealtime()+999L)/1000L);
+                    popupCountdown.setText(String.format(Locale.US,"Closes in %d:%02d",seconds/60,seconds%60));
+                    if(seconds>0)ui.postDelayed(this,1000L);
+                }};countdownTick.run();
+            }
+            diagnostics().edit().putString("popupOpened",EventTimestamp.display(System.currentTimeMillis())+" · "+options.durationFor(test)+" seconds · "+(overlayShown?"overlay":posted?"system notification":"toast")).apply();
             expiry=()->{if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Timed out");closePopup("Configured timeout elapsed");if(worker==null)stopSelf();};
             ui.postDelayed(expiry,duration);
         }
         if(!test)diagnostics().edit().putString("delivery",overlayShown?"Overlay submitted":posted?"System notification submitted":toast?"In-app toast submitted":"No popup submitted; check TV permissions").apply();
         if(test)diagnostic((overlayShown?"Overlay window added":granted?"Overlay window failed":"Overlay permission not granted")
             +" · "+(overlayShown?"No duplicate system alert":posted?"System notification submitted":"System notification not submitted")+error
-            +" · Timeout "+options.durationSeconds()+" seconds. TV firmware may hide a submitted window.");
+            +" · Timeout "+options.durationFor(test)+" seconds. TV firmware may hide a submitted window.");
         return delivered;
     }
     private boolean previewAuthorized(){
@@ -390,6 +403,11 @@ public final class AlertService extends Service {
         if(previewMedia!=null){try{previewMedia.release();}catch(RuntimeException ignored){}previewMedia=null;}
         if(previewVlc!=null){try{previewVlc.release();}catch(RuntimeException ignored){}previewVlc=null;}
     }
+    private int popupWidth(){
+        float fraction="Small".equals(options.size())?0.20f:"Large".equals(options.size())?0.32f:0.26f;
+        int screen=getResources().getDisplayMetrics().widthPixels;
+        return Math.min(dp(400),Math.max(dp(160),Math.round(screen*fraction)));
+    }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private GradientDrawable popupButtonBackground(int color,int edge){
         GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(dp(8));bg.setStroke(dp(2),edge);return bg;
@@ -415,18 +433,27 @@ public final class AlertService extends Service {
                     return super.dispatchKeyEvent(e);
                 }
             };
-            box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(12),dp(16),dp(12));
+            box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(8),dp(10),dp(8));box.setClipChildren(true);box.setClipToPadding(true);
+            int width=popupWidth();
             GradientDrawable bg=new GradientDrawable();bg.setColor(0xff172130);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xff6e899e);box.setBackground(bg);
-            TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(15);box.addView(heading);
-            TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(18);box.addView(detail);
+            LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+            TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(13);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+            popupCountdown=new TextView(this);popupCountdown.setTextColor(0xffa8bdd0);popupCountdown.setTextSize(11);header.addView(popupCountdown);box.addView(header);
+            TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
             boolean interactive=!options.get("passivePopup",true)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
             if(options.get("livePreview",false)&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
                 preview=new org.videolan.libvlc.util.VLCVideoLayout(this);
                 preview.setFocusable(false);
-                box.addView(preview,new LinearLayout.LayoutParams(-1,dp(150)));
-                previewStatus=new TextView(this);previewStatus.setText("Connecting preview…");previewStatus.setTextColor(Color.WHITE);box.addView(previewStatus);
+                int previewHeight=Math.min((width-dp(20))*9/16,Math.round(getResources().getDisplayMetrics().heightPixels*0.23f));
+                FrameLayout frame=new FrameLayout(this){
+                    @Override protected void onMeasure(int w,int h){super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(previewHeight,View.MeasureSpec.EXACTLY));}
+                };
+                frame.setClipChildren(true);frame.setClipToPadding(true);frame.setBackgroundColor(Color.BLACK);
+                frame.addView(preview,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+                box.addView(frame,new LinearLayout.LayoutParams(-1,previewHeight));
+                previewStatus=new TextView(this);previewStatus.setText("Connecting preview…");previewStatus.setTextColor(Color.WHITE);previewStatus.setTextSize(11);previewStatus.setMaxLines(2);box.addView(previewStatus);
             }
             LinearLayout actions=new LinearLayout(this);
             Button no=popupButton("Dismiss",false);no.setOnClickListener(v->dismissPopup("Dismiss button"));
@@ -438,10 +465,10 @@ public final class AlertService extends Service {
             LinearLayout.LayoutParams yesParams=new LinearLayout.LayoutParams(0,dp(44),1);yesParams.setMargins(dp(5),dp(10),0,0);
             actions.addView(no,noParams);actions.addView(yes,yesParams);
             if(interactive)box.addView(actions);
-            int width="Small".equals(options.size())?280:"Large".equals(options.size())?440:360;
+
             int flags=WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
             if(!interactive)flags|=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(width),WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams p=new WindowManager.LayoutParams(width,WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT);
             String position=options.position();
             p.gravity=(position.startsWith("Bottom")?Gravity.BOTTOM:Gravity.TOP)|(position.endsWith("left")?Gravity.LEFT:Gravity.RIGHT);p.x=dp(24);p.y=dp(24);
@@ -462,6 +489,8 @@ public final class AlertService extends Service {
     }
     private void clearPopup(){hideOverlay();nm().cancel(EVENT);activeAlert=null;}
     private void hideOverlay(){
+        if(countdownTick!=null){ui.removeCallbacks(countdownTick);countdownTick=null;}
+        popupCountdown=null;
         stopPreview();
         if(expiry!=null){ui.removeCallbacks(expiry);expiry=null;}
         if(overlay!=null){try{windows.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}
