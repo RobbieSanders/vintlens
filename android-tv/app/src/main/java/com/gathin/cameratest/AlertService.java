@@ -145,7 +145,7 @@ public final class AlertService extends Service {
                 if(a.time<started){beforeStart++;continue;}
                 if(!options.matches(a)){blocked++;continue;}
                 eligible++;
-                if(newest==null||AlertWindow.prefer(a.kind,a.time,newest.kind,newest.time))newest=a;
+                if(newest==null||AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time))newest=a;
             }
             while(seen.size()>300){Iterator<String> it=seen.iterator();it.next();it.remove();}
             diagnostics().edit().putInt("eligible",eligible)
@@ -161,20 +161,25 @@ public final class AlertService extends Service {
             if(!vault.exists())ui.post(this::stopSelf);
         }
     }
+    private static String alertPanel(VivintClient.Alert event){
+        int separator=event.key.indexOf(':');
+        return separator>0?event.key.substring(0,separator):null;
+    }
     private void deliverReal(VivintClient.Alert event){
         if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists())return;
         if(MainActivity.visible&&!MainActivity.foregroundAlertAllowed()){
             diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();return;
         }
         long now=SystemClock.elapsedRealtime();
-        if(!alertWindow.allows(event.kind,now)){
-            diagnostics().edit().putString("priorityDecision","Suppressed equal/lower-priority "+event.kind+" · "+((alertWindow.remaining(now)+999)/1000)+"s remaining").apply();
+        String panel=alertPanel(event);
+        if(!alertWindow.allows(event.kind,event.arm,panel,now)){
+            diagnostics().edit().putString("priorityDecision","Suppressed equal/lower-priority "+event.kind+" ("+event.arm+") · "+((alertWindow.remaining(now)+999)/1000)+"s remaining").apply();
             return;
         }
         boolean replacing=activeAlert!=null;
         if(showEvent(event)){
-            alertWindow.delivered(event.kind,now,options.durationMs());
-            diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind).apply();
+            alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
+            diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
         }
     }
     private boolean showEvent(VivintClient.Alert a){

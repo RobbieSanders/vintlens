@@ -1063,7 +1063,8 @@ public final class MainActivity extends Activity {
                 root.addView(text("TV alerts use events already recorded in Vivint history. Phone push notifications can be off, but the camera must still generate a compatible event. These switches do not change your Vivint camera settings.",14,MUTED));
                 toggle("Interactive top-right popup","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
                 button("Popup duration: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
-                root.addView(text("One alert at a time. Doorbell > lingering > person > motion. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
+                root.addView(text("One alert at a time. Priority follows the current alarm mode. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
+                root.addView(text("Disarmed: doorbell > lingering > person > motion.\nArmed Stay: lingering > doorbell > person > motion.\nArmed Away: lingering > person > doorbell > motion.",13,MUTED));
                 button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
@@ -1084,7 +1085,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.18",22,WHITE));
+        root.addView(text("VintLens · Version 0.19",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
