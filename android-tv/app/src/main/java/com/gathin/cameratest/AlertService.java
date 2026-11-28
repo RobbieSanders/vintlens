@@ -29,7 +29,15 @@ public final class AlertService extends Service {
     }
     private final Handler ui=new Handler(Looper.getMainLooper());
     private ScheduledExecutorService worker;
-    private final Set<String> seen=new LinkedHashSet<>();
+    private AlertExtras extras;
+    private int failedPolls;
+    private final ExecutorService previewWorker=Executors.newSingleThreadExecutor();
+    private org.videolan.libvlc.LibVLC previewVlc;
+    private org.videolan.libvlc.MediaPlayer previewPlayer;
+    private org.videolan.libvlc.Media previewMedia;
+    private int previewGeneration;
+    private Runnable previewGuard;
+    private android.media.ToneGenerator tone;
     private long started;
     private volatile boolean running;
     private static volatile boolean monitoring;
@@ -74,7 +82,7 @@ public final class AlertService extends Service {
     }
     @Override public void onCreate(){
         super.onCreate();
-        options=new AlertPreferences(this);vault=new SessionVault(this);
+        options=new AlertPreferences(this);vault=new SessionVault(this);extras=new AlertExtras(this);
         windows=getSystemService(WindowManager.class);
         NotificationChannel status=new NotificationChannel(STATUS_CHANNEL,"Security monitoring",NotificationManager.IMPORTANCE_LOW);
         status.setSound(null,null);status.enableVibration(false);
@@ -87,6 +95,7 @@ public final class AlertService extends Service {
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
             if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))clearPopup();
+            if(!options.get("livePreview",false))stopPreview();
         });
         options.prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
     }
@@ -128,6 +137,8 @@ public final class AlertService extends Service {
         if(!running)return;
         if(!options.enabled()||!vault.usable()){ui.post(this::stopSelf);return;}
         if(!awake()||System.currentTimeMillis()<nextPollAllowed)return;
+        android.net.ConnectivityManager network=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+        if(network!=null&&network.getActiveNetwork()==null){diagnostics().edit().putString("pollState","Network unavailable; waiting to reconnect").apply();return;}
         try{
             diagnostics().edit().putLong("lastAttempt",System.currentTimeMillis()).putString("pollState","Checking history").apply();
             VivintClient.AlertBatch batch=vault.use(client->client.alerts(options.get("historyLocalTime",false)));
@@ -135,19 +146,21 @@ public final class AlertService extends Service {
             SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report());
             if(batch.stats.historyResponses>0)info.putLong("lastSuccess",System.currentTimeMillis());
             info.putString("pollState",batch.stats.historyResponses==0?"No compatible history response":batch.stats.historyFailures>0?"Partial history response":"History retrieved").apply();
-            if(batch.stats.historyResponses==0){nextPollAllowed=System.currentTimeMillis()+120000L;return;}
+            if(batch.stats.historyResponses==0){backoff();return;}
+            failedPolls=0;nextPollAllowed=0;
             List<VivintClient.Alert> events=batch.events;
             events.sort(Comparator.comparingLong(a->a.time));
             VivintClient.Alert newest=null;
             int eligible=0,duplicates=0,beforeStart=0,blocked=0;
             for(VivintClient.Alert a:events){
-                if(!seen.add(a.key)){duplicates++;continue;}
                 if(a.time<started){beforeStart++;continue;}
-                if(!options.matches(a)){blocked++;continue;}
+                if(!extras.first(a.key,System.currentTimeMillis())){duplicates++;continue;}
+                if(!options.matches(a)){blocked++;extras.record(a.kind,"Suppressed by notification settings");continue;}
                 eligible++;
-                if(newest==null||AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time))newest=a;
+                if(newest==null)newest=a;
+                else if(AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time)){extras.record(newest.kind,"Grouped under higher-priority or newer event");newest=a;}
+                else extras.record(a.kind,"Grouped under higher-priority or newer event");
             }
-            while(seen.size()>300){Iterator<String> it=seen.iterator();it.next();it.remove();}
             diagnostics().edit().putInt("eligible",eligible)
                 .putString("filterReport","Recent matched: "+events.size()+" · duplicates: "+duplicates
                     +" · before start: "+beforeStart+" · blocked by settings: "+blocked+" · other eligible events grouped: "+Math.max(0,eligible-1)).apply();
@@ -156,11 +169,12 @@ public final class AlertService extends Service {
                 ui.post(()->deliverReal(event));
             }
         }catch(Exception e){
-            diagnostics().edit().putString("pollState","History request failed; retry in two minutes").putInt("eligible",0).apply();
-            nextPollAllowed=System.currentTimeMillis()+120000L;
+            diagnostics().edit().putString("pollState","History request failed; retry with backoff").putInt("eligible",0).apply();
+            backoff();
             if(!vault.exists())ui.post(this::stopSelf);
         }
     }
+    private void backoff(){failedPolls=Math.min(5,failedPolls+1);nextPollAllowed=System.currentTimeMillis()+Math.min(900000L,60000L*(1L<<failedPolls));}
     private static String alertPanel(VivintClient.Alert event){
         int separator=event.key.indexOf(':');
         return separator>0?event.key.substring(0,separator):null;
@@ -168,19 +182,23 @@ public final class AlertService extends Service {
     private void deliverReal(VivintClient.Alert event){
         if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists())return;
         if(MainActivity.visible&&!MainActivity.foregroundAlertAllowed()){
-            diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();return;
+            diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();extras.record(event.kind,"Withheld on locked screen");return;
         }
         long now=SystemClock.elapsedRealtime();
         String panel=alertPanel(event);
         if(!alertWindow.allows(event.kind,event.arm,panel,now)){
             diagnostics().edit().putString("priorityDecision","Suppressed equal/lower-priority "+event.kind+" ("+event.arm+") · "+((alertWindow.remaining(now)+999)/1000)+"s remaining").apply();
-            return;
+            extras.record(event.kind,"Suppressed during active priority window");return;
         }
         boolean replacing=activeAlert!=null;
         if(showEvent(event)){
+            extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted");
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
-        }
+            if(options.get("autoView",false)&&AlertWindow.priority(event.kind,event.arm)==4&&previewAuthorized()&&!MainActivity.visible){
+                try{open(event.camera).send();clearPopup();extras.record(event.kind,"Automatic live view requested");}catch(PendingIntent.CanceledException ignored){}
+            }
+        }else extras.record(event.kind,"No notification surface available");
     }
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
@@ -207,9 +225,10 @@ public final class AlertService extends Service {
             if(!posted&&MainActivity.visible&&!test)toast=MainActivity.foregroundAlert(a.kind);
         }
         boolean delivered=overlayShown||posted||toast;
+        if(delivered&&options.get("chime",false))playChime();
         if(delivered){
             activeAlert=a;
-            expiry=()->{clearPopup();if(worker==null)stopSelf();};
+            expiry=()->{if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Timed out");clearPopup();if(worker==null)stopSelf();};
             ui.postDelayed(expiry,duration);
         }
         if(!test)diagnostics().edit().putString("delivery",overlayShown?"Overlay submitted":posted?"System notification submitted":toast?"In-app toast submitted":"No popup submitted; check TV permissions").apply();
@@ -217,6 +236,80 @@ public final class AlertService extends Service {
             +" · "+(overlayShown?"No duplicate system alert":posted?"System notification submitted":"System notification not submitted")+error
             +" · Timeout "+options.durationSeconds()+" seconds. TV firmware may hide a submitted window.");
         return delivered;
+    }
+    private boolean previewAuthorized(){
+        if(!awake()||!vault.exists())return false;
+        SharedPreferences security=getSharedPreferences("view_security",MODE_PRIVATE);
+        long grant=vault.rememberedUntil(security.getString("mode","balanced"),security.getInt("hours",168));
+        return grant>System.currentTimeMillis()&&!(security.getBoolean("sleep",false)&&!MainActivity.visible);
+    }
+    private void playChime(){
+        try{
+            if(tone!=null)tone.release();
+            tone=new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC,35);
+            tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP,180);
+        }catch(RuntimeException ignored){}
+    }
+    private void startPreview(VivintClient.Alert event,org.videolan.libvlc.util.VLCVideoLayout layout,TextView state){
+        final int generation=++previewGeneration;
+        previewWorker.execute(()->{
+            try{
+                List<VivintClient.Camera> cameras=vault.use(VivintClient::cameras);
+                VivintClient.Stream chosen=null;
+                int matches=0;
+                for(VivintClient.Camera camera:cameras){
+                    if(!camera.name.equalsIgnoreCase(event.camera))continue;
+                    if(!"test".equals(event.key)&&!AlertExtras.panel(camera.key).equals(AlertExtras.panel(event.key)))continue;
+                    matches++;
+                    VivintClient.Stream first=null;
+                    for(VivintClient.Stream s:camera.streams){if(first==null)first=s;if(s.label.startsWith("SD")){first=s;break;}}
+                    chosen=first;
+                }
+                final VivintClient.Stream stream=matches==1?chosen:null;
+                ui.post(()->{
+                    if(generation!=previewGeneration||overlay==null||!previewAuthorized())return;
+                    if(stream==null){state.setText("Preview unavailable");return;}
+                    try{
+                        ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching=1000","--no-video-title-show"));
+                        previewVlc=new org.videolan.libvlc.LibVLC(this,args);
+                        previewPlayer=new org.videolan.libvlc.MediaPlayer(previewVlc);
+                        previewPlayer.attachViews(layout,null,false,false);
+                        previewMedia=new org.videolan.libvlc.Media(previewVlc,android.net.Uri.parse(stream.address));
+                        previewMedia.setHWDecoderEnabled(true,false);
+                        previewMedia.addOption(":rtsp-tcp");previewMedia.addOption(":rtsp-user="+stream.username);
+                        previewMedia.addOption(":rtsp-pwd="+stream.password);previewMedia.addOption(":no-audio");
+                        previewPlayer.setMedia(previewMedia);previewPlayer.setVolume(0);
+                        previewPlayer.setEventListener(e->{
+                            int type=e.type;
+                            int count=type==org.videolan.libvlc.MediaPlayer.Event.Vout?e.getVoutCount():0;
+                            ui.post(()->{
+                                if(generation!=previewGeneration)return;
+                                if(count>0)state.setText("Live preview · Muted");
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){stopPreview();state.setText("Preview unavailable · Open camera to retry");}
+                            });
+                        });
+                        previewPlayer.play();
+                        previewGuard=new Runnable(){public void run(){
+                            if(generation!=previewGeneration)return;
+                            if(!previewAuthorized()||!options.get("livePreview",false)||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");return;}
+                            ui.postDelayed(this,1000);
+                        }};
+                        ui.postDelayed(previewGuard,1000);
+                    }catch(RuntimeException|LinkageError e){stopPreview();state.setText("Preview unavailable");}
+                });
+            }catch(Exception e){ui.post(()->{if(generation==previewGeneration)state.setText("Preview unavailable");});}
+        });
+    }
+    private void stopPreview(){
+        previewGeneration++;
+        if(previewGuard!=null){ui.removeCallbacks(previewGuard);previewGuard=null;}
+        if(previewPlayer!=null){
+            try{previewPlayer.setEventListener(null);previewPlayer.stop();}catch(RuntimeException ignored){}
+            try{previewPlayer.detachViews();previewPlayer.release();}catch(RuntimeException ignored){}
+            previewPlayer=null;
+        }
+        if(previewMedia!=null){try{previewMedia.release();}catch(RuntimeException ignored){}previewMedia=null;}
+        if(previewVlc!=null){try{previewVlc.release();}catch(RuntimeException ignored){}previewVlc=null;}
     }
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private GradientDrawable popupButtonBackground(int color,int edge){
@@ -242,6 +335,15 @@ public final class AlertService extends Service {
             GradientDrawable bg=new GradientDrawable();bg.setColor(0xff172130);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xff6e899e);box.setBackground(bg);
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(15);box.addView(heading);
             TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(18);box.addView(detail);
+            boolean interactive=!options.get("passivePopup",false)||"test".equals(a.key);
+            org.videolan.libvlc.util.VLCVideoLayout preview=null;
+            TextView previewStatus=null;
+            if(options.get("livePreview",false)&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
+                preview=new org.videolan.libvlc.util.VLCVideoLayout(this);
+                preview.setFocusable(false);
+                box.addView(preview,new LinearLayout.LayoutParams(-1,dp(150)));
+                previewStatus=new TextView(this);previewStatus.setText("Connecting preview…");previewStatus.setTextColor(Color.WHITE);box.addView(previewStatus);
+            }
             LinearLayout actions=new LinearLayout(this);
             Button no=popupButton("Dismiss",false);no.setOnClickListener(v->dismissPopup());
             Button yes=popupButton("View live",true);yes.setOnClickListener(v->{
@@ -250,24 +352,31 @@ public final class AlertService extends Service {
             });
             LinearLayout.LayoutParams noParams=new LinearLayout.LayoutParams(0,dp(44),1);noParams.setMargins(0,dp(10),dp(5),0);
             LinearLayout.LayoutParams yesParams=new LinearLayout.LayoutParams(0,dp(44),1);yesParams.setMargins(dp(5),dp(10),0,0);
-            actions.addView(no,noParams);actions.addView(yes,yesParams);box.addView(actions);
-            WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(360),WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT);
-            p.gravity=Gravity.TOP|Gravity.RIGHT;p.x=dp(24);p.y=dp(24);
-            windows.addView(box,p);overlay=box;no.requestFocus();
+            actions.addView(no,noParams);actions.addView(yes,yesParams);
+            if(interactive)box.addView(actions);
+            int width="Small".equals(options.size())?280:"Large".equals(options.size())?440:360;
+            int flags=WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_SECURE;
+            if(!interactive)flags|=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(width),WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT);
+            String position=options.position();
+            p.gravity=(position.startsWith("Bottom")?Gravity.BOTTOM:Gravity.TOP)|(position.endsWith("left")?Gravity.LEFT:Gravity.RIGHT);p.x=dp(24);p.y=dp(24);
+            windows.addView(box,p);overlay=box;if(interactive)no.requestFocus();
+            if(preview!=null)startPreview(a,preview,previewStatus);
             return true;
         }catch(RuntimeException e){hideOverlay();return false;}
     }
-    private void dismissPopup(){clearPopup();if(worker==null)stopSelf();}
+    private void dismissPopup(){if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Dismissed or opened");clearPopup();if(worker==null)stopSelf();}
     private void clearPopup(){hideOverlay();nm().cancel(EVENT);activeAlert=null;}
     private void hideOverlay(){
+        stopPreview();
         if(expiry!=null){ui.removeCallbacks(expiry);expiry=null;}
         if(overlay!=null){try{windows.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}
     }
     @Override public void onDestroy(){
         running=false;monitoring=false;
         if(worker!=null){worker.shutdownNow();worker=null;}
-        clearPopup();ui.removeCallbacksAndMessages(null);
+        clearPopup();previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
         if(preferenceListener!=null)options.prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         if(screenReceiver!=null)try{unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}
         nm().cancel(EVENT);stopForeground(true);super.onDestroy();

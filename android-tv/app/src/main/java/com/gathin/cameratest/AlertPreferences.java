@@ -12,8 +12,26 @@ final class AlertPreferences {
     int durationSeconds(){return AlertWindow.durationSeconds(prefs.getInt("popupDuration",AlertWindow.DEFAULT_SECONDS));}
     long durationMs(){return durationSeconds()*1000L;}
     void durationSeconds(int value){prefs.edit().putInt("popupDuration",AlertWindow.durationSeconds(value)).apply();}
+    String position(){return prefs.getString("popupPosition","Top right");}
+    String size(){return prefs.getString("popupSize","Medium");}
+    String profile(){return prefs.getString("profile","Custom");}
+    int quietStart(){return prefs.getInt("quietStart",22*60);}
+    int quietEnd(){return prefs.getInt("quietEnd",7*60);}
+    void setText(String key,String value){prefs.edit().putString(key,value).apply();}
+    void setMinute(String key,int minute){prefs.edit().putInt(key,minute).apply();}
+    void applyProfile(String name){
+        boolean casual="Casual".equals(name),security="Security".equals(name);
+        prefs.edit().putString("profile",name).putBoolean("doorbell",true)
+            .putBoolean("linger",!casual).putBoolean("person",!casual).putBoolean("motion",security).apply();
+    }
+    boolean cameraEnabled(String panel,String name){return get(AlertExtras.cameraKey(panel,name),true);}
+    boolean quietNow(){
+        java.util.Calendar c=java.util.Calendar.getInstance();
+        return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
+    }
     boolean matches(VivintClient.Alert a){
-        if(get("dnd",false))return false;
+        if(get("dnd",false)||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;
+        if(quietNow()&&!(get("quietOverride",false)&&AlertWindow.priority(a.kind,a.arm)==4))return false;
         return SecurityPolicy.permitted(a.kind,a.arm,get("stay",true),get("away",true),get("disarmed",false),
             get("linger",true),get("doorbell",true),get("motion",false),get("person",get("motion",false)));
     }

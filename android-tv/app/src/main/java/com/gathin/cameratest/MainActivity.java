@@ -526,7 +526,7 @@ public final class MainActivity extends Activity {
             .setMessage("This stops monitoring and requires your Vivint password and verification again. It does not change your Vivint account.")
             .setNegativeButton("Cancel",null).setPositiveButton("Sign out",(d,w)->{
                 if("settings".equals(screen)&&settingsUntil<=SystemClock.elapsedRealtime())return;
-                invalidate();sessionUntil=0;alerts.put("enabled",false);AlertService.stop(this);vault.clear();showLogin("Signed out.");
+                invalidate();sessionUntil=0;alerts.put("enabled",false);AlertService.stop(this);vault.clear();new AlertExtras(this).clear();showLogin("Signed out.");
             }).show();
     }
     private String cameraKey(VivintClient.Camera c){return c.key;}
@@ -545,7 +545,7 @@ public final class MainActivity extends Activity {
         for(VivintClient.Camera c:allCameras)if(!hidden(c))cameras.add(c);
     }
     private int capacity(){
-        return cameraPrefs().getInt("layout",4)==1?1:4;
+        return alerts.get("lowMemory",false)||cameraPrefs().getInt("layout",4)==1?1:4;
     }
     private void showManage(){
         if(settingsUntil<=SystemClock.elapsedRealtime()){settingsCategory="Cameras";verifySettings();return;}
@@ -877,7 +877,7 @@ public final class MainActivity extends Activity {
             slot.close();players.remove(slot);
         }
         boolean single="single".equals(screen);
-        if(attempt>=(single?3:1)){
+        if(attempt>=(single?3:2)){
             label.setText("Video unavailable · Try switching quality");label.setVisibility(View.VISIBLE);return;
         }
         boolean alternate=camera.streams.stream().anyMatch(s->s.label.startsWith(hd?"SD":"HD"));
@@ -976,10 +976,18 @@ public final class MainActivity extends Activity {
                         playback.postDelayed(this,2000);
                     }
                 },2500);
-            }else playback.postDelayed(()->{
-                if(id==videoGeneration&&!slot.closed&&!slot.output)
-                    reconnect(camera,hd,layout,label,attempt,audio,id,slot);
-            },20000);
+            }else playback.postDelayed(new Runnable(){
+                long previous=-1,lastFrame=SystemClock.uptimeMillis();
+                public void run(){
+                    if(id!=videoGeneration||slot.closed)return;
+                    long count=displayedPictures(slot),now=SystemClock.uptimeMillis();
+                    if(count>0&&count!=previous){lastFrame=now;label.setVisibility(View.GONE);}
+                    previous=count;
+                    if(count<0&&slot.output)return;
+                    if(now-lastFrame>20000){reconnect(camera,hd,layout,label,attempt,audio,id,slot);return;}
+                    playback.postDelayed(this,5000);
+                }
+            },5000);
         }catch(Exception|LinkageError e){
             if(created!=null){created.close();players.remove(created);}
             reconnect(camera,hd,layout,label,attempt,audio,id,null);
@@ -1032,6 +1040,7 @@ public final class MainActivity extends Activity {
             case "Appearance":
                 toggleSecurity("Keep screen awake on live cameras","keepAwake",true);
                 toggleSecurity("Float controls over video","floatingControls",false);
+                toggle("Low-memory mode (single camera dashboard)","lowMemory",false,()->{gridPage=0;});
                 root.addView(text("Off keeps controls below the footage. On overlays them on the picture. Hide controls expands the video.",14,MUTED));
                 break;
             case "Security":
@@ -1062,6 +1071,20 @@ public final class MainActivity extends Activity {
                 toggle("Person seen / person detection","person",alerts.get("motion",false),null);
                 root.addView(text("TV alerts use events already recorded in Vivint history. Phone push notifications can be off, but the camera must still generate a compatible event. These switches do not change your Vivint camera settings.",14,MUTED));
                 toggle("Interactive top-right popup","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
+                button("Notification profile: "+alerts.profile(),()->chooseAlertText("Notification profile","profile",new String[]{"Casual","Balanced","Security"}));
+                button("Per-camera notifications",this::chooseAlertCameras);
+                toggle("Optional notification chime","chime",false,null);
+                toggle("Passive popup (do not interrupt remote controls)","passivePopup",false,null);
+                toggle("Live video preview (experimental, muted)","livePreview",false,null);
+                toggle("Automatically open highest-priority camera (experimental)","autoView",false,null);
+                root.addView(text("Preview and auto-open require a valid remembered PIN session. Passive popups have no remote actions. Test notification remains interactive.",13,MUTED));
+                button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
+                button("Popup size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
+                toggle("Quiet hours","quietEnabled",false,null);
+                button("Quiet hours start: "+minuteLabel(alerts.quietStart()),()->chooseQuietTime(true));
+                button("Quiet hours end: "+minuteLabel(alerts.quietEnd()),()->chooseQuietTime(false));
+                toggle("Allow highest-priority event during quiet hours","quietOverride",false,null);
+                button("Notification history",this::showAlertHistory);
                 button("Popup duration: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
                 root.addView(text("One alert at a time. Priority follows the current alarm mode. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
                 root.addView(text("Disarmed: doorbell > lingering > person > motion.\nArmed Stay: lingering > doorbell > person > motion.\nArmed Away: lingering > person > doorbell > motion.",13,MUTED));
@@ -1085,7 +1108,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.19",22,WHITE));
+        root.addView(text("VintLens · Version 0.20",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1156,6 +1179,45 @@ public final class MainActivity extends Activity {
             securityPrefs().edit().putInt("hours",hours[index]).apply();dialog.dismiss();grantAfterPin(sessionUntil);showSettings();
         }).setNegativeButton("Cancel",null).show();
     }
+    private void chooseAlertText(String title,String key,String[] values){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():alerts.size();
+        int selected=java.util.Arrays.asList(values).indexOf(current);
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
+            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
+                if("profile".equals(key))alerts.applyProfile(values[i]);else alerts.setText(key,values[i]);
+                d.dismiss();showSettings();
+            }else d.dismiss();
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseAlertCameras(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        final ArrayList<VivintClient.Camera> list=new ArrayList<>(allCameras);
+        String[] names=new String[list.size()];boolean[] checked=new boolean[list.size()];
+        for(int i=0;i<list.size();i++){VivintClient.Camera c=list.get(i);names[i]=c.name;checked[i]=alerts.cameraEnabled(AlertExtras.panel(c.key),c.name);}
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera notifications")
+            .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
+            .setPositiveButton("Save",(d,w)->{if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime())
+                for(int i=0;i<list.size();i++){VivintClient.Camera c=list.get(i);alerts.put(AlertExtras.cameraKey(AlertExtras.panel(c.key),c.name),checked[i]);}})
+            .setNegativeButton("Cancel",null).show();
+    }
+    private String minuteLabel(int minute){return String.format(java.util.Locale.US,"%02d:%02d",minute/60,minute%60);}
+    private void chooseQuietTime(boolean start){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        int value=start?alerts.quietStart():alerts.quietEnd();
+        protectedDialog=new android.app.TimePickerDialog(this,(view,h,m)->{
+            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.setMinute(start?"quietStart":"quietEnd",h*60+m);showSettings();}
+        },value/60,value%60,true);
+        protectedDialog.show();
+    }
+    private void showAlertHistory(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        TextView details=text(new AlertExtras(this).report(),15,WHITE);
+        details.setPadding(dp(12),dp(8),dp(12),dp(8));
+        ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(details);
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Notification history (local)")
+            .setView(scroll).setPositiveButton("Close",null).setNeutralButton("Refresh",(d,w)->showAlertHistory()).show();
+    }
     private String durationLabel(int seconds){return seconds<60?seconds+" seconds":seconds==60?"1 minute":(seconds/60)+" minutes";}
     private void choosePopupDuration(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
@@ -1198,6 +1260,7 @@ public final class MainActivity extends Activity {
             +"\nLast delivery: "+d.getString("delivery","None")
             +"\nPopup duration: "+durationLabel(alerts.durationSeconds())+" · one alert at a time"
             +"\nPriority decision: "+d.getString("priorityDecision","None")
+            +"\nQuiet hours currently: "+(alerts.quietNow()?"Active":"Inactive")
             +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
             +"\nTimezone-free timestamps: "+(alerts.get("historyLocalTime",false)?"TV local time":"UTC")+" (assumption; compare latest received time with Vivint)."
             +"\nNormal polling: 30 seconds while TV is awake. Failed requests back off."
@@ -1248,15 +1311,30 @@ public final class MainActivity extends Activity {
     private String activitySummary(){
         return overview==null?"Loading activity…":overview.arm+" · History as of "+android.text.format.DateFormat.format("h:mm a",System.currentTimeMillis()-(SystemClock.elapsedRealtime()-overviewAt))+" · Auto refresh: 60s";
     }
+    private String activityType="All events",activityCamera="All cameras",activityDate="All recent";
+    private void activityFilter(String title,String[] values,java.util.function.Consumer<String> setter){
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setItems(values,(d,i)->{if("activity".equals(screen)){setter.accept(values[i]);renderActivity();}}).setNegativeButton("Cancel",null).show();
+    }
     private void renderActivity(){
         if(!"activity".equals(screen))return;
         page("Recent activity",activitySummary(),true);
+        LinearLayout filters=toolbar();
+        tool(filters,activityType,()->activityFilter("Event type",new String[]{"All events","Doorbell pressed","Person lingering","Person seen","Motion detected","System events"},v->activityType=v));
+        tool(filters,activityCamera,()->{ArrayList<String> names=new ArrayList<>();names.add("All cameras");for(VivintClient.Camera c:allCameras)if(!names.contains(c.name))names.add(c.name);activityFilter("Camera",names.toArray(new String[0]),v->activityCamera=v);});
+        tool(filters,activityDate,()->activityFilter("Date",new String[]{"All recent","Today","Last 24 hours"},v->activityDate=v));
         button("Refresh activity",()->loadOverview(true));
         if(overview!=null){
-            root.addView(text(overview.stats.report(),13,MUTED));
+            root.addView(text(overview.events.size()+" recognized recent events · Select an event to open live video",13,MUTED));
+            long today=java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+            int displayed=0;
             if(!overview.historyAvailable)root.addView(text("History unavailable for one or more panels. Refresh to try again.",15,MUTED));
             else if(overview.events.isEmpty())root.addView(text("No recent recognized camera or alarm events.",15,MUTED));
             for(VivintClient.History event:overview.events){
+                if(!"All events".equals(activityType)&&!("System events".equals(activityType)?event.kind.startsWith("System "):activityType.equals(event.kind)))continue;
+                if(!"All cameras".equals(activityCamera)&&!activityCamera.equalsIgnoreCase(event.camera))continue;
+                if("Today".equals(activityDate)&&event.time<today)continue;
+                if("Last 24 hours".equals(activityDate)&&System.currentTimeMillis()-event.time>86400000L)continue;
+                displayed++;
                 String time=android.text.format.DateFormat.format("MMM d  ·  h:mm a",event.time).toString();
                 VivintClient.Camera match=null;
                 for(VivintClient.Camera camera:allCameras)if(camera.name.equalsIgnoreCase(event.camera)){match=camera;break;}
@@ -1264,6 +1342,7 @@ public final class MainActivity extends Activity {
                 if(target!=null)button(event.kind+"  ·  "+target.name+"  ·  "+time,()->{singleReturn="grid";showSingle(target,true);});
                 else{TextView row=text(event.kind+"  ·  "+time,15,MUTED);row.setPadding(dp(10),dp(10),0,dp(10));root.addView(row);}
             }
+            if(displayed==0)root.addView(text("No matching events in the available history.",15,MUTED));
         }
         button("Back to cameras",this::showGrid);
     }
