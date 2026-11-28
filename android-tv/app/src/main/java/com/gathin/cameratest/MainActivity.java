@@ -1074,12 +1074,10 @@ public final class MainActivity extends Activity {
                 button("Notification profile: "+alerts.profile(),()->chooseAlertText("Notification profile","profile",new String[]{"Casual","Balanced","Security"}));
                 button("Per-camera notifications",this::chooseAlertCameras);
                 toggle("Optional notification chime","chime",false,null);
-                toggle("Passive popup (do not interrupt remote controls)","passivePopup",true,null);
+                toggle("Passive popup (no remote buttons; auto-dismiss only)","passivePopup",false,null);
                 toggle("Live video preview (experimental, muted)","livePreview",false,null);
-                toggle("Automatically open highest-priority camera after preview (experimental)","autoView",false,null);
-                button("Automatic opening delay: "+alerts.autoViewDelaySeconds()+" seconds",()->chooseAlertText("Seconds of live preview before automatic opening","autoViewDelay",new String[]{"5","10","15","30"}));
-                root.addView(text("Automatic opening waits for a working live preview. If preview frames cannot be verified, it stays in popup mode.",13,MUTED));
-                root.addView(text("Preview and auto-open require a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
+                root.addView(text("Interactive popups offer Dismiss and View live. VintLens never opens a camera automatically. Interactive mode temporarily receives remote focus; enable passive mode only if you prefer a hands-free popup.",13,MUTED));
+                root.addView(text("Live preview requires a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
                 button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
                 button("Popup size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
                 toggle("Quiet hours","quietEnabled",false,null);

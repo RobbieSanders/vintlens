@@ -5,7 +5,13 @@ import android.content.SharedPreferences;
 
 final class AlertPreferences {
     final SharedPreferences prefs;
-    AlertPreferences(Context c){prefs=c.getApplicationContext().getSharedPreferences("security_alert_options",Context.MODE_PRIVATE);}
+    AlertPreferences(Context c){
+        prefs=c.getApplicationContext().getSharedPreferences("security_alert_options",Context.MODE_PRIVATE);
+        synchronized(AlertPreferences.class){
+            if(!prefs.getBoolean("manualPopupMigration23",false))
+                prefs.edit().putBoolean("manualPopupMigration23",true).putBoolean("autoView",false).putBoolean("passivePopup",false).apply();
+        }
+    }
     boolean get(String key,boolean fallback){return prefs.getBoolean(key,fallback);}
     void put(String key,boolean value){SharedPreferences.Editor e=prefs.edit().putBoolean(key,value);if("doorbell".equals(key)||"linger".equals(key)||"person".equals(key)||"motion".equals(key))e.putString("profile","Custom");e.apply();}
     boolean enabled(){return get("enabled",false);}

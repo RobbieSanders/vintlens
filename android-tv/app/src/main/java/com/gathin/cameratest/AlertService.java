@@ -217,8 +217,7 @@ public final class AlertService extends Service {
             long deliveryTime=System.currentTimeMillis();
             diagnostics().edit().putString("eventLatency",EventTimestamp.display(event.time)+" → "+EventTimestamp.display(deliveryTime)
                 +" · "+Math.max(0,(deliveryTime-event.time)/1000)+" seconds from event timestamp to notification submission").apply();
-            diagnostics().edit().putString("autoViewState",options.get("autoView",false)&&AlertWindow.priority(event.kind,event.arm)==4
-                ?"Waiting for confirmed preview frames; no automatic opening if preview is unavailable":"Automatic opening not selected for this event").apply();
+            diagnostics().edit().putString("autoViewState","Manual viewing only; camera opens when View live is selected").apply();
         }else extras.record(event.kind,"No notification surface available");
     }
     private boolean showEvent(VivintClient.Alert a){
@@ -362,34 +361,10 @@ public final class AlertService extends Service {
             previewReadySince=0;
             state.setText("Preview buffering…");
         }
-        boolean autoEligible=!"test".equals(event.key)&&options.get("autoView",false)
-            &&AlertWindow.priority(event.kind,event.arm)==4&&options.enabled()&&options.matches(event)
-            &&previewAuthorized()&&!MainActivity.visible;
-        if(!autoEligible){if(previewReadySince>0)state.setText("Live preview · Muted");return;}
-        if(frames<0){
-            diagnostics().edit().putString("autoViewState","Automatic opening withheld: frame statistics unavailable").apply();
-            return;
-        }
-        if(previewReadySince==0||!previewOutput||overlay.getWindowVisibility()!=View.VISIBLE)return;
-        long remaining=options.autoViewDelaySeconds()*1000L-(now-previewReadySince);
-        if(remaining>0){
-            long seconds=(remaining+999L)/1000L;
-            state.setText("Live preview · Opening in "+seconds+"s");
-            diagnostics().edit().putString("autoViewState","Preview frames reported · countdown "+seconds+"s").apply();
-            return;
-        }
-        if(now-lastPreviewFrameAt>2500L)return;
-        autoOpenRequested=true;
-        try{
-            open(event.camera).send();
-            extras.record(event.kind,"Automatic live view requested after preview");
-            diagnostics().edit().putString("autoViewState","Automatic opening requested after preview countdown").apply();
-            ui.postDelayed(()->{if(MainActivity.visible&&activeAlert==event)closePopup("Automatic camera opened after preview");},1500L);
-        }catch(PendingIntent.CanceledException e){
-            state.setText("Live preview · Open camera manually");
-            diagnostics().edit().putString("autoViewState","Automatic opening failed; popup retained").apply();
-        }
+        if(previewReadySince>0)state.setText("Live preview · Muted");
+        else if(frames<0&&previewOutput)state.setText("Live preview · Muted");
     }
+
     private void stopPreview(){
         previewGeneration++;
         previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;
@@ -440,7 +415,7 @@ public final class AlertService extends Service {
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(13);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
             popupCountdown=new TextView(this);popupCountdown.setTextColor(0xffa8bdd0);popupCountdown.setTextSize(11);header.addView(popupCountdown);box.addView(header);
             TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
-            boolean interactive=!options.get("passivePopup",true)||("test".equals(a.key)&&MainActivity.visible);
+            boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
             if(options.get("livePreview",false)&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
