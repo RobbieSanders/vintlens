@@ -231,7 +231,7 @@ public final class MainActivity extends Activity {
             page("VintLens","Opening your cameras…",false);addAuthProgress();authProgress.setVisibility(View.VISIBLE);
             int gen=generation;
             worker.execute(()->{
-                try{List<VivintClient.Camera> found=vault.use(VivintClient::cameras);
+                try{List<VivintClient.Camera> found=vault.cameraInventory(true);
                     ui.post(()->{if(!current(gen))return;setCameras(found);busy=false;openRequested();});
                 }catch(Exception e){ui.post(()->{if(!current(gen))return;busy=false;notificationOnly=false;
                     if(vault.exists())showPin(safe(e));else showLogin(safe(e));});}
@@ -501,7 +501,7 @@ public final class MainActivity extends Activity {
                 try{
                     long until=vault.checkPin(value);
                     ui.post(()->{if(current(g)&&"pin".equals(screen))authFeedback("PIN accepted · Loading cameras…",true);});
-                    List<VivintClient.Camera> found=vault.use(VivintClient::cameras);
+                    List<VivintClient.Camera> found=vault.cameraInventory(true);
                     ui.post(()->{
                         if(!current(g))return;
                         setCameras(found);grantAfterPin(until);busy=false;
@@ -722,7 +722,7 @@ public final class MainActivity extends Activity {
         button("Cancel",()->{generation++;busy=false;showGrid();});
         worker.execute(()->{
             try{
-                List<VivintClient.Camera> found=vault.use(VivintClient::cameras);
+                List<VivintClient.Camera> found=vault.cameraInventory(true);
                 ui.post(()->{
                     if(!current(g)||!"refresh".equals(screen))return;
                     setCameras(found);gridPage=0;selectedIndex=0;busy=false;showGrid();
@@ -1104,6 +1104,7 @@ public final class MainActivity extends Activity {
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 button("Smart Drive compatibility",this::showRecordingStatus);
                 button("Event recording capability report",this::showEventRecordingReport);
+                root.addView(text("Recorded clips are not yet available through the current integration. Live preview remains available. The report inspects event metadata without displaying identifiers or private values.",13,MUTED));
                 root.addView(text("Recorded playback is not yet implemented.",14,MUTED));break;
             case "Account":
                 long days=Math.max(1,(sessionUntil-System.currentTimeMillis()+86399999L)/86400000L);
@@ -1115,7 +1116,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.23",22,WHITE));
+        root.addView(text("VintLens · Version 0.24",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

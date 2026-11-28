@@ -24,6 +24,17 @@ final class SessionVault {
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final Object STORAGE=new Object();
     private static final Object NETWORK=new Object();
+    private static final long CAMERA_CACHE_MS=60000L;
+    private static CameraInventory inventory;
+    private static final class CameraInventory {
+        final String session;
+        final long until;
+        final java.util.List<VivintClient.Camera> cameras;
+        CameraInventory(String session,java.util.List<VivintClient.Camera> cameras){
+            this.session=session;this.cameras=new java.util.ArrayList<>(cameras);
+            until=android.os.SystemClock.elapsedRealtime()+CAMERA_CACHE_MS;
+        }
+    }
     private final SharedPreferences prefs;
     SessionVault(Context c){prefs=c.getApplicationContext().getSharedPreferences("security_vault",Context.MODE_PRIVATE);}
     boolean exists(){return prefs.contains(DATA);}
@@ -61,6 +72,7 @@ final class SessionVault {
     }
     void clear(){
         synchronized(STORAGE){
+            inventory=null;
             prefs.edit().remove(DATA).commit();
             try{KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);store.deleteEntry(ALIAS);}
             catch(Exception ignored){}
@@ -91,7 +103,7 @@ final class SessionVault {
             JSONObject d=new JSONObject().put("id",b64(id)).put("issued",now).put("lastSeen",now)
                 .put("access",client.access()).put("refresh",client.refresh()).put("accessUntil",client.accessUntil())
                 .put("salt",b64(salt)).put("pin",b64(verifier)).put("failed",0).put("lockedUntil",0);
-            synchronized(STORAGE){write(d);}
+            synchronized(STORAGE){inventory=null;write(d);}
         }finally{Arrays.fill(verifier,(byte)0);}
     }
     long checkPin(String pin)throws Exception{
@@ -128,7 +140,7 @@ final class SessionVault {
         synchronized(STORAGE){try{return current().getLong("issued")+SecurityPolicy.SESSION_MS;}catch(Exception e){return 0;}}
     }
     void revokeAccess(){
-        synchronized(STORAGE){if(!exists())return;try{JSONObject d=current();d.put("verifiedAt",0).put("manualLock",true);write(d);}catch(Exception e){clear();}}
+        synchronized(STORAGE){inventory=null;if(!exists())return;try{JSONObject d=current();d.put("verifiedAt",0).put("manualLock",true);write(d);}catch(Exception e){clear();}}
     }
     long changePin(String oldPin,String newPin)throws Exception{
         if(!newPin.matches("[0-9]{6}"))throw new Exception("Choose a six-digit PIN.");
@@ -143,6 +155,31 @@ final class SessionVault {
             }finally{Arrays.fill(verifier,(byte)0);}
             return expires;
         }
+    }
+    java.util.List<VivintClient.Camera> cameraInventory(boolean force)throws Exception{
+        synchronized(NETWORK){
+            final String id;
+            synchronized(STORAGE){
+                id=current().getString("id");
+                if(!force&&inventory!=null&&id.equals(inventory.session)&&android.os.SystemClock.elapsedRealtime()<inventory.until)
+                    return new java.util.ArrayList<>(inventory.cameras);
+                inventory=null;
+            }
+            java.util.List<VivintClient.Camera> fresh=use(VivintClient::cameras);
+            synchronized(STORAGE){
+                JSONObject current=current();
+                if(!id.equals(current.optString("id")))throw new Exception("Session changed. Try again.");
+                final CameraInventory cached=new CameraInventory(id,fresh);
+                inventory=cached;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{
+                    synchronized(STORAGE){if(inventory==cached)inventory=null;}
+                },CAMERA_CACHE_MS);
+            }
+            return fresh;
+        }
+    }
+    void invalidateCameraInventory(){
+        synchronized(STORAGE){inventory=null;}
     }
     interface Operation<T>{T run(VivintClient c)throws Exception;}
     <T>T use(Operation<T> operation)throws Exception{

@@ -14,29 +14,35 @@ final class RecordingFields {
         "recordingavailable","hasrecording","hasvideo","hasclip","has_video","has_clip","has_recording","md","meta","metadata","data","pnlctx"));
     private final Map<String,Integer> kinds=new TreeMap<>();
     private final Map<String,Integer> fields=new TreeMap<>();
+    private final Map<String,Integer> additional=new TreeMap<>();
+    private final Map<String,Integer> identifierPresence=new TreeMap<>();
+    private final Map<String,Set<String>> fieldsByKind=new TreeMap<>();
     private int events,unknownFields;
     void inspect(JSONObject event,String kind){
         events++;kinds.put(kind,kinds.getOrDefault(kind,0)+1);
-        walk(event,"",0,new int[]{0});
+        if(event.has("_id")&&!event.isNull("_id"))identifierPresence.put(kind,identifierPresence.getOrDefault(kind,0)+1);
+        walk(event,"",0,new int[]{0},kind);
     }
-    private void walk(JSONObject object,String prefix,int depth,int[] count){
+    private void walk(JSONObject object,String prefix,int depth,int[] count,String kind){
         if(object==null||depth>3||count[0]>=100)return;
         Iterator<String> keys=object.keys();
         while(keys.hasNext()&&count[0]<100){
             String key=keys.next();count[0]++;
             String normalized=key.toLowerCase(Locale.ROOT);
-            if(!MEDIA.contains(normalized)){
-                if(!Arrays.asList("ts","icon","me","dn").contains(normalized))unknownFields++;
-                continue;
-            }
+            boolean candidate=MEDIA.contains(normalized);
+            if(!candidate&&Arrays.asList("ts","icon","me","dn").contains(normalized))continue;
+            if(!candidate)unknownFields++;
+            if(!normalized.matches("[a-z_][a-z0-9_]{0,31}")||normalized.matches(".*(password|passwd|secret|token|cookie|credential|authorization|email|username|apikey|api_key|session).*"))continue;
             Object value=object.opt(key);
             String type=value instanceof JSONObject?"object":value instanceof JSONArray?"array":value instanceof String?"text":value instanceof Number?"number":value instanceof Boolean?"boolean":"null";
             String path=prefix+normalized+" ("+type+")";
-            fields.put(path,fields.getOrDefault(path,0)+1);
-            if(value instanceof JSONObject)walk((JSONObject)value,prefix+normalized+".",depth+1,count);
-            else if(value instanceof JSONArray){
+            if(candidate)fields.put(path,fields.getOrDefault(path,0)+1);
+            else if(depth==0&&additional.size()<80)additional.put(path,additional.getOrDefault(path,0)+1);
+            if(depth==0)fieldsByKind.computeIfAbsent(kind,k->new TreeSet<>()).add(path);
+            if(candidate&&value instanceof JSONObject)walk((JSONObject)value,prefix+normalized+".",depth+1,count,kind);
+            else if(candidate&&value instanceof JSONArray){
                 JSONArray array=(JSONArray)value;
-                for(int i=0;i<Math.min(array.length(),3)&&count[0]<100;i++)walk(array.optJSONObject(i),prefix+normalized+"[].",depth+1,count);
+                for(int i=0;i<Math.min(array.length(),3)&&count[0]<100;i++)walk(array.optJSONObject(i),prefix+normalized+"[].",depth+1,count,kind);
             }
         }
     }
@@ -45,7 +51,13 @@ final class RecordingFields {
             .append("\n\nPotential recording-related field names and types (counts):\n");
         if(fields.isEmpty())b.append("None of the known candidate fields were returned.\n");
         else for(Map.Entry<String,Integer> item:fields.entrySet())b.append(item.getKey()).append(": ").append(item.getValue()).append("\n");
-        return b.append("\nOther field occurrences (not displayed): ").append(unknownFields)
+        b.append("\nEvents containing an identifier (values hidden): ").append(identifierPresence);
+        b.append("\n\nAdditional top-level field names and types:\n");
+        if(additional.isEmpty())b.append("None to display.\n");
+        else for(Map.Entry<String,Integer> item:additional.entrySet())b.append(item.getKey()).append(": ").append(item.getValue()).append("\n");
+        b.append("\nTop-level field presence by event type:\n");
+        for(Map.Entry<String,Set<String>> item:fieldsByKind.entrySet())b.append(item.getKey()).append(": ").append(item.getValue()).append("\n");
+        return b.append("\nOther field occurrences (including filtered fields): ").append(unknownFields)
             .append("\n\nThis report checks only the existing panel history response. A field is not proof of playback support. No field values, URLs, tokens, account IDs or recordings are shown or saved.").toString();
     }
 }

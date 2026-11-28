@@ -54,6 +54,9 @@ public final class AlertService extends Service {
     private TextView popupCountdown;
     private Runnable countdownTick;
     private boolean previewOutput;
+    private ProgressBar previewLoading;
+    private long previewRequestedAt,previewPlayerAt;
+    private boolean previewFallbackReported;
     private long previewReadySince,lastPreviewFrames,lastPreviewFrameAt;
     private boolean autoOpenRequested;
     private Runnable previewTimeout;
@@ -281,9 +284,11 @@ public final class AlertService extends Service {
     }
     private void startPreview(VivintClient.Alert event,org.videolan.libvlc.util.VLCVideoLayout layout,TextView state){
         final int generation=++previewGeneration;
+        previewRequestedAt=SystemClock.elapsedRealtime();
+        diagnostics().edit().putString("previewState","Looking up camera connection").apply();
         previewWorker.execute(()->{
             try{
-                List<VivintClient.Camera> cameras=vault.use(VivintClient::cameras);
+                List<VivintClient.Camera> cameras=vault.cameraInventory(false);
                 VivintClient.Stream chosen=null;
                 int matches=0;
                 for(VivintClient.Camera camera:cameras){
@@ -297,7 +302,7 @@ public final class AlertService extends Service {
                 final VivintClient.Stream stream=matches==1?chosen:null;
                 ui.post(()->{
                     if(generation!=previewGeneration||overlay==null||!previewAuthorized())return;
-                    if(stream==null){state.setText("Preview unavailable");return;}
+                    if(stream==null){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","No unique compatible stream").apply();return;}
                     try{
                         ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching=1000","--no-video-title-show"));
                         previewVlc=new org.videolan.libvlc.LibVLC(this,args);
@@ -313,12 +318,13 @@ public final class AlertService extends Service {
                             int count=type==org.videolan.libvlc.MediaPlayer.Event.Vout?e.getVoutCount():0;
                             ui.post(()->{
                                 if(generation!=previewGeneration)return;
-                                if(count>0){previewOutput=true;state.setText("Live preview · Muted");diagnostics().edit().putString("previewState","Video output reported (not proof of visible frames)").apply();}
-                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
+                                if(count>0){previewOutput=true;state.setText("Connecting video…");diagnostics().edit().putString("previewState","Video output reported; waiting for frames").apply();}
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){previewWorker.execute(()->vault.invalidateCameraInventory());stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
                             });
                         });
-                        previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;
-                        diagnostics().edit().putString("previewState","Connecting using TextureView").apply();
+                        previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;previewFallbackReported=false;
+                        previewPlayerAt=SystemClock.elapsedRealtime();
+                        diagnostics().edit().putString("previewState","Connecting using TextureView · camera lookup "+(previewPlayerAt-previewRequestedAt)+" ms").apply();
                         previewPlayer.play();
                         previewTimeout=()->{
                             if(generation==previewGeneration&&!previewOutput){
@@ -336,7 +342,7 @@ public final class AlertService extends Service {
                         ui.postDelayed(previewGuard,1000);
                     }catch(RuntimeException|LinkageError e){stopPreview();state.setText("Preview unavailable");}
                 });
-            }catch(Exception e){ui.post(()->{if(generation==previewGeneration)state.setText("Preview unavailable");});}
+            }catch(Exception e){ui.post(()->{if(generation==previewGeneration){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","Camera discovery failed").apply();}});}
         });
     }
     private long displayedPreviewFrames(){
@@ -354,18 +360,24 @@ public final class AlertService extends Service {
             lastPreviewFrames=frames;lastPreviewFrameAt=now;
             if(previewReadySince==0){
                 previewReadySince=now;
-                diagnostics().edit().putString("previewState","Displayed-picture counter advancing").apply();
+                finishPreviewLoading();
+                diagnostics().edit().putString("previewState","Displayed-picture counter advancing · total "+(now-previewRequestedAt)+" ms · player "+(now-previewPlayerAt)+" ms").apply();
             }
         }
         if(frames>=0&&previewReadySince>0&&now-lastPreviewFrameAt>4000L){
             previewReadySince=0;
             state.setText("Preview buffering…");
         }
-        if(previewReadySince>0)state.setText("Live preview · Muted");
-        else if(frames<0&&previewOutput)state.setText("Live preview · Muted");
+        if(previewReadySince>0){finishPreviewLoading();state.setText("Live preview · Muted");}
+        else if(previewOutput&&now-previewPlayerAt>=10000L){
+            finishPreviewLoading();state.setText("Preview connected · Muted");
+            if(!previewFallbackReported){previewFallbackReported=true;diagnostics().edit().putString("previewState","Video output reported; displayed frames not confirmed · "+(now-previewRequestedAt)+" ms").apply();}
+        }
     }
 
+    private void finishPreviewLoading(){if(previewLoading!=null)previewLoading.setVisibility(View.GONE);}
     private void stopPreview(){
+        finishPreviewLoading();
         previewGeneration++;
         previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
@@ -427,8 +439,10 @@ public final class AlertService extends Service {
                 };
                 frame.setClipChildren(true);frame.setClipToPadding(true);frame.setBackgroundColor(Color.BLACK);
                 frame.addView(preview,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+                previewLoading=new ProgressBar(this);previewLoading.setIndeterminate(true);previewLoading.setFocusable(false);
+                frame.addView(previewLoading,new FrameLayout.LayoutParams(dp(30),dp(30),Gravity.CENTER));
                 box.addView(frame,new LinearLayout.LayoutParams(-1,previewHeight));
-                previewStatus=new TextView(this);previewStatus.setText("Connecting preview…");previewStatus.setTextColor(Color.WHITE);previewStatus.setTextSize(11);previewStatus.setMaxLines(2);box.addView(previewStatus);
+                previewStatus=new TextView(this);previewStatus.setText("Connecting to camera…");previewStatus.setTextColor(Color.WHITE);previewStatus.setTextSize(11);previewStatus.setMaxLines(2);box.addView(previewStatus);
             }
             LinearLayout actions=new LinearLayout(this);
             Button no=popupButton("Dismiss",false);no.setOnClickListener(v->dismissPopup("Dismiss button"));
@@ -466,7 +480,7 @@ public final class AlertService extends Service {
     private void hideOverlay(){
         if(countdownTick!=null){ui.removeCallbacks(countdownTick);countdownTick=null;}
         popupCountdown=null;
-        stopPreview();
+        stopPreview();previewLoading=null;
         if(expiry!=null){ui.removeCallbacks(expiry);expiry=null;}
         if(overlay!=null){try{windows.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}
     }
