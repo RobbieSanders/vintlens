@@ -30,6 +30,9 @@ public final class AlertService extends Service {
     private final Set<String> seen=new LinkedHashSet<>();
     private long started;
     private volatile boolean running;
+    private static volatile boolean monitoring;
+    static boolean monitoring(){return monitoring;}
+    private SharedPreferences diagnostics(){return getSharedPreferences("alert_diagnostics",MODE_PRIVATE);}
     private long nextPollAllowed;
     private AlertPreferences options;
     private SessionVault vault;
@@ -96,7 +99,7 @@ public final class AlertService extends Service {
         try{startForeground(RUNNING,status(test?"Testing notification":"Monitoring selected camera events"));}
         catch(RuntimeException e){if(test)diagnostic("Foreground service failed: "+e.getClass().getSimpleName());stopSelf();return START_NOT_STICKY;}
         if(options.enabled()&&worker==null){
-            started=System.currentTimeMillis();running=true;
+            started=System.currentTimeMillis();running=true;monitoring=true;
             worker=Executors.newSingleThreadScheduledExecutor();
             worker.scheduleWithFixedDelay(this::poll,0,30,TimeUnit.SECONDS);
         }
@@ -119,24 +122,41 @@ public final class AlertService extends Service {
         if(!options.enabled()||!vault.usable()){ui.post(this::stopSelf);return;}
         if(!awake()||System.currentTimeMillis()<nextPollAllowed)return;
         try{
-            List<VivintClient.Alert> events=vault.use(VivintClient::alerts);
+            diagnostics().edit().putLong("lastAttempt",System.currentTimeMillis()).putString("pollState","Checking history").apply();
+            VivintClient.AlertBatch batch=vault.use(VivintClient::alerts);
+            if(!running||!vault.exists())return;
+            SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report());
+            if(batch.stats.historyResponses>0)info.putLong("lastSuccess",System.currentTimeMillis());
+            info.putString("pollState",batch.stats.historyResponses==0?"No compatible history response":batch.stats.historyFailures>0?"Partial history response":"History retrieved").apply();
+            if(batch.stats.historyResponses==0){nextPollAllowed=System.currentTimeMillis()+120000L;return;}
+            List<VivintClient.Alert> events=batch.events;
             events.sort(Comparator.comparingLong(a->a.time));
             VivintClient.Alert newest=null;
+            int eligible=0;
             for(VivintClient.Alert a:events){
                 if(!seen.add(a.key))continue;
                 if(a.time>=started && options.matches(a)){
                     String key=a.camera+":"+a.kind;
                     long last=cooldown.getOrDefault(key,0L);
-                    if(a.time-last>=90000L)newest=a;
+                    if(a.time-last>=90000L){newest=a;eligible++;}
                 }
             }
             while(seen.size()>300){Iterator<String> it=seen.iterator();it.next();it.remove();}
+            diagnostics().edit().putInt("eligible",eligible).apply();
             if(newest!=null){
                 VivintClient.Alert event=newest;
                 cooldown.put(event.camera+":"+event.kind,event.time);
-                ui.post(()->{if(running&&awake()&&options.enabled()&&!options.get("dnd",false)&&vault.exists()&&!MainActivity.visible)showEvent(event);});
+                ui.post(()->{
+                    if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists())return;
+                    if(MainActivity.visible){
+                        if(MainActivity.foregroundAlert(event.kind))
+                            diagnostics().edit().putString("delivery","In-app notification submitted").apply();
+                        else diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();
+                    }else showEvent(event);
+                });
             }
         }catch(Exception e){
+            diagnostics().edit().putString("pollState","History request failed; retry in two minutes").putInt("eligible",0).apply();
             nextPollAllowed=System.currentTimeMillis()+120000L;
             if(!vault.exists())ui.post(this::stopSelf);
         }
@@ -159,6 +179,7 @@ public final class AlertService extends Service {
                 .setTimeoutAfter(10000).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
             if(nm().areNotificationsEnabled()){nm().notify(EVENT,n);posted=true;}
         }catch(RuntimeException e){error=" · "+e.getClass().getSimpleName();}
+        if(!test)diagnostics().edit().putString("delivery",overlayShown?"Overlay submitted":posted?"System notification submitted":"No popup submitted; check TV permissions").apply();
         if(test)diagnostic((overlayShown?"Overlay window added":granted?"Overlay window failed":"Overlay permission not granted")
             +" · "+(posted?"System notification submitted":"System notification not submitted")+error
             +" · A submitted window may still be hidden by TV firmware.");
@@ -209,7 +230,7 @@ public final class AlertService extends Service {
         if(overlay!=null){try{windows.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}
     }
     @Override public void onDestroy(){
-        running=false;
+        running=false;monitoring=false;
         if(worker!=null){worker.shutdownNow();worker=null;}
         hideOverlay();ui.removeCallbacksAndMessages(null);
         if(screenReceiver!=null)try{unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}

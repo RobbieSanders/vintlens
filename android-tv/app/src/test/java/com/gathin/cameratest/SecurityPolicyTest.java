@@ -20,6 +20,17 @@ public class SecurityPolicyTest {
     @Test public void rollbackFailsClosed(){
         assertFalse(SecurityPolicy.valid(1000000L,2000000L,1500000L));
     }
+    @Test public void recognizesPersonSeenAndKeepsPersonPreferenceIndependent(){
+        assertEquals("Person seen",SecurityPolicy.kind("person_seen",""));
+        assertEquals("Person seen",SecurityPolicy.kind("","Person seen"));
+        assertEquals("Person seen",SecurityPolicy.kind("person_detected",""));
+        assertEquals("Doorbell pressed",SecurityPolicy.kind("","Doorbell button pressed"));
+        assertNull(SecurityPolicy.kind("unrecognized",""));
+        assertTrue(SecurityPolicy.permitted("Person seen","Disarmed",true,true,true,true,true,false,true));
+        assertFalse(SecurityPolicy.permitted("Person seen","Disarmed",true,true,true,true,true,true,false));
+        assertFalse(SecurityPolicy.permitted("Person seen","Unknown",true,true,true,true,true,true,true));
+        assertFalse(SecurityPolicy.permitted("Motion detected","Disarmed",true,true,true,true,true,false,true));
+    }
     @Test public void explicitEventAndAlarmFilters(){
         assertEquals("Person lingering",SecurityPolicy.kind("person_lingering",""));
         assertNull(SecurityPolicy.kind("armed_stay","Smart Deter enabled"));

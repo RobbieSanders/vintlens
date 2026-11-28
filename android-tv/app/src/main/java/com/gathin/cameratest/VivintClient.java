@@ -404,7 +404,7 @@ final class VivintClient {
             JSONObject entry=systems.optJSONObject(i);if(entry==null)continue;
             String panel=entry.optString("panid","");if(!panel.matches("[0-9]+"))continue;
             JSONObject sys=get(API+"/systems/"+panel+"?includerules=false",true).optJSONObject("system");
-            if(sys==null)continue;
+            if(sys==null){result.historyAvailable=false;result.stats.historyFailures++;continue;}
             JSONArray services=sys.optJSONArray("srvs");
             boolean smartDrive=false;
             if(services!=null)for(int j=0;j<services.length();j++){
@@ -434,8 +434,48 @@ final class VivintClient {
         final String kind,camera;final long time;
         History(String kind,String camera,long time){this.kind=kind;this.camera=camera;this.time=time;}
     }
+    static final class EventStats {
+        int received,recognized,unknown,invalidTime,unmatched,historyResponses,historyFailures;
+        int iconFields,messageFields,deviceFields,contextFields;
+        String lastKind="";
+        long lastEventTime=0;
+        void inspect(JSONObject event){
+            received++;
+            if(event==null)return;
+            if(event.has("icon"))iconFields++;
+            if(event.has("me"))messageFields++;
+            if(event.has("dn"))deviceFields++;
+            if(event.optJSONObject("pnlctx")!=null)contextFields++;
+        }
+        void recognized(String kind,long time){
+            recognized++;
+            if(time>=lastEventTime){lastEventTime=time;lastKind=kind;}
+        }
+        String report(){
+            return "History responses: "+historyResponses+" · failed: "+historyFailures
+                +"\nEvents received: "+received+" · recognized: "+recognized+" · unrecognized: "+unknown
+                +"\nInvalid timestamp: "+invalidTime+" · camera not matched: "+unmatched
+                +"\nFields present (counts): icon "+iconFields+", message "+messageFields+", device "+deviceFields+", context "+contextFields
+                +"\nLatest recognized type: "+(lastKind.isEmpty()?"None":lastKind);
+        }
+    }
+    private static long eventTime(JSONObject event){
+        String raw=event.optString("ts","").trim();
+        try{
+            if(raw.matches("[0-9]{10}"))return Long.parseLong(raw)*1000L;
+            if(raw.matches("[0-9]{13}"))return Long.parseLong(raw);
+            return java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli();
+        }catch(Exception e){return -1;}
+    }
+    private static String eventDevice(JSONObject event){
+        String name=event.optString("dn","").trim();
+        JSONObject ctx=event.optJSONObject("pnlctx");
+        if(name.isEmpty()&&ctx!=null)name=ctx.optString("dn","").trim();
+        return name;
+    }
     static final class Overview{
         String arm="Unknown";boolean dvr,historyAvailable=true;final List<History> events=new ArrayList<>();
+        final EventStats stats=new EventStats();
     }
     Overview overview()throws Exception{
         Overview result=new Overview();
@@ -459,21 +499,22 @@ final class VivintClient {
             }
             JSONArray history;
             try{history=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");}
-            catch(Exception e){result.historyAvailable=false;continue;}
-            if(history==null){result.historyAvailable=false;continue;}
+            catch(Exception e){result.historyAvailable=false;result.stats.historyFailures++;continue;}
+            if(history==null){result.historyAvailable=false;result.stats.historyFailures++;continue;}
+            result.stats.historyResponses++;
             for(int j=0;j<history.length();j++){
-                JSONObject event=history.optJSONObject(j);if(event==null)continue;
-                long time;
-                try{time=java.time.OffsetDateTime.parse(event.optString("ts","")).toInstant().toEpochMilli();}catch(Exception e){continue;}
+                JSONObject event=history.optJSONObject(j);result.stats.inspect(event);if(event==null){result.stats.unknown++;continue;}
+                long time=eventTime(event);
+                if(time<=0){result.stats.invalidTime++;continue;}
                 String icon=event.optString("icon",""),kind=SecurityPolicy.kind(icon,event.optString("me",""));
                 if(kind==null){
                     if("armed_stay".equals(icon))kind="System armed stay";
                     else if("armed_away".equals(icon))kind="System armed away";
                     else if("disarmed".equals(icon))kind="System disarmed";
-                    else continue;
+                    else {result.stats.unknown++;continue;}
                 }
-                JSONObject ctx=event.optJSONObject("pnlctx");
-                String camera=event.optString("dn",ctx==null?"":ctx.optString("dn","")).trim();
+                result.stats.recognized(kind,time);
+                String camera=eventDevice(event);
                 result.events.add(new History(kind,camera,time));
             }
         }
@@ -490,12 +531,16 @@ final class VivintClient {
             this.key=key;this.camera=camera;this.kind=kind;this.arm=arm;this.time=time;
         }
     }
-    List<Alert> alerts() throws Exception {
+    static final class AlertBatch {
+        final List<Alert> events=new ArrayList<>();
+        final EventStats stats=new EventStats();
+    }
+    AlertBatch alerts() throws Exception {
         JSONObject account=get(API+"/authuser",true);
         JSONObject user=account.optJSONObject("u");
         JSONArray systems=user==null?null:user.optJSONArray("system");
         if(systems==null)throw new Exception("No compatible panels.");
-        List<Alert> alerts=new ArrayList<>();
+        AlertBatch batch=new AlertBatch();
         long now=System.currentTimeMillis();
         for(int i=0;i<systems.length();i++){
             JSONObject summary=systems.optJSONObject(i);
@@ -504,7 +549,7 @@ final class VivintClient {
             if(!panel.matches("[0-9]+"))continue;
             JSONObject sys=get(API+"/systems/"+panel+"?includerules=false",true).optJSONObject("system");
             JSONArray partitions=sys==null?null:sys.optJSONArray("par");
-            if(partitions==null)continue;
+            if(partitions==null){batch.stats.historyFailures++;continue;}
             java.util.Map<String,String> names=new java.util.HashMap<>();
             java.util.Map<String,String> arms=new java.util.HashMap<>();
             for(int j=0;j<partitions.length();j++){
@@ -520,26 +565,27 @@ final class VivintClient {
                     if(!name.isEmpty()){names.put(name.toLowerCase(Locale.ROOT),name);arms.put(name.toLowerCase(Locale.ROOT),arm);}
                 }
             }
-            JSONObject history=get(API+"/"+panel+"/1/history?lim=20",true);
-            JSONArray list=history.optJSONArray("his");
-            if(list==null)continue;
+            JSONArray list;
+            try{list=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");}
+            catch(Exception e){batch.stats.historyFailures++;continue;}
+            if(list==null){batch.stats.historyFailures++;continue;}
+            batch.stats.historyResponses++;
             for(int j=0;j<list.length();j++){
-                JSONObject event=list.optJSONObject(j);
-                if(event==null)continue;
-                long time;
-                try{time=java.time.OffsetDateTime.parse(event.optString("ts","")).toInstant().toEpochMilli();}
-                catch(Exception e){continue;}
-                if(time>now+5000||now-time>90000)continue;
-                JSONObject ctx=event.optJSONObject("pnlctx");
-                String device=event.optString("dn",ctx==null?"":ctx.optString("dn","")).trim().toLowerCase(Locale.ROOT);
-                String name=names.get(device);
-                if(name==null)continue;
+                JSONObject event=list.optJSONObject(j);batch.stats.inspect(event);
+                if(event==null){batch.stats.unknown++;continue;}
+                long time=eventTime(event);
+                if(time<=0){batch.stats.invalidTime++;continue;}
                 String kind=SecurityPolicy.kind(event.optString("icon",""),event.optString("me",""));
-                if(kind==null)continue;
-                alerts.add(new Alert(panel+":"+time+":"+device+":"+kind,name,kind,arms.get(device),time));
+                if(kind==null){batch.stats.unknown++;continue;}
+                batch.stats.recognized(kind,time);
+                String device=eventDevice(event).toLowerCase(Locale.ROOT);
+                String name=names.get(device);
+                if(name==null){batch.stats.unmatched++;continue;}
+                if(time>now+5000||now-time>300000L)continue;
+                batch.events.add(new Alert(panel+":"+time+":"+device+":"+kind,name,kind,arms.get(device),time));
             }
         }
-        return alerts;
+        return batch;
     }
     void clear() {
         http.dispatcher().cancelAll();

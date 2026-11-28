@@ -12,6 +12,6 @@ final class AlertPreferences {
     boolean matches(VivintClient.Alert a){
         if(get("dnd",false))return false;
         return SecurityPolicy.permitted(a.kind,a.arm,get("stay",true),get("away",true),get("disarmed",false),
-            get("linger",true),get("doorbell",true),get("motion",false));
+            get("linger",true),get("doorbell",true),get("motion",false),get("person",get("motion",false)));
     }
 }

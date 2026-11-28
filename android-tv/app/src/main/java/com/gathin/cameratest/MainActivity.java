@@ -23,6 +23,15 @@ import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
     static volatile boolean visible=false;
+    private static java.lang.ref.WeakReference<MainActivity> foreground=new java.lang.ref.WeakReference<>(null);
+    static boolean foregroundAlert(String kind){
+        MainActivity a=foreground.get();
+        if(a==null||!visible||a.stopped||a.isFinishing()||a.isDestroyed()||!a.unlockedScreen()
+            ||"settingsPin".equals(a.screen)||"changePin".equals(a.screen)
+            ||a.sessionUntil<=System.currentTimeMillis()||a.viewUntil<=System.currentTimeMillis())return false;
+        Toast.makeText(a,"VintLens: "+kind,Toast.LENGTH_LONG).show();
+        return true;
+    }
     private static final int BG=0xff0b1420, PANEL=0xff182635, WHITE=0xfff5f8fc, MUTED=0xffa8bdd0, ACCENT=0xffa3ddff;
     private static final int OVERLAY_PERMISSION=201;
     private int gridPage=0, selectedIndex=0;
@@ -132,7 +141,7 @@ public final class MainActivity extends Activity {
         if(visible){stopped=false;entry("");}
     }
     @Override protected void onResume(){
-        super.onResume();visible=true;
+        super.onResume();visible=true;foreground=new java.lang.ref.WeakReference<>(this);
         boolean returning=permissionTrip&&SystemClock.elapsedRealtime()<=permissionTripUntil&&sessionUntil>System.currentTimeMillis()&&vault.usable();
         permissionTrip=false;permissionTripUntil=0;
         if(returning){stopped=false;showSettings();}
@@ -144,7 +153,7 @@ public final class MainActivity extends Activity {
         FrameLayout blank=new FrameLayout(this);blank.setBackgroundColor(BG);setContentView(blank);
     }
     @Override protected void onPause(){
-        visible=false;
+        visible=false;foreground.clear();ui.removeCallbacks(activityRefresh);
         if(permissionTrip){releaseAll();ui.removeCallbacks(idle);ui.removeCallbacks(settingsExpiry);closeProtectedDialog();}
         else{
             if("strict".equals(pinMode()))vault.revokeAccess();
@@ -189,7 +198,7 @@ public final class MainActivity extends Activity {
         ui.postDelayed(idle,alerts.get("idleLock",false)?Math.min(left,SecurityPolicy.IDLE_MS):left);
     }
     private void invalidate(){
-        generation++;busy=false;ui.removeCallbacks(idle);ui.removeCallbacks(settingsExpiry);closeProtectedDialog();releaseAll();
+        generation++;busy=false;ui.removeCallbacks(idle);ui.removeCallbacks(settingsExpiry);ui.removeCallbacks(activityRefresh);closeProtectedDialog();releaseAll();
         cameras.clear();allCameras.clear();overview=null;overviewAt=0;
         if(pending!=null){pending.clear();pending=null;}
     }
@@ -571,6 +580,7 @@ public final class MainActivity extends Activity {
         if(sessionUntil<=System.currentTimeMillis()||viewUntil<=System.currentTimeMillis()||!vault.exists()){expireView();return false;}
         if(notificationOnly&&!"single".equals(name)){finish();return false;}
         releaseAll();screen=name;busy=false;page(title,description,scroll);
+        if(!"activity".equals(name))ui.removeCallbacks(activityRefresh);
         if(!"settings".equals(name)&&!"manage".equals(name)&&!"changePin".equals(name))ui.removeCallbacks(settingsExpiry);
         if(securityPrefs().getBoolean("keepAwake",true)&&("grid".equals(name)||"single".equals(name)))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1044,9 +1054,11 @@ public final class MainActivity extends Activity {
                 });
                 toggle("When Armed Stay","stay",true,null);toggle("When Armed Away","away",true,null);toggle("When Disarmed","disarmed",false,null);
                 toggle("Person lingering / loitering","linger",true,null);toggle("Doorbell pressed","doorbell",true,null);toggle("General motion","motion",false,null);
+                toggle("Person seen / person detection","person",alerts.get("motion",false),null);
                 root.addView(text("TV alerts use events already recorded in Vivint history. Phone push notifications can be off, but the camera must still generate a compatible event. These switches do not change your Vivint camera settings.",14,MUTED));
                 toggle("Interactive top-right popup","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
                 button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
+                button("Notification diagnostics",this::showNotificationDiagnostics);
                 root.addView(text("Overlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")+" · Alerts poll about every 30 seconds.",13,MUTED));
                 break;
             case "Storage":
@@ -1063,7 +1075,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.14",22,WHITE));
+        root.addView(text("VintLens · Version 0.15",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1149,6 +1161,33 @@ public final class MainActivity extends Activity {
             },i*1000L);
         }
     }
+    private void showNotificationDiagnostics(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
+        long attempt=d.getLong("lastAttempt",0),success=d.getLong("lastSuccess",0);
+        String report="Monitoring: "+(AlertService.monitoring()?"Running":"Not running")
+            +"\nHistory status: "+d.getString("pollState","No polling result yet")
+            +"\nLast poll: "+(attempt==0?"Never":android.text.format.DateFormat.format("MMM d h:mm:ss a",attempt))
+            +"\nLast successful sync: "+(success==0?"Never":android.text.format.DateFormat.format("MMM d h:mm:ss a",success))
+            +"\n"+d.getString("pollReport","No event counts yet")
+            +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
+            +"\nLast delivery: "+d.getString("delivery","None")
+            +"\nOverlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")
+            +"\nNormal polling: 30 seconds while TV is awake. Failed requests back off."
+            +"\nCounts are from the existing panel history endpoint, not all Vivint recordings. No raw event data or account details are stored.";
+        TextView details=text(report,15,WHITE);details.setPadding(dp(12),dp(8),dp(12),dp(8));
+        ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(details);
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Notification diagnostics")
+            .setView(scroll).setPositiveButton("Close",null)
+            .setNeutralButton("Refresh report",(dialog,which)->showNotificationDiagnostics()).show();
+    }
+    private final Runnable activityRefresh=new Runnable(){
+        @Override public void run(){
+            if(!visible||stopped||!"activity".equals(screen)||sessionUntil<=System.currentTimeMillis()||viewUntil<=System.currentTimeMillis())return;
+            loadOverview(true);
+            ui.postDelayed(this,60000L);
+        }
+    };
     private boolean overviewLoading=false;
     private void loadOverview(boolean force){
         if(overviewLoading||!unlockedScreen()||(!force&&overview!=null&&SystemClock.elapsedRealtime()-overviewAt<60000))return;
@@ -1158,9 +1197,10 @@ public final class MainActivity extends Activity {
                 VivintClient.Overview value=vault.use(VivintClient::overview);
                 ui.post(()->{
                     overviewLoading=false;if(!current(g))return;
+                    boolean changed=overview==null||!sameHistory(overview,value);
                     overview=value;overviewAt=SystemClock.elapsedRealtime();
                     if("grid".equals(screen))status.setText(cameras.size()+" cameras  ·  "+value.arm+" (last checked)"+(pages()>1?"  ·  Page "+(gridPage+1)+" of "+pages():""));
-                    if("activity".equals(screen))renderActivity();
+                    if("activity".equals(screen)){if(changed)renderActivity();else status.setText(activitySummary());}
                 });
             }catch(Exception e){ui.post(()->{overviewLoading=false;if(current(g)&&"activity".equals(screen))status.setText("Recent activity could not be loaded. Try refresh.");});}
         });
@@ -1168,12 +1208,25 @@ public final class MainActivity extends Activity {
     private void showActivity(){
         if(!unlocked("activity","Recent activity","Read-only Vivint history · Select an event to view its camera live.",true))return;
         renderActivity();loadOverview(true);
+        ui.removeCallbacks(activityRefresh);ui.postDelayed(activityRefresh,60000L);
+    }
+    private boolean sameHistory(VivintClient.Overview a,VivintClient.Overview b){
+        if(a.historyAvailable!=b.historyAvailable||a.events.size()!=b.events.size()||!a.stats.report().equals(b.stats.report()))return false;
+        for(int i=0;i<a.events.size();i++){
+            VivintClient.History x=a.events.get(i),y=b.events.get(i);
+            if(x.time!=y.time||!x.kind.equals(y.kind)||!x.camera.equals(y.camera))return false;
+        }
+        return true;
+    }
+    private String activitySummary(){
+        return overview==null?"Loading activity…":overview.arm+" · History as of "+android.text.format.DateFormat.format("h:mm a",System.currentTimeMillis()-(SystemClock.elapsedRealtime()-overviewAt))+" · Auto refresh: 60s";
     }
     private void renderActivity(){
         if(!"activity".equals(screen))return;
-        page("Recent activity",overview==null?"Loading activity…":overview.arm+"  ·  History as of "+android.text.format.DateFormat.format("h:mm a",System.currentTimeMillis()-(SystemClock.elapsedRealtime()-overviewAt)),true);
+        page("Recent activity",activitySummary(),true);
         button("Refresh activity",()->loadOverview(true));
         if(overview!=null){
+            root.addView(text(overview.stats.report(),13,MUTED));
             if(!overview.historyAvailable)root.addView(text("History unavailable for one or more panels. Refresh to try again.",15,MUTED));
             else if(overview.events.isEmpty())root.addView(text("No recent recognized camera or alarm events.",15,MUTED));
             for(VivintClient.History event:overview.events){
