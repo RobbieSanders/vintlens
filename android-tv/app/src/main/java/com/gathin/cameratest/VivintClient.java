@@ -404,7 +404,7 @@ final class VivintClient {
             JSONObject entry=systems.optJSONObject(i);if(entry==null)continue;
             String panel=entry.optString("panid","");if(!panel.matches("[0-9]+"))continue;
             JSONObject sys=get(API+"/systems/"+panel+"?includerules=false",true).optJSONObject("system");
-            if(sys==null){result.historyAvailable=false;result.stats.historyFailures++;continue;}
+            if(sys==null)continue;
             JSONArray services=sys.optJSONArray("srvs");
             boolean smartDrive=false;
             if(services!=null)for(int j=0;j<services.length();j++){
@@ -487,7 +487,7 @@ final class VivintClient {
             JSONObject entry=systems.optJSONObject(i);if(entry==null)continue;
             String panel=entry.optString("panid","");if(!panel.matches("[0-9]+"))continue;
             JSONObject sys=get(API+"/systems/"+panel+"?includerules=false",true).optJSONObject("system");
-            if(sys==null)continue;
+            if(sys==null){result.historyAvailable=false;result.stats.historyFailures++;continue;}
             JSONArray services=sys.optJSONArray("srvs");
             if(services!=null)for(int j=0;j<services.length();j++){
                 JSONObject service=services.optJSONObject(j);
