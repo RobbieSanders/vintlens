@@ -26,6 +26,7 @@ final class AlertPreferences {
     }
     boolean softwarePreview(){return get("softwarePreview",false);}
     boolean fastPreviewBuffer(){return get("fastPreviewBuffer",false);}
+    boolean realtime(){return get("realtime",false);}
     int pollSeconds(){return AlertTiming.pollSeconds(prefs.getString("pollSeconds",null));}
     String previewMode(){return AlertTiming.previewMode(prefs.getString("previewMode",null),get("livePreview",false));}
     boolean previewEnabled(){return AlertTiming.hasVideo(previewMode());}

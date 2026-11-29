@@ -560,6 +560,43 @@ final class VivintClient {
             this.key=key;this.camera=camera;this.kind=kind;this.arm=arm;this.time=time;
         }
     }
+    RealtimeSubscriber.Config realtimeConfig()throws Exception{
+        JSONObject account=get(API+"/authuser",true),user=account.optJSONObject("u");
+        if(user==null)throw new Exception("Account subscription unavailable.");
+        String channel=user.optString("mbc",""),id=user.optString("_id","");
+        if(!channel.matches("[A-Za-z0-9_-]{1,180}")||!id.matches("[A-Za-z0-9_-]{1,85}"))throw new Exception("Account subscription unavailable.");
+        Set<String> panels=new HashSet<>();
+        JSONArray systems=user.optJSONArray("system");
+        if(systems!=null)for(int i=0;i<systems.length();i++){
+            JSONObject system=systems.optJSONObject(i);
+            if(system!=null&&RealtimeSubscriber.numericId(system.optString("panid")))panels.add(system.optString("panid"));
+        }
+        if(panels.isEmpty())throw new Exception("No authorized panels.");
+        return new RealtimeSubscriber.Config("PlatformChannel#"+channel,"pn-"+id.toUpperCase(Locale.ROOT),panels);
+    }
+    Alert realtimeDoorbell(RealtimeSubscriber.Config config,RealtimeSubscriber.Ding ding)throws Exception{
+        if(!config.panels.contains(ding.panel)||!RealtimeSubscriber.numericId(ding.partition)||!RealtimeSubscriber.numericId(ding.device))return null;
+        if(!RealtimeSubscriber.fresh(ding.time,System.currentTimeMillis()))return null;
+        JSONObject system=get(API+"/systems/"+ding.panel+"?includerules=false",true).optJSONObject("system");
+        JSONArray partitions=system==null?null:system.optJSONArray("par");
+        if(partitions==null)return null;
+        for(int i=0;i<partitions.length();i++){
+            JSONObject partition=partitions.optJSONObject(i);
+            if(partition==null||!ding.partition.equals(partition.optString("parid")))continue;
+            String arm=SecurityPolicy.arm(partition.optInt("s",-1));
+            if("Unknown".equals(arm))return null;
+            JSONArray devices=partition.optJSONArray("d");
+            if(devices==null)continue;
+            for(int j=0;j<devices.length();j++){
+                JSONObject d=devices.optJSONObject(j);
+                if(d==null||!ding.device.equals(d.optString("_id"))||d.optBoolean("cpri",false)||!(d.has("ciu")||d.has("cius")))continue;
+                String name=d.optString("n","").trim();
+                if(name.isEmpty()||!RealtimeSubscriber.fresh(ding.time,System.currentTimeMillis()))return null;
+                return new Alert(ding.panel+":"+ding.time+":"+name.toLowerCase(Locale.ROOT)+":Doorbell pressed",name,"Doorbell pressed",arm,ding.time);
+            }
+        }
+        return null;
+    }
     static final class AlertBatch {
         final List<Alert> events=new ArrayList<>();
         final EventStats stats=new EventStats();

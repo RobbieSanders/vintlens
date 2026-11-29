@@ -1080,6 +1080,8 @@ public final class MainActivity extends Activity {
                 toggle("Fast preview buffer (500 ms, experimental)","fastPreviewBuffer",false,null);
                 root.addView(text("Software decoding may avoid competition for hardware video decoders, but can increase CPU use. The smaller buffer may reduce latency or cause stutter. Both affect popup previews only.",13,MUTED));
                 root.addView(text("Recorded playback is not available yet. Prefer recording currently uses a clearly labeled live fallback. Text only opens the notification without video.",13,MUTED));
+                toggle("Experimental real-time doorbell (PubNub)","realtime",false,null);
+                root.addView(text("Uses your signed-in account subscription for doorbell signals, verifies the camera and current alarm mode, and keeps history polling as fallback. Other event types still use history.",13,MUTED));
                 button("Event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Seconds between history checks","pollSeconds",new String[]{"15","30","60"}));
                 root.addView(text("15 seconds: faster experimental checks. 30 or 60 seconds reduce API traffic. Requests never overlap and failures back off. Vivint may publish events late.",13,MUTED));
                 root.addView(text("Interactive popups offer Dismiss and View live. VintLens never opens a camera automatically. Interactive mode temporarily receives remote focus; enable passive mode only if you prefer a hands-free popup.",13,MUTED));
@@ -1122,7 +1124,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.26",22,WHITE));
+        root.addView(text("VintLens · Version 0.27",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1281,6 +1283,11 @@ public final class MainActivity extends Activity {
             +"\nPreview lookup: "+d.getString("previewLookup","None")
             +"\nPopup remote focus: "+d.getString("popupFocus","None")
             +"\nAuto-open state: "+d.getString("autoViewState","None")
+            +"\nReal-time subscription: "+d.getString("realtimeState","Disabled")
+            +"\nReal-time messages: "+d.getInt("realtimeMessages",0)+" · doorbell signals: "+d.getInt("realtimeDings",0)+" · visitor hints: "+d.getInt("realtimeVisitors",0)
+            +"\nLast real-time signal: "+EventTimestamp.display(d.getLong("realtimeLast",0))
+            +"\nReal-time decision: "+d.getString("realtimeDecision","None")
+            +"\nLast delivered source: "+d.getString("eventSource","None")
             +"\nEvent-to-notification latency: "+d.getString("eventLatency","None")
             +"\n"+d.getString("eventTiming","No real event timing yet")
             +"\nLast history request duration: "+d.getLong("lastRequestMs",0)+" ms"

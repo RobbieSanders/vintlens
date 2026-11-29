@@ -32,6 +32,10 @@ public final class AlertService extends Service {
     private ScheduledExecutorService worker;
     private AlertExtras extras;
     private int failedPolls;
+    private volatile RealtimeSubscriber realtime;
+    private final java.util.concurrent.atomic.AtomicBoolean validatingDing=new java.util.concurrent.atomic.AtomicBoolean();
+    private long lastDingCheck=-10000L;
+    private final Map<String,Long> recentPushDoorbells=new HashMap<>(),recentHistoryDoorbells=new HashMap<>();
     private final ExecutorService previewWorker=Executors.newSingleThreadExecutor();
     private org.videolan.libvlc.LibVLC previewVlc;
     private org.videolan.libvlc.MediaPlayer previewPlayer;
@@ -105,13 +109,17 @@ public final class AlertService extends Service {
         NotificationChannel events=new NotificationChannel(ALERT_CHANNEL,"Security alerts",NotificationManager.IMPORTANCE_HIGH);
         events.setSound(null,null);events.enableVibration(false);events.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         nm().createNotificationChannel(status);nm().createNotificationChannel(events);
-        screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){closePopup("TV screen turned off");if(worker==null)stopSelf();}};
-        IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
+            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){stopRealtime();closePopup("TV screen turned off");if(worker==null)stopSelf();}
+            else refreshRealtime();
+        }};
+        IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);filter.addAction(Intent.ACTION_SCREEN_ON);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
             if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
             if(!options.previewEnabled())stopPreview();
+            refreshRealtime();
         });
         options.prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
     }
@@ -134,6 +142,7 @@ public final class AlertService extends Service {
             worker=Executors.newSingleThreadScheduledExecutor();
             worker.scheduleWithFixedDelay(this::pollIfDue,0,1,TimeUnit.SECONDS);
         }
+        refreshRealtime();
         if(test){
             String camera=i.getStringExtra("camera");
             if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}
@@ -156,6 +165,50 @@ public final class AlertService extends Service {
         PowerManager power=getSystemService(PowerManager.class);
         KeyguardManager keyguard=getSystemService(KeyguardManager.class);
         return power!=null&&power.isInteractive()&&(keyguard==null||!keyguard.isKeyguardLocked());
+    }
+    private void refreshRealtime(){
+        if(!running||!options.enabled()||!options.realtime()||!awake()||!vault.exists()){stopRealtime();return;}
+        if(realtime!=null)return;
+        RealtimeSubscriber source=new RealtimeSubscriber(vault,new RealtimeSubscriber.Listener(){
+            public void status(String message){if(running&&options.realtime())diagnostics().edit().putString("realtimeState",message).apply();}
+            public void signals(int messages,int dings,int visitors){if(!running||!options.realtime())return;
+                SharedPreferences d=diagnostics();d.edit().putInt("realtimeMessages",d.getInt("realtimeMessages",0)+messages)
+                    .putInt("realtimeDings",d.getInt("realtimeDings",0)+dings).putInt("realtimeVisitors",d.getInt("realtimeVisitors",0)+visitors)
+                    .putLong("realtimeLast",System.currentTimeMillis()).apply();}
+            public void doorbell(RealtimeSubscriber source,RealtimeSubscriber.Config config,String session,RealtimeSubscriber.Ding ding){queueDing(source,config,session,ding);}
+        });
+        realtime=source;diagnostics().edit().putString("realtimeState","Starting subscription").apply();source.start();
+    }
+    private void stopRealtime(){RealtimeSubscriber source=realtime;realtime=null;if(source!=null)source.close();
+        if(options!=null)diagnostics().edit().putString("realtimeState",options.realtime()?"Paused; history fallback":"Disabled; history polling").apply();}
+    private void queueDing(RealtimeSubscriber source,RealtimeSubscriber.Config config,String session,RealtimeSubscriber.Ding ding){
+        ScheduledExecutorService executor=worker;
+        if(source!=realtime||!running||executor==null||!validatingDing.compareAndSet(false,true))return;
+        try{executor.execute(()->{
+            try{
+                long now=SystemClock.elapsedRealtime();
+                if(source!=realtime||!running||!options.realtime()||!awake()||now<nextPollAllowed||now-lastDingCheck<5000L||!RealtimeSubscriber.fresh(ding.time,System.currentTimeMillis())||!session.equals(vault.sessionMarker()))return;
+                lastDingCheck=now;
+                long requested=System.currentTimeMillis(),startedAt=SystemClock.elapsedRealtime();
+                VivintClient.Alert a=vault.use(client->client.realtimeDoorbell(config,ding));
+                long received=System.currentTimeMillis(),duration=SystemClock.elapsedRealtime()-startedAt;
+                if(a==null){diagnostics().edit().putString("realtimeDecision","Doorbell signal could not be matched to a current authorized camera").apply();return;}
+                if(source!=realtime||!session.equals(vault.sessionMarker())||!RealtimeSubscriber.fresh(a.time,received)||a.time<started)return;
+                if(!options.matches(a)){diagnostics().edit().putString("realtimeDecision","Doorbell signal filtered by preferences").apply();return;}
+                if(crossDuplicate(a,true)||!extras.first(a.key,received)){diagnostics().edit().putString("realtimeDecision","Doorbell already seen in history or real time").apply();return;}
+                diagnostics().edit().putString("realtimeDecision","Authorized doorbell signal; submitting popup").apply();
+                ui.post(()->{if(source==realtime&&options.realtime())deliverReal(a,requested,received,duration,0,"PubNub");});
+            }catch(Exception e){if(AlertTiming.rateLimited(e))backoff();diagnostics().edit().putString("realtimeDecision","Validation failed; history fallback").apply();}
+            finally{validatingDing.set(false);}
+        });}catch(RejectedExecutionException e){validatingDing.set(false);}
+    }
+    private boolean crossDuplicate(VivintClient.Alert a,boolean push){
+        if(!"Doorbell pressed".equals(a.kind))return false;
+        String key=AlertExtras.hash(AlertExtras.panel(a.key)+":"+a.camera.toLowerCase(Locale.ROOT));
+        Map<String,Long> own=push?recentPushDoorbells:recentHistoryDoorbells,other=push?recentHistoryDoorbells:recentPushDoorbells;
+        long now=System.currentTimeMillis();own.entrySet().removeIf(e->now-e.getValue()>600000L);other.entrySet().removeIf(e->now-e.getValue()>600000L);
+        Long previous=other.get(key);boolean duplicate=previous!=null&&RealtimeSubscriber.crossSourceDuplicate(previous,a.time);
+        if(!duplicate)own.put(key,a.time);return duplicate;
     }
     private void pollIfDue(){
         if(!running)return;
@@ -189,6 +242,7 @@ public final class AlertService extends Service {
                 if(a.time<started){beforeStart++;continue;}
                 if(!extras.first(a.key,System.currentTimeMillis())){duplicates++;continue;}
                 if(!options.matches(a)){blocked++;extras.record(a.kind,"Suppressed by notification settings");continue;}
+                if(crossDuplicate(a,false)){duplicates++;continue;}
                 eligible++;
                 if(newest==null)newest=a;
                 else if(AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time)){extras.record(newest.kind,"Grouped under higher-priority or newer event");newest=a;}
@@ -199,7 +253,7 @@ public final class AlertService extends Service {
                     +" · before start: "+beforeStart+" · blocked by settings: "+blocked+" · other eligible events grouped: "+Math.max(0,eligible-1)).apply();
             if(newest!=null){
                 VivintClient.Alert event=newest;
-                ui.post(()->deliverReal(event,requestedAt,receivedAt,requestMs,previousSuccess));
+                ui.post(()->deliverReal(event,requestedAt,receivedAt,requestMs,previousSuccess,"History"));
             }
         }catch(Exception e){
             diagnostics().edit().putString("pollState",AlertTiming.rateLimited(e)?"Vivint rate limit; retry with backoff":"History request failed; retry with backoff").putInt("eligible",0).apply();
@@ -212,7 +266,7 @@ public final class AlertService extends Service {
         int separator=event.key.indexOf(':');
         return separator>0?event.key.substring(0,separator):null;
     }
-    private void deliverReal(VivintClient.Alert event,long requestedAt,long receivedAt,long requestMs,long previousSuccess){
+    private void deliverReal(VivintClient.Alert event,long requestedAt,long receivedAt,long requestMs,long previousSuccess,String source){
         if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists()){
             diagnostics().edit().putString("delivery","Event suppressed before popup: service, screen, preferences or session changed").apply();return;
         }
@@ -231,10 +285,10 @@ public final class AlertService extends Service {
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
             long deliveryTime=System.currentTimeMillis();
-            diagnostics().edit().putString("eventLatency",EventTimestamp.display(event.time)+" → "+EventTimestamp.display(deliveryTime)
+            diagnostics().edit().putString("eventSource",source).putString("eventLatency",EventTimestamp.display(event.time)+" → "+EventTimestamp.display(deliveryTime)
                 +" · "+Math.max(0,(deliveryTime-event.time)/1000)+" seconds from event timestamp to notification submission")
                 .putString("eventTiming","Event: "+EventTimestamp.display(event.time)+"\nPrevious successful history poll: "+EventTimestamp.display(previousSuccess)
-                    +"\nDetecting request began: "+EventTimestamp.display(requestedAt)+"\nHistory received: "+EventTimestamp.display(receivedAt)
+                    +"\nEvent source: "+source+"\nDetecting/validating request began: "+EventTimestamp.display(requestedAt)+"\nEvent validated or history received: "+EventTimestamp.display(receivedAt)
                     +" · "+requestMs+" ms request\nEvent age on receipt: "+Math.max(0,(receivedAt-event.time)/1000)+" seconds"
                     +"\nReceipt to popup submission: "+Math.max(0,deliveryTime-receivedAt)+" ms").apply();
             diagnostics().edit().putString("autoViewState","Manual viewing only; camera opens when View live is selected").apply();
@@ -526,7 +580,7 @@ public final class AlertService extends Service {
         if(overlay!=null){try{windows.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}
     }
     @Override public void onDestroy(){
-        running=false;monitoring=false;
+        running=false;monitoring=false;stopRealtime();
         if(worker!=null){worker.shutdownNow();worker=null;}
         closePopup("Monitoring service stopped");pendingTest=null;previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
         if(preferenceListener!=null)options.prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener);

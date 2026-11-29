@@ -224,6 +224,7 @@ final class SessionVault {
             }finally{client.clear();}
         }
     }
+    String sessionMarker(){synchronized(STORAGE){try{return current().getString("id");}catch(Exception e){return "";}}}
     boolean usable(){
         synchronized(STORAGE){try{current();return true;}catch(Exception e){return false;}}
     }
