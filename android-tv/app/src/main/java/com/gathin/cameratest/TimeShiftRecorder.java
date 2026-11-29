@@ -1,11 +1,7 @@
 package com.gathin.cameratest;
 
 import android.content.Context;
-import android.net.Uri;
 import android.os.SystemClock;
-import org.videolan.libvlc.LibVLC;
-import org.videolan.libvlc.Media;
-import org.videolan.libvlc.MediaPlayer;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -16,14 +12,12 @@ final class TimeShiftRecorder implements AutoCloseable {
     private final File dir,index,playbackIndex;
     private final int maxSegments;
     private final long maxBytes;
-    private LibVLC vlc;
-    private MediaPlayer player;
-    private Media media;
-    private volatile boolean failed,closed;
-    private long lastProgress=SystemClock.elapsedRealtime(),lastSequence=-1,availableMs,bytes,windowStart;
+    private volatile boolean closed;
+    private long lastProgress=SystemClock.elapsedRealtime(),lastSequence=-1;
+    private volatile long availableMs,bytes,windowStart;
     private final Map<Long,Long> segmentTimes=new HashMap<>();
     private String published="";
-    TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes)throws IOException{
+    TimeShiftRecorder(Context context,int minutes)throws IOException{
         int retention=minutes==10||minutes==15||minutes==30||minutes==60?minutes:5;
         maxSegments=retention*12;
         maxBytes=Math.max(128L,retention*25L)*1024L*1024L;
@@ -34,27 +28,21 @@ final class TimeShiftRecorder implements AutoCloseable {
         if(!dir.mkdir())throw new IOException("Private buffer unavailable");
         index=new File(dir,"buffer.m3u8");
         playbackIndex=new File(dir,"playback.m3u8");
-        try{
-            String root=dir.getAbsolutePath();
-            if(!root.matches("[A-Za-z0-9_./-]+"))throw new IOException("Unsupported private buffer path");
-            vlc=new LibVLC(context,new ArrayList<>(Arrays.asList("--quiet","--no-video-title-show","--network-caching=1000")));
-            player=new MediaPlayer(vlc);
-            media=new Media(vlc,Uri.parse(stream.address));
-            media.addOption(":rtsp-tcp");media.addOption(":rtsp-user="+stream.username);media.addOption(":rtsp-pwd="+stream.password);
-            media.addOption(":no-audio");media.addOption(":sout-no-audio");
-            media.addOption(":sout=#std{access=livehttp{seglen=5,delsegs=true,numsegs="+maxSegments+",index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}");
-            player.setEventListener(e->{if(e.type==MediaPlayer.Event.EncounteredError||e.type==MediaPlayer.Event.EndReached)failed=true;});
-            player.setMedia(media);player.setVolume(0);player.play();
-        }catch(IOException|RuntimeException|LinkageError e){close();throw e;}
+        if(!dir.getAbsolutePath().matches("[A-Za-z0-9_./-]+")){close();throw new IOException("Unsupported private buffer path");}
     }
+    static String outputOption(String root,int segments){
+        if(root==null||!root.matches("[A-Za-z0-9_./-]+")||segments<1||segments>720)throw new IllegalArgumentException("Invalid buffer output");
+        return ":sout=#duplicate{dst=display,dst=std{access=livehttp{seglen=5,delsegs=true,numsegs="+segments+",index="+root+"/buffer.m3u8,index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts},select=video}";
+    }
+    String outputOption(){return outputOption(dir.getAbsolutePath(),maxSegments);}
     File playlist(){return playbackIndex;}
     boolean ready(){return availableMs>=10000L&&playbackIndex.isFile();}
     long windowStart(){return windowStart;}
     long windowEnd(){return windowStart>0?windowStart+availableMs:0;}
     long availableMs(){return availableMs;}
     long megabytes(){return (bytes+1048575L)/1048576L;}
-    boolean healthy(){
-        if(closed||failed)return false;
+    synchronized boolean healthy(){
+        if(closed)return false;
         File[] files=dir.listFiles();if(files==null)return false;
         bytes=0;
         for(File file:files){bytes+=file.length();if(bytes>maxBytes)return false;}
@@ -94,12 +82,8 @@ final class TimeShiftRecorder implements AutoCloseable {
         }
         return SystemClock.elapsedRealtime()-lastProgress<45000L;
     }
-    @Override public void close(){
-        if(closed)return;closed=true;
-        if(player!=null){try{player.setEventListener(null);player.stop();}catch(RuntimeException ignored){}try{player.release();}catch(RuntimeException ignored){}player=null;}
-        if(media!=null){try{media.release();}catch(RuntimeException ignored){}media=null;}
-        if(vlc!=null){try{vlc.release();}catch(RuntimeException ignored){}vlc=null;}
-        deleteTree(dir);
+    @Override public synchronized void close(){
+        if(closed)return;closed=true;deleteTree(dir);
     }
     static void clearStale(File cache){deleteTree(new File(cache,"timeshift"));}
     private static void deleteTree(File root){
