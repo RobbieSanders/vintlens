@@ -48,7 +48,9 @@ final class RealtimeSubscriber implements Runnable {
     static boolean cameraHint(JSONObject d){
         if(d==null||!numericId(d.optString("_id")))return false;
         if(activeFlag(d.opt("vdt"))||activeFlag(d.opt("ctd")))return true;
-        Set<String> keys=d.keySet();
+        Set<String> keys=new HashSet<>();
+        Iterator<String> iterator=d.keys();
+        while(iterator.hasNext())keys.add(iterator.next());
         return keys.equals(new HashSet<>(Arrays.asList("_id","t")))
             ||keys.equals(new HashSet<>(Arrays.asList("_id","act","s")))
             ||keys.equals(new HashSet<>(Arrays.asList("_id","deter_on_duty","t")));
