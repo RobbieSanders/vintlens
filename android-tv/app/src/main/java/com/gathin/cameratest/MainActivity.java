@@ -1488,9 +1488,9 @@ public final class MainActivity extends Activity {
         ProgressBar spinner=new ProgressBar(this);spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));stage.addView(spinner,new LinearLayout.LayoutParams(dp(36),dp(36)));
         TextView message=text("Opening recorded footage",18,WHITE);message.setPadding(0,dp(12),0,0);stage.addView(message);
         LinearLayout bar=toolbar();
-        tool(bar,"Back",this::showActivity);tool(bar,"Retry",()->showEventLoading(event,download));tool(bar,"Go live",()->goLiveFromEvent(event));
+        tool(bar,"Back",this::showActivity);tool(bar,"Retry",()->{if(!busy)showEventLoading(event,download);});tool(bar,"Go live",()->goLiveFromEvent(event));
         if(EventClip.trusted(event.clip)==null&&!HistoryClipApi.validId(event.historyId)){spinner.setVisibility(View.GONE);status.setText("No recording reference for this event.");return;}
-        if(download)loadEventClip(event);else loadEventStream(event,spinner,message);
+        if(download)loadEventClip(event,spinner,message);else loadEventStream(event,spinner,message);
     }
     private void loadEventStream(VivintClient.History event,ProgressBar spinner,TextView message){
         if(busy||!"event".equals(screen))return;
@@ -1571,7 +1571,7 @@ public final class MainActivity extends Activity {
             }});
         }catch(RuntimeException|LinkageError e){showEventLoading(event,true);}
     }
-    private void loadEventClip(VivintClient.History event){
+    private void loadEventClip(VivintClient.History event,ProgressBar spinner,TextView loadingLabel){
         if(busy||!"event".equals(screen))return;
         busy=true;status.setText("Requesting recording…");final int request=++clipRequest,g=generation;
         worker.execute(()->{
@@ -1582,14 +1582,14 @@ public final class MainActivity extends Activity {
                 String session=vault.sessionMarker();
                 file=RecordingLoader.load(vault,event,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request,
                     message->{diagnostics.edit().putString("clipRequestState",message).apply();
-                        ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen))status.setText(message);});},
+                        ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){status.setText(message);loadingLabel.setText(message);}});},
                     message->{timings.append(message).append("\n");diagnostics.edit().putString("clipTiming",timings.toString()).apply();});
                 final java.io.File ready=file;
                 diagnostics.edit().putString("clipRequestState","Recording retrieved in "+(SystemClock.elapsedRealtime()-started)+" ms").apply();
                 ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){ready.delete();return;}busy=false;showRecordedClip(ready,true,event);});
             }catch(Exception e){if(file!=null)file.delete();String message=RecordingLoader.safeError(e);
                 diagnostics.edit().putString("clipRequestState",message).apply();
-                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText(message+". Select Retry to try again.");}});}
+                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;spinner.setVisibility(View.GONE);loadingLabel.setText("Recording unavailable");status.setText(message+". Select Retry to try again.");}});}
         });
     }
     private java.io.File recordingDirectory(){
