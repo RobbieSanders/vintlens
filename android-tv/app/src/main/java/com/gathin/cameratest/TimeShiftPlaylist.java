@@ -42,12 +42,14 @@ final class TimeShiftPlaylist {
         if(entries.size()>maxSegments)entries=new ArrayList<>(entries.subList(entries.size()-maxSegments,entries.size()));
         return new TimeShiftPlaylist(entries);
     }
-    String manifest(){
+    String manifest(){return manifest(0);}
+    String manifest(long startWallTime){
         if(segments.isEmpty())return "";
         long target=1;
         for(Segment s:segments)target=Math.max(target,(s.durationMs+999)/1000);
         StringBuilder b=new StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:").append(target)
             .append("\n#EXT-X-MEDIA-SEQUENCE:").append(firstSequence).append("\n");
+        if(startWallTime>0)b.append("#EXT-X-PROGRAM-DATE-TIME:").append(java.time.Instant.ofEpochMilli(startWallTime)).append("\n");
         for(Segment s:segments)b.append(String.format(Locale.US,"#EXTINF:%.3f,\n%s\n",s.durationMs/1000d,s.name));
         return b.toString();
     }

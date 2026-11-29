@@ -522,8 +522,16 @@ final class VivintClient {
                 if(service!=null&&"SPMO_DVR".equals(service.optString("t"))&&!service.optString("exid").isEmpty())result.dvr=true;
             }
             JSONArray partitions=sys.optJSONArray("par");
+            Map<String,String> cameraNames=new HashMap<>();
             if(partitions!=null)for(int j=0;j<partitions.length();j++){
-                JSONObject partition=partitions.optJSONObject(j);if(partition!=null)states.add(SecurityPolicy.arm(partition.optInt("s",-1)));
+                JSONObject partition=partitions.optJSONObject(j);if(partition==null)continue;
+                states.add(SecurityPolicy.arm(partition.optInt("s",-1)));
+                JSONArray devices=partition.optJSONArray("d");if(devices==null)continue;
+                for(int k=0;k<devices.length();k++){
+                    JSONObject d=devices.optJSONObject(k);if(d==null||d.optBoolean("cpri",false)||!(d.has("ciu")||d.has("cius")))continue;
+                    String id=d.optString("_id",""),name=d.optString("n","").trim();
+                    if(id.matches("[0-9]+")&&!name.isEmpty())cameraNames.put(id,name);
+                }
             }
             JSONArray history;
             try{history=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");}
@@ -544,8 +552,21 @@ final class VivintClient {
                 }
                 result.stats.recognized(kind,time);
                 if(!kind.startsWith("System "))result.stats.recordingFields.inspect(event,kind);
-                String camera=eventDevice(event);
-                result.events.add(new History(kind,camera,time,panel,event.optString("did",""),kind.startsWith("System ")?"":EventClip.suppliedClip(event),kind.startsWith("System ")?"":EventClip.value(event,"thu"),EventClip.value(event,"storage_provider"),EventClip.signatureShape(EventClip.value(event,"clpt")),EventClip.signatureShape(EventClip.value(event,"hdt")),event.optString("_id","")));
+                String camera=eventDevice(event),device=event.optString("did","");
+                if(!kind.startsWith("System ")){
+                    JSONObject context=event.optJSONObject("pnlctx");
+                    if(device.isEmpty()&&context!=null)device=context.optString("did","");
+                    if(cameraNames.containsKey(device))camera=cameraNames.get(device);
+                    else if(device.isEmpty()&&!camera.isEmpty()){
+                        String matched="";
+                        for(Map.Entry<String,String> entryName:cameraNames.entrySet())if(camera.equalsIgnoreCase(entryName.getValue())){
+                            if(!matched.isEmpty()){matched="";break;}matched=entryName.getKey();
+                        }
+                        device=matched;
+                    }
+                    if(!cameraNames.containsKey(device))result.stats.unmatched++;
+                }
+                result.events.add(new History(kind,camera,time,panel,device,kind.startsWith("System ")?"":EventClip.suppliedClip(event),kind.startsWith("System ")?"":EventClip.value(event,"thu"),EventClip.value(event,"storage_provider"),EventClip.signatureShape(EventClip.value(event,"clpt")),EventClip.signatureShape(EventClip.value(event,"hdt")),event.optString("_id","")));
             }
         }
         if(states.size()==1)result.arm=states.iterator().next();
