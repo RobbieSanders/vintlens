@@ -33,7 +33,7 @@ final class TimeShiftRecorder implements AutoCloseable {
             player=new MediaPlayer(vlc);
             media=new Media(vlc,Uri.parse(stream.address));
             media.addOption(":rtsp-tcp");media.addOption(":rtsp-user="+stream.username);media.addOption(":rtsp-pwd="+stream.password);
-            media.addOption(":no-audio");media.addOption(":sout-all");
+            media.addOption(":no-audio");media.addOption(":sout-no-audio");
             media.addOption(":sout=#std{access=livehttp{seglen=10,delsegs=true,numsegs=30,index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}");
             player.setEventListener(e->{if(e.type==MediaPlayer.Event.EncounteredError||e.type==MediaPlayer.Event.EndReached)failed=true;});
             player.setMedia(media);player.setVolume(0);player.play();

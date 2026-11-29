@@ -844,7 +844,7 @@ public final class MainActivity extends Activity {
         Button pause=tool(controls,"Pause",()->{if(shiftPlayer!=null){if(shiftPlayer.getPlayWhenReady())shiftPlayer.pause();else shiftPlayer.play();}});
         Button forward=tool(controls,"+30 sec",()->{if(shiftPlayer!=null&&shiftPlayer.isCurrentMediaItemSeekable()&&shiftPlayer.getDuration()>0)shiftPlayer.seekTo(Math.min(shiftPlayer.getDuration(),shiftPlayer.getCurrentPosition()+30000L));});
         Button edge=tool(controls,"Latest buffered",()->{if(shiftPlayer!=null){shiftPlayer.seekToDefaultPosition();shiftPlayer.play();}});
-        Button choose=tool(controls,"Date / time",()->chooseBufferedTime());
+        Button choose=tool(controls,"Approx. time",()->chooseBufferedTime());
         for(Button b:new Button[]{rewind,pause,forward,edge,choose})b.setEnabled(false);
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar b,int value,boolean user){if(user&&shiftPlayer!=null&&shiftPlayer.isCurrentMediaItemSeekable())shiftPlayer.seekTo(value);}
@@ -891,7 +891,7 @@ public final class MainActivity extends Activity {
                 rewind.setEnabled(seekable);forward.setEnabled(seekable);choose.setEnabled(seekable);pause.setEnabled(true);edge.setEnabled(true);
                 pause.setText(shiftPlayer.getPlayWhenReady()?"Pause":"Play");
                 position.setText(seekable?"BUFFERED · "+playbackClock((int)Math.max(0,duration-current))+" behind buffered edge · "+playbackClock((int)duration)+" retained":"Waiting for seekable buffer…");
-                status.setText("Local TimeShift · "+recorder.megabytes()+" MB · Live edge has segment delay");
+                status.setText("Local TimeShift · "+recorder.megabytes()+" MB · Buffered time is approximate");
             }
             playback.postDelayed(this,1000L);
         }});
@@ -1182,8 +1182,8 @@ public final class MainActivity extends Activity {
                 button("Lock now",()->lock("Camera access locked."));
                 break;
             case "Notifications":
-                toggle("Do not disturb","dnd",false,null);
-                toggle("Enable camera alerts (experimental)","enabled",false,()->{
+                section("General");
+                toggle("Camera notifications","enabled",false,()->{
                     if(alerts.enabled()){
                         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
                             beginPermissionTrip();requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},100);
@@ -1191,56 +1191,68 @@ public final class MainActivity extends Activity {
                         AlertService.start(this);
                     }else AlertService.stop(this);
                 });
-                toggle("When Armed Stay","stay",true,null);toggle("When Armed Away","away",true,null);toggle("When Disarmed","disarmed",false,null);
-                toggle("Person lingering / loitering","linger",true,null);toggle("Doorbell pressed","doorbell",true,null);toggle("General motion","motion",false,null);
-                toggle("Person seen / person detection","person",alerts.get("motion",false),null);
-                root.addView(text("TV alerts use events already recorded in Vivint history. Phone push notifications can be off, but the camera must still generate a compatible event. These switches do not change your Vivint camera settings.",14,MUTED));
-                toggle("Interactive top-right popup","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
-                button("Notification profile: "+alerts.profile(),()->chooseAlertText("Notification profile","profile",new String[]{"Casual","Balanced","Security"}));
-                button("Per-camera notifications",this::chooseAlertCameras);
-                toggle("Optional notification chime","chime",false,null);
-                toggle("Passive popup (no remote buttons; auto-dismiss only)","passivePopup",false,null);
-                button("Preview source: "+alerts.previewMode(),()->chooseAlertText("Notification preview source","previewMode",new String[]{AlertTiming.LIVE,AlertTiming.SNAPSHOT,AlertTiming.RECORDING,AlertTiming.TEXT}));
-                toggle("Software preview decoder (compatibility test)","softwarePreview",false,null);
-                toggle("Fast preview buffer (500 ms, experimental)","fastPreviewBuffer",false,null);
-                root.addView(text("Software decoding may avoid competition for hardware video decoders, but can increase CPU use. The smaller buffer may reduce latency or cause stutter. Both affect popup previews only.",13,MUTED));
-                root.addView(text("Event snapshot displays a historical still image. Prefer recording tries the clip, then a snapshot, then live video if unavailable. Real-time doorbell alerts without history use live fallback. Text only shows no image.",13,MUTED));
-                toggle("Experimental real-time camera alerts (PubNub)","realtime",false,null);
-                root.addView(text("Doorbells can use direct signals. Motion and video-ready signals trigger an expedited history check for person, lingering and motion events. Normal history polling remains the fallback.",13,MUTED));
-                button("Event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Seconds between history checks","pollSeconds",new String[]{"15","30","60"}));
-                root.addView(text("15 seconds: faster experimental checks. 30 or 60 seconds reduce API traffic. Requests never overlap and failures back off. Vivint may publish events late.",13,MUTED));
-                root.addView(text("Interactive popups offer Dismiss and View live. VintLens never opens a camera automatically. Interactive mode temporarily receives remote focus; enable passive mode only if you prefer a hands-free popup.",13,MUTED));
-                root.addView(text("All media previews require a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
-                button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
-                button("Popup size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
-                toggle("Quiet hours","quietEnabled",false,null);
-                button("Quiet hours start: "+minuteLabel(alerts.quietStart()),()->chooseQuietTime(true));
-                button("Quiet hours end: "+minuteLabel(alerts.quietEnd()),()->chooseQuietTime(false));
-                toggle("Allow highest-priority event during quiet hours","quietOverride",false,null);
+                toggle("Do not disturb","dnd",false,null);
+                toggle("Instant alerts when available","realtime",false,null);
+                root.addView(text("Receives camera updates as they happen. Regular event checks continue if instant updates are unavailable.",13,MUTED));
+                toggle("Play notification sound","chime",false,null);
+                section("Which events to show");
+                button("Alert preset: "+alerts.profile(),()->chooseAlertText("Alert preset","profile",new String[]{"Casual","Balanced","Security"}));
+                button("Choose cameras",this::chooseAlertCameras);
+                toggle("Doorbell rings","doorbell",true,null);
+                toggle("People detected","person",alerts.get("motion",false),null);
+                toggle("People lingering","linger",true,null);
+                toggle("Other motion","motion",false,null);
+                section("When to notify");
+                toggle("Home / Armed Stay","stay",true,null);
+                toggle("Away / Armed Away","away",true,null);
+                toggle("Disarmed","disarmed",false,null);
+                section("On-screen alerts");
+                toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
+                button("Preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
+                root.addView(text("Recorded video shows what happened; live video shows what is happening now. If a recording is unavailable, a snapshot or live video may be shown. A valid remembered PIN is required for camera imagery.",13,MUTED));
+                toggle("Hands-free popup","passivePopup",false,null);
+                root.addView(text("Off: Dismiss and View live buttons. On: closes automatically without taking remote focus.",13,MUTED));
+                button("Position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
+                button("Size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
+                button("Display for: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
+                section("Quiet hours");
+                Switch quiet=new Switch(this);quiet.setText("Schedule quiet hours");quiet.setTextSize(16);quiet.setTextColor(WHITE);quiet.setPadding(dp(10),dp(4),dp(10),dp(4));quiet.setBackground(focusBackground());quiet.setChecked(alerts.get("quietEnabled",false));quiet.setFocusable(true);
+                LinearLayout.LayoutParams quietParams=new LinearLayout.LayoutParams(-1,dp(46));quietParams.topMargin=dp(6);root.addView(quiet,quietParams);
+                LinearLayout schedule=new LinearLayout(this);schedule.setOrientation(LinearLayout.VERTICAL);root.addView(schedule,new LinearLayout.LayoutParams(-1,-2));
+                LinearLayout notificationContent=root;root=schedule;
+                button("Starts at "+minuteLabel(alerts.quietStart()),()->chooseQuietTime(true));
+                button("Ends at "+minuteLabel(alerts.quietEnd()),()->chooseQuietTime(false));
+                toggle("Allow highest-priority alerts","quietOverride",false,null);
+                root=notificationContent;schedule.setVisibility(quiet.isChecked()?View.VISIBLE:View.GONE);
+                quiet.setOnCheckedChangeListener((v,on)->{alerts.put("quietEnabled",on);schedule.setVisibility(on?View.VISIBLE:View.GONE);});
+                section("Manage alerts");
                 button("Notification history",this::showAlertHistory);
-                button("Popup duration: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
-                button("Test popup duration: "+durationLabel(alerts.testDurationSeconds()),()->chooseAlertText("Test duration (seconds)","testDuration",new String[]{"15","30","60","120","180","300"}));
-                button("Dismiss active popup",()->AlertService.dismiss(this));
-                root.addView(text("One alert at a time. Priority follows the current alarm mode. Equal or lower priorities are muted during the selected duration, even after dismissal.",14,MUTED));
-                root.addView(text("Disarmed: doorbell > lingering > person > motion.\nArmed Stay: lingering > doorbell > person > motion.\nArmed Away: lingering > person > doorbell > motion.",13,MUTED));
-                button("Overlay permission settings",this::openOverlaySettings);button("Test notification",this::testNotification);
-                button("Test popup in 15 seconds",()->{
-                    if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
-                    status.setText(AlertService.test(this,allCameras.get(0).name,true)?"Test in 15 seconds. Open YouTube now.":"Could not start notification service.");
-                });
-                button("Diagnostics",()->{settingsCategory="Diagnostics";showSettings();});
-                root.addView(text("Overlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")+" · Alerts check history every "+alerts.pollSeconds()+" seconds after the previous request finishes.",13,MUTED));
+                button("Test notification",this::testNotification);
+                if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))button("Allow popups over other apps",this::openOverlaySettings);
+                button("Troubleshooting",()->{settingsCategory="Diagnostics";showSettings();});
                 break;
             case "Storage":
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 toggle("Activity event thumbnails","activityThumbnails",true,null);
-                root.addView(text("Recent event recordings are available through Activity. Continuous DVR rewind is not yet supported. Event clips use private temporary storage.",14,MUTED));
+                root.addView(text("Event recordings are available in Activity. Local TimeShift is available from a live camera and keeps a temporary rolling buffer. Native Vivint DVR rewind is not yet supported.",14,MUTED));
                 break;
             case "Diagnostics":
                 section("Notifications & playback");
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 button("Recording request diagnostics",this::showClipDiagnostics);
                 button("Notification history",this::showAlertHistory);
+                section("Notification troubleshooting");
+                toggle("Use software decoder for live previews","softwarePreview",false,null);
+                toggle("Reduce live preview buffering","fastPreviewBuffer",false,null);
+                button("Backup event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Backup event check interval","pollSeconds",new String[]{"15","30","60"}));
+                root.addView(text("These advanced options can affect compatibility, speed and network use. Normally leave them unchanged.",13,MUTED));
+                button("Test popup duration: "+durationLabel(alerts.testDurationSeconds()),()->chooseAlertText("Test duration (seconds)","testDuration",new String[]{"15","30","60","120","180","300"}));
+                button("Test popup in 15 seconds",()->{
+                    if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
+                    status.setText(AlertService.test(this,allCameras.get(0).name,true)?"Test in 15 seconds. Open another app now.":"Could not start notification service.");
+                });
+                button("Dismiss active popup",()->AlertService.dismiss(this));
+                button("Popup permissions",this::openOverlaySettings);
                 section("Storage & advanced reports");
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 button("Smart Drive compatibility",this::showRecordingStatus);
@@ -1328,6 +1340,21 @@ public final class MainActivity extends Activity {
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("How long should we remember your PIN?").setSingleChoiceItems(labels,selected,(dialog,index)->{
             if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime()){dialog.dismiss();return;}
             securityPrefs().edit().putInt("hours",hours[index]).apply();dialog.dismiss();grantAfterPin(sessionUntil);showSettings();
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private String previewLabel(String value){
+        if(AlertTiming.RECORDING.equals(value))return "Recorded video (preferred)";
+        if(AlertTiming.SNAPSHOT.equals(value))return "Event photo";
+        if(AlertTiming.LIVE.equals(value))return "Live video";
+        return "Text only";
+    }
+    private void choosePreviewMode(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        String[] modes={AlertTiming.RECORDING,AlertTiming.LIVE,AlertTiming.SNAPSHOT,AlertTiming.TEXT};
+        String[] labels=new String[modes.length];for(int i=0;i<modes.length;i++)labels[i]=previewLabel(modes[i]);
+        int selected=Arrays.asList(modes).indexOf(alerts.previewMode());
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Notification preview").setSingleChoiceItems(labels,selected,(d,i)->{
+            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.previewMode(modes[i]);d.dismiss();showSettings();}else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
     }
     private void chooseAlertText(String title,String key,String[] values){
