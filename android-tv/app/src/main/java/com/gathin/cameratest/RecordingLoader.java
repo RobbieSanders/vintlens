@@ -24,6 +24,14 @@ final class RecordingLoader {
         if(retryable(e))return "Temporary network or recording service error";
         return "Recording request failed ("+e.getClass().getSimpleName()+")";
     }
+    static android.graphics.Bitmap thumbnail(VivintClient.History event,BooleanSupplier allowed)throws Exception{
+        for(int attempt=0;attempt<2;attempt++){
+            if(!allowed.getAsBoolean())throw new IOException("Thumbnail canceled");
+            try{return EventClip.thumbnail(event.storageProvider,event.thumbnail,allowed);}
+            catch(IOException e){if(attempt!=0||!retryable(e)||!allowed.getAsBoolean())throw e;Thread.sleep(400);}
+        }
+        throw new IOException("Thumbnail unavailable");
+    }
     static String link(SessionVault vault,VivintClient.History event,BooleanSupplier allowed,Consumer<String> status,Consumer<String> timing)throws Exception{
         String session=vault.sessionMarker();
         if(session.isEmpty())throw new IOException("Vivint session unavailable");

@@ -99,12 +99,12 @@ public final class MainActivity extends Activity {
     private final Map<String,Long> thumbTimes=new HashMap<>();
     private androidx.media3.exoplayer.ExoPlayer streamPlayer;
     private boolean recordedEventMode;
-    private static final okhttp3.OkHttpClient STREAM_HTTP=new okhttp3.OkHttpClient.Builder()
-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS).build();
+    private final ArrayList<ThumbRow> activeThumbnailRows=new ArrayList<>();
     private static final class ThumbRow{
-        final VivintClient.History event;final ImageView image;
-        ThumbRow(VivintClient.History e,ImageView v){event=e;image=v;}
+        VivintClient.History event;final ImageView image,placeholder;
+        boolean loaded;
+        ThumbRow(VivintClient.History e,ImageView v,ImageView placeholder){event=e;image=v;this.placeholder=placeholder;}
+        void show(android.graphics.Bitmap bitmap){image.setImageBitmap(bitmap);placeholder.setVisibility(View.GONE);image.setVisibility(View.VISIBLE);loaded=true;}
     }
     private float recordedSpeed=1f;
     private boolean recordedMuted=true;
@@ -283,16 +283,16 @@ public final class MainActivity extends Activity {
         resetAuthFeedback();authForm=false;primaryAdded=false;numericFields.clear();numericTarget=null;keypadAdded=false;
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff142333,BG,0xff080e16}));
-        root.setPadding(dp(18),dp(8),dp(18),dp(8));
+        root.setPadding(dp(22),dp(12),dp(22),dp(12));
         if(scroll){ScrollView view=new ScrollView(this);view.setFillViewport(true);view.addView(root);setContentView(view);}
         else setContentView(root);
         LinearLayout headingRow=new LinearLayout(this);headingRow.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.ic_security);
-        LinearLayout.LayoutParams markParams=new LinearLayout.LayoutParams(dp(30),dp(30));markParams.rightMargin=dp(10);headingRow.addView(mark,markParams);
+        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.ic_security);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setPadding(dp(3),dp(3),dp(3),dp(3));
+        LinearLayout.LayoutParams markParams=new LinearLayout.LayoutParams(dp(30),dp(30));markParams.rightMargin=dp(14);headingRow.addView(mark,markParams);
         TextView heading=text(title,25,WHITE);heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
         heading.setSingleLine(true);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         headingRow.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
-        TextView brand=text("VINTLENS",11,ACCENT);brand.setLetterSpacing(0.10f);headingRow.addView(brand);
+        TextView brand=text("VINTLENS",11,ACCENT);brand.setLetterSpacing(0.10f);brand.setPadding(dp(12),0,0,0);headingRow.addView(brand,new LinearLayout.LayoutParams(-2,-2));
         root.addView(headingRow);
         status=text(detail,13,MUTED);status.setPadding(0,dp(4),0,dp(8));root.addView(status);
     }
@@ -1022,7 +1022,7 @@ public final class MainActivity extends Activity {
         }catch(Exception|LinkageError e){return -1;}
     }
     private void releaseAll(){
-        clipRequest++;thumbnailGeneration++;
+        clipRequest++;thumbnailGeneration++;activeThumbnailRows.clear();
         if(streamPlayer!=null){try{streamPlayer.release();}catch(RuntimeException ignored){}streamPlayer=null;}
         recordedEventMode=false;
         if(recordedVideo!=null){try{recordedVideo.stopPlayback();}catch(RuntimeException ignored){}recordedVideo=null;}
@@ -1161,7 +1161,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.35",22,WHITE));
+        root.addView(text("VintLens · Version 0.36",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1365,7 +1365,7 @@ public final class MainActivity extends Activity {
                     boolean changed=overview==null||!sameHistory(overview,value);
                     overview=value;overviewAt=SystemClock.elapsedRealtime();
                     if("grid".equals(screen))status.setText(cameras.size()+" cameras  ·  "+value.arm+" (last checked)"+(pages()>1?"  ·  Page "+(gridPage+1)+" of "+pages():""));
-                    if("activity".equals(screen)){if(changed)renderActivity();else status.setText(activitySummary());}
+                    if("activity".equals(screen)){if(changed)renderActivity();else{status.setText(activitySummary());refreshMissingThumbnails(value);}}
                 });
             }catch(Exception e){ui.post(()->{overviewLoading=false;if(current(g)&&"activity".equals(screen))status.setText("Recent activity could not be loaded. Try refresh.");});}
         });
@@ -1393,7 +1393,8 @@ public final class MainActivity extends Activity {
     private void renderActivity(){
         if(!"activity".equals(screen))return;
         final int thumbGeneration=++thumbnailGeneration;
-        ArrayList<ThumbRow> thumbnailRows=new ArrayList<>();
+        activeThumbnailRows.clear();
+        ArrayList<ThumbRow> thumbnailRows=activeThumbnailRows;
         page("Recent activity",activitySummary(),true);
         LinearLayout filters=toolbar();
         tool(filters,activityType,()->activityFilter("Event type",new String[]{"All events","Doorbell pressed","Person lingering","Person seen","Motion detected","System events"},v->activityType=v));
@@ -1424,14 +1425,15 @@ public final class MainActivity extends Activity {
                 if(alerts.get("activityThumbnails",true)){
                     FrameLayout tile=new FrameLayout(this);tile.setBackground(shape(0xff101923,0xff2a384c));tile.setClipToOutline(true);
                     LinearLayout.LayoutParams tileParams=new LinearLayout.LayoutParams(dp(112),dp(64));tileParams.rightMargin=dp(14);card.addView(tile,tileParams);
-                    TextView placeholder=text(target==null?"SYSTEM":"EVENT",11,MUTED);placeholder.setGravity(Gravity.CENTER);tile.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));
-                    ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setContentDescription("Event thumbnail");tile.addView(image,new FrameLayout.LayoutParams(-1,-1));
-                    if(target!=null&&thumbnailRows.size()<8&&EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null)thumbnailRows.add(new ThumbRow(event,image));
+                    ImageView placeholder=new ImageView(this);placeholder.setImageResource(target==null?R.drawable.ic_event_system:R.drawable.ic_event_camera);placeholder.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    tile.addView(placeholder,new FrameLayout.LayoutParams(dp(26),dp(26),Gravity.CENTER));
+                    ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setContentDescription("Event thumbnail");image.setVisibility(View.INVISIBLE);tile.addView(image,new FrameLayout.LayoutParams(-1,-1));
+                    if(target!=null&&thumbnailRows.size()<8&&EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null)thumbnailRows.add(new ThumbRow(event,image,placeholder));
                 }
                 LinearLayout labels=new LinearLayout(this);labels.setOrientation(LinearLayout.VERTICAL);card.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-                TextView title=text(event.kind,17,WHITE);title.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);labels.addView(title);
-                labels.addView(text((target==null?"":target.name+"  ·  ")+time,13,MUTED));
-                if(target!=null){TextView play=text("▶",21,ACCENT);play.setPadding(dp(12),0,dp(4),0);card.addView(play);card.setContentDescription(event.kind+" "+target.name+" "+time+" Play recording");}
+                TextView title=text(event.kind,17,WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);labels.addView(title);
+                TextView subtitle=text((target==null?"":target.name+"  ·  ")+time,13,MUTED);subtitle.setSingleLine(true);subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);labels.addView(subtitle);
+                if(target!=null){ImageView play=new ImageView(this);play.setImageResource(R.drawable.ic_event_play);play.setScaleType(ImageView.ScaleType.CENTER_INSIDE);play.setPadding(dp(9),dp(9),dp(9),dp(9));card.addView(play,new LinearLayout.LayoutParams(dp(38),dp(38)));card.setContentDescription(event.kind+" "+target.name+" "+time+" Play recording");}
             }
             if(displayed==0)root.addView(text("No matching events in the available history.",15,MUTED));
         }
@@ -1441,31 +1443,45 @@ public final class MainActivity extends Activity {
         return request==thumbnailGeneration&&visible&&session.equals(vault.sessionMarker());
     }
     private String thumbnailKey(VivintClient.History e){return e.panel+":"+e.device+":"+e.historyId+":"+e.time;}
+    private void refreshMissingThumbnails(VivintClient.Overview value){
+        ArrayList<ThumbRow> missing=new ArrayList<>();
+        for(ThumbRow row:activeThumbnailRows){
+            if(row.loaded)continue;
+            for(VivintClient.History latest:value.events)if(thumbnailKey(latest).equals(thumbnailKey(row.event))){
+                row.event=latest;
+                if(EventClip.thumbnailUrl(latest.storageProvider,latest.thumbnail)!=null)missing.add(row);
+                break;
+            }
+        }
+        if(!missing.isEmpty())queueActivityThumbnails(missing,++thumbnailGeneration);
+    }
     private void queueActivityThumbnails(List<ThumbRow> rows,int request){
+        final List<ThumbRow> batch=new ArrayList<>(rows);
         thumbnailWorker.execute(()->{
             try{
                 String session=vault.sessionMarker();
                 if(session.isEmpty()||!thumbnailActive(request,session))return;
                 ArrayList<VivintClient.History> events=new ArrayList<>();
-                for(ThumbRow row:rows)events.add(row.event);
+                for(ThumbRow row:batch)events.add(row.event);
                 Set<String> allowed=vault.use(c->c.recordingCamerasAllowed(events));
                 if(!thumbnailActive(request,session))return;
                 ui.post(()->{
                     if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis())return;
                     long now=SystemClock.elapsedRealtime();
-                    for(ThumbRow row:rows){
-                        if(!allowed.contains(row.event.panel+":"+row.event.device))continue;
+                    for(ThumbRow row:batch){
+                        if(row.loaded||!allowed.contains(row.event.panel+":"+row.event.device))continue;
                         String key=thumbnailKey(row.event);
                         android.graphics.Bitmap cached=thumbCache.get(key);
                         Long at=thumbTimes.get(key);
-                        if(cached!=null&&at!=null&&now-at<=60000L){row.image.setImageBitmap(cached);continue;}
+                        if(cached!=null&&at!=null&&now-at<=60000L){row.show(cached);continue;}
+                        final VivintClient.History event=row.event;
                         thumbnailWorker.execute(()->{
                             try{
                                 if(!thumbnailActive(request,session))return;
-                                android.graphics.Bitmap bitmap=EventClip.thumbnail(row.event.storageProvider,row.event.thumbnail,()->thumbnailActive(request,session));
+                                android.graphics.Bitmap bitmap=RecordingLoader.thumbnail(event,()->thumbnailActive(request,session));
                                 ui.post(()->{
                                     if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis()){bitmap.recycle();return;}
-                                    thumbCache.put(key,bitmap);if(thumbTimes.size()>=64)thumbTimes.clear();thumbTimes.put(key,SystemClock.elapsedRealtime());row.image.setImageBitmap(bitmap);
+                                    thumbCache.put(key,bitmap);if(thumbTimes.size()>=64)thumbTimes.clear();thumbTimes.put(key,SystemClock.elapsedRealtime());row.show(bitmap);
                                 });
                             }catch(Exception ignored){}
                         });
@@ -1486,7 +1502,7 @@ public final class MainActivity extends Activity {
         LinearLayout stage=new LinearLayout(this);stage.setOrientation(LinearLayout.VERTICAL);stage.setGravity(Gravity.CENTER);
         stage.setBackground(shape(0xff101923,0xff2a384c));root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
         ProgressBar spinner=new ProgressBar(this);spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));stage.addView(spinner,new LinearLayout.LayoutParams(dp(36),dp(36)));
-        TextView message=text("Opening recorded footage",18,WHITE);message.setPadding(0,dp(12),0,0);stage.addView(message);
+        TextView message=text("Opening recorded footage",18,WHITE);message.setGravity(Gravity.CENTER);message.setPadding(dp(16),dp(12),dp(16),0);stage.addView(message,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout bar=toolbar();
         tool(bar,"Back",this::showActivity);tool(bar,"Retry",()->{if(!busy)showEventLoading(event,download);});tool(bar,"Go live",()->goLiveFromEvent(event));
         if(EventClip.trusted(event.clip)==null&&!HistoryClipApi.validId(event.historyId)){spinner.setVisibility(View.GONE);status.setText("No recording reference for this event.");return;}
@@ -1501,7 +1517,7 @@ public final class MainActivity extends Activity {
             String session=vault.sessionMarker();StringBuilder timings=new StringBuilder();
             try{
                 String url=RecordingLoader.link(vault,event,()->request==clipRequest,
-                    label->{d.edit().putString("clipRequestState",label).apply();ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){status.setText(label);message.setText(label);}});},
+                    label->{d.edit().putString("clipRequestState",label).apply();ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){message.setText(label);}});},
                     line->{timings.append(line).append("\n");d.edit().putString("clipTiming",timings.toString()).apply();});
                 ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis())return;
                     busy=false;showStreamingRecording(event,url,began,timings.toString());});
@@ -1516,8 +1532,7 @@ public final class MainActivity extends Activity {
         recordedEventMode=true;
         SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
         try{
-            androidx.media3.exoplayer.ExoPlayer player=new androidx.media3.exoplayer.ExoPlayer.Builder(this)
-                .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(5000,15000,750,1500).build()).build();
+            androidx.media3.exoplayer.ExoPlayer player=ProgressiveClip.create(this,false);
             streamPlayer=player;
             androidx.media3.ui.PlayerView view=new androidx.media3.ui.PlayerView(this);view.setUseController(false);view.setPlayer(player);view.setFocusable(false);
             root.addView(view,new LinearLayout.LayoutParams(-1,0,1));
@@ -1556,9 +1571,7 @@ public final class MainActivity extends Activity {
                 }
             });
             player.setVolume(0f);
-            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory source=new androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(STREAM_HTTP);
-            androidx.media3.common.MediaItem item=new androidx.media3.common.MediaItem.Builder().setUri(url).setMimeType(androidx.media3.common.MimeTypes.VIDEO_MP4).build();
-            player.setMediaSource(new androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(source).createMediaSource(item));
+            ProgressiveClip.setSource(player,url);
             player.prepare();player.play();back.requestFocus();
             playback.post(new Runnable(){public void run(){
                 if(player!=streamPlayer)return;
@@ -1582,7 +1595,7 @@ public final class MainActivity extends Activity {
                 String session=vault.sessionMarker();
                 file=RecordingLoader.load(vault,event,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request,
                     message->{diagnostics.edit().putString("clipRequestState",message).apply();
-                        ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){status.setText(message);loadingLabel.setText(message);}});},
+                        ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){loadingLabel.setText(message);}});},
                     message->{timings.append(message).append("\n");diagnostics.edit().putString("clipTiming",timings.toString()).apply();});
                 final java.io.File ready=file;
                 diagnostics.edit().putString("clipRequestState","Recording retrieved in "+(SystemClock.elapsedRealtime()-started)+" ms").apply();
