@@ -7,26 +7,33 @@ import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.util.*;
 
 final class TimeShiftRecorder implements AutoCloseable {
-    static final long MAX_BYTES=128L*1024*1024, MIN_FREE=256L*1024*1024;
-    private final File dir,index;
+    static final long MIN_FREE=256L*1024*1024;
+    private final File dir,index,playbackIndex;
+    private final int maxSegments;
+    private final long maxBytes;
     private LibVLC vlc;
     private MediaPlayer player;
     private Media media;
     private volatile boolean failed,closed;
-    private long began=SystemClock.elapsedRealtime(),lastProgress=began,observedIndex,lastCompleted;
-    private long bytes;
-    TimeShiftRecorder(Context context,VivintClient.Stream stream)throws IOException{
+    private long lastProgress=SystemClock.elapsedRealtime(),lastSequence=-1,availableMs,bytes;
+    private String published="";
+    TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes)throws IOException{
+        int retention=minutes==10||minutes==15||minutes==30||minutes==60?minutes:5;
+        maxSegments=retention*6;
+        maxBytes=Math.max(128L,retention*25L)*1024L*1024L;
         File parent=new File(context.getCacheDir(),"timeshift");
         if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Private buffer unavailable");
-        if(parent.getUsableSpace()<MIN_FREE+MAX_BYTES)throw new IOException("Not enough free storage");
+        if(parent.getUsableSpace()<MIN_FREE+32L*1024*1024)throw new IOException("Not enough free storage");
         dir=new File(parent,UUID.randomUUID().toString());
         if(!dir.mkdir())throw new IOException("Private buffer unavailable");
         index=new File(dir,"buffer.m3u8");
+        playbackIndex=new File(dir,"playback.m3u8");
         try{
-            // Local file output only: no listening socket, upload, or re-encoding.
             String root=dir.getAbsolutePath();
             if(!root.matches("[A-Za-z0-9_./-]+"))throw new IOException("Unsupported private buffer path");
             vlc=new LibVLC(context,new ArrayList<>(Arrays.asList("--quiet","--no-video-title-show","--network-caching=1000")));
@@ -34,25 +41,42 @@ final class TimeShiftRecorder implements AutoCloseable {
             media=new Media(vlc,Uri.parse(stream.address));
             media.addOption(":rtsp-tcp");media.addOption(":rtsp-user="+stream.username);media.addOption(":rtsp-pwd="+stream.password);
             media.addOption(":no-audio");media.addOption(":sout-no-audio");
-            media.addOption(":sout=#std{access=livehttp{seglen=10,delsegs=true,numsegs=30,index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}");
+            media.addOption(":sout=#std{access=livehttp{seglen=10,delsegs=true,numsegs="+maxSegments+",index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}");
             player.setEventListener(e->{if(e.type==MediaPlayer.Event.EncounteredError||e.type==MediaPlayer.Event.EndReached)failed=true;});
             player.setMedia(media);player.setVolume(0);player.play();
         }catch(IOException|RuntimeException|LinkageError e){close();throw e;}
     }
-    File playlist(){return index;}
-    boolean ready(){return index.isFile()&&index.length()>0&&lastCompleted>0;}
-    long lastCompletedAt(){return lastCompleted;}
+    File playlist(){return playbackIndex;}
+    boolean ready(){return availableMs>=20000L&&playbackIndex.isFile();}
+    long availableMs(){return availableMs;}
     long megabytes(){return (bytes+1048575L)/1048576L;}
-    void fail(){failed=true;}
     boolean healthy(){
         if(closed||failed)return false;
         File[] files=dir.listFiles();if(files==null)return false;
         bytes=0;
-        for(File file:files){bytes+=file.length();if(bytes>MAX_BYTES)return false;}
+        for(File file:files){bytes+=file.length();if(bytes>maxBytes)return false;}
         if(dir.getUsableSpace()<MIN_FREE)return false;
-        long modified=index.lastModified();
-        if(modified>0&&modified!=observedIndex&&index.length()>0){
-            observedIndex=modified;lastProgress=SystemClock.elapsedRealtime();lastCompleted=modified;
+        if(index.isFile()&&index.length()>0&&index.length()<=65536L){
+            try{
+                byte[] data=Files.readAllBytes(index.toPath());
+                TimeShiftPlaylist view=TimeShiftPlaylist.parse(new String(data,StandardCharsets.UTF_8),maxSegments);
+                if(!view.segments.isEmpty()&&view.lastSequence>=lastSequence){
+                    boolean complete=true;
+                    for(TimeShiftPlaylist.Segment segment:view.segments){
+                        File file=new File(dir,segment.name);
+                        if(!file.isFile()||file.length()==0){complete=false;break;}
+                    }
+                    String manifest=view.manifest();
+                    if(complete&&!manifest.equals(published)){
+                        File temp=new File(dir,"playback.tmp");
+                        Files.write(temp.toPath(),manifest.getBytes(StandardCharsets.UTF_8));
+                        try{Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+                        catch(AtomicMoveNotSupportedException e){Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.REPLACE_EXISTING);}
+                        published=manifest;availableMs=view.durationMs;
+                        if(view.lastSequence>lastSequence){lastSequence=view.lastSequence;lastProgress=SystemClock.elapsedRealtime();}
+                    }
+                }
+            }catch(IOException|RuntimeException ignored){}
         }
         return SystemClock.elapsedRealtime()-lastProgress<45000L;
     }
