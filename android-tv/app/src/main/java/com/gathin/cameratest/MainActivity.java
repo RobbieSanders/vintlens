@@ -1122,6 +1122,7 @@ public final class MainActivity extends Activity {
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 button("Smart Drive compatibility",this::showRecordingStatus);
                 button("Event recording capability report",this::showEventRecordingReport);
+                button("Recording retrieval investigation",this::showRecordingRetrievalReport);
                 root.addView(text("Recorded clips are not yet available through the current integration. Live preview remains available. The report inspects event metadata without displaying identifiers or private values.",13,MUTED));
                 root.addView(text("Imported MP4 playback is available in Activity. Automatic camera DVR retrieval is not implemented.",14,MUTED));break;
             case "Account":
@@ -1134,7 +1135,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.29",22,WHITE));
+        root.addView(text("VintLens · Version 0.30",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1504,6 +1505,21 @@ public final class MainActivity extends Activity {
         if(recordedVideo!=video||recordedPlayer==null)return;
         int duration=video.getDuration();
         if(duration>0)video.seekTo((int)Math.max(0L,Math.min((long)duration,(long)video.getCurrentPosition()+delta)));
+    }
+    private void showRecordingRetrievalReport(){
+        if(busy||!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        busy=true;status.setText("Inspecting nested event recording metadata…");final int g=generation;
+        worker.execute(()->{
+            try{
+                VivintClient.Overview value=vault.use(client->client.overview(alerts.get("historyLocalTime",false)));
+                String report=value.stats.recordingFields.retrievalReport();
+                ui.post(()->{if(!current(g)||!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+                    busy=false;TextView details=text(report,15,WHITE);details.setPadding(dp(12),dp(8),dp(12),dp(8));
+                    ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(details);
+                    protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recording retrieval investigation").setView(scroll).setPositiveButton("Close",null).show();
+                    status.setText("Recording retrieval investigation ready.");});
+            }catch(Exception e){ui.post(()->{if(current(g)&&"settings".equals(screen)){busy=false;status.setText("Recording metadata unavailable. Try again later.");}});}
+        });
     }
     private void showEventRecordingReport(){
         if(busy||!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;

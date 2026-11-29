@@ -18,13 +18,69 @@ final class RecordingFields {
     private final Map<String,Integer> identifierPresence=new TreeMap<>();
     private final Map<String,Set<String>> fieldsByKind=new TreeMap<>();
     private final Map<String,Integer> clipShapes=new TreeMap<>(),thumbnailShapes=new TreeMap<>(),providers=new TreeMap<>();
-    private int events,unknownFields;
+    private final Map<String,Integer> clipTypes=new TreeMap<>(),lengthRanges=new TreeMap<>(),nested=new TreeMap<>(),nestedReferences=new TreeMap<>();
+    private int events,unknownFields,emptyEventData,nonemptyEventData;
+    private static String clipType(String raw){
+        String s=raw.toLowerCase(Locale.ROOT).trim();
+        if(s.isEmpty())return "Empty";
+        if(s.matches("mp4|video/mp4|hls|m3u8|video|event|motion|doorbell|person|cloud|edge|local|dvr"))return s;
+        return "Other type";
+    }
+    private static String lengthRange(Object raw){
+        if(!(raw instanceof Number))return "Missing or not numeric";
+        double n=((Number)raw).doubleValue();
+        if(!Double.isFinite(n)||n<0)return "Invalid";
+        if(n==0)return "Zero";
+        if(n<=60)return "1–60";
+        if(n<=600)return "61–600";
+        if(n<=60000)return "601–60000";
+        return "Above 60000";
+    }
+    private static boolean safeKey(String key){
+        return key.matches("[a-z_][a-z0-9_]{0,31}")&&!key.matches(".*(password|passwd|secret|token|cookie|credential|authorization|email|username|apikey|api_key|session|signature|signed|bearer|private_key).*");
+    }
+    private static boolean referenceKey(String key){
+        return key.matches(".*(clip|video|record|playback|media|stream|thumbnail|url|uri|path|file|playlist|storage|provider).*")||Arrays.asList("clu","thu","clpt","hdt").contains(key);
+    }
+    private static String type(Object v){
+        return v instanceof JSONObject?"object":v instanceof JSONArray?"array":v instanceof String?"text":v instanceof Number?"number":v instanceof Boolean?"boolean":"null";
+    }
+    private void inspectEventData(Object value,String prefix,int depth,int[] budget){
+        if(depth>4||budget[0]>=100)return;
+        if(value instanceof JSONObject){
+            JSONObject object=(JSONObject)value;Iterator<String> keys=object.keys();
+            while(keys.hasNext()&&budget[0]<100){
+                String original=keys.next(),key=original.toLowerCase(Locale.ROOT);budget[0]++;
+                if(!safeKey(key))continue;
+                Object v=object.opt(original);String path=prefix+"."+key;
+                if(nested.size()<100||nested.containsKey(path+" ("+type(v)+")"))count(nested,path+" ("+type(v)+")");
+                if(v instanceof String&&referenceKey(key)){
+                    String shape=EventClip.shape(((String)v).trim());
+                    if(nestedReferences.size()<80||nestedReferences.containsKey(path+" = "+shape))count(nestedReferences,path+" = "+shape);
+                }
+                inspectEventData(v,path,depth+1,budget);
+            }
+        }else if(value instanceof JSONArray){
+            JSONArray a=(JSONArray)value;
+            for(int i=0;i<Math.min(a.length(),5)&&budget[0]<100;i++){budget[0]++;inspectEventData(a.opt(i),prefix+"[]",depth+1,budget);}
+        }
+    }
+    private void appendCounts(StringBuilder b,String heading,Map<String,Integer> counts){
+        b.append("\n").append(heading).append(":\n");
+        if(counts.isEmpty())b.append("None\n");
+        else for(Map.Entry<String,Integer> e:counts.entrySet())b.append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+    }
     private static void count(Map<String,Integer> map,String key){map.put(key,map.getOrDefault(key,0)+1);}
     void inspect(JSONObject event,String kind){
         events++;kinds.put(kind,kinds.getOrDefault(kind,0)+1);
         count(clipShapes,EventClip.shape(EventClip.value(event,"clu")));
         count(thumbnailShapes,EventClip.shape(EventClip.value(event,"thu")));
         count(providers,EventClip.provider(EventClip.value(event,"storage_provider")));
+        count(clipTypes,clipType(EventClip.value(event,"clpt")));
+        count(lengthRanges,lengthRange(event.opt("clen")));
+        JSONObject edat=event.optJSONObject("edat");
+        if(edat==null||edat.length()==0)emptyEventData++;
+        else{nonemptyEventData++;inspectEventData(edat,"edat",0,new int[]{0});}
         if(event.has("_id")&&!event.isNull("_id"))identifierPresence.put(kind,identifierPresence.getOrDefault(kind,0)+1);
         walk(event,"",0,new int[]{0},kind);
     }
@@ -50,6 +106,18 @@ final class RecordingFields {
                 for(int i=0;i<Math.min(array.length(),3)&&count[0]<100;i++)walk(array.optJSONObject(i),prefix+normalized+"[].",depth+1,count,kind);
             }
         }
+    }
+    String retrievalReport(){
+        StringBuilder b=new StringBuilder("Recording retrieval investigation (v0.30)\nEvents inspected: ").append(events).append("\nEvent types: ").append(kinds);
+        appendCounts(b,"Clip reference shapes",clipShapes);
+        appendCounts(b,"Thumbnail reference shapes",thumbnailShapes);
+        appendCounts(b,"Storage categories",providers);
+        appendCounts(b,"Recognized clip type labels",clipTypes);
+        appendCounts(b,"Clip length ranges (units not established)",lengthRanges);
+        b.append("\nEvent data objects: nonempty ").append(nonemptyEventData).append(" · empty or absent ").append(emptyEventData).append("\n");
+        appendCounts(b,"Nested event data field names and types",nested);
+        appendCounts(b,"Nested media reference shapes",nestedReferences);
+        return b.append("\nRead-only metadata inspection. No raw field values, IDs, filenames, URLs, credentials or video are displayed. No guessed endpoints are contacted. A reference does not establish recording access.").toString();
     }
     String report(){
         StringBuilder b=new StringBuilder("Recognized camera events inspected: ").append(events).append("\nEvent types: ").append(kinds)
