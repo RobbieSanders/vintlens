@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
     private final ArrayList<VivintClient.Camera> allCameras=new ArrayList<>();
     private final Runnable hideControls=()->{
         if("single".equals(this.screen)&&singleBar!=null&&this.singleCanvas!=null){
-            singleBar.setVisibility(View.GONE);if(shiftControls!=null)shiftControls.setVisibility(View.GONE);controlsHidden=true;this.singleCanvas.requestFocus();
+            singleBar.setVisibility(View.GONE);if(this.shiftControls!=null)this.shiftControls.setVisibility(View.GONE);controlsHidden=true;this.singleCanvas.requestFocus();
         }
     };
     private String singleReturn="grid";
