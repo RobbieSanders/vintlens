@@ -579,12 +579,12 @@ public final class AlertService extends Service {
 
     private void finishPreviewLoading(){if(previewLoading!=null)previewLoading.setVisibility(View.GONE);}
     private void stopPreview(){
+        previewGeneration++;
         finishPreviewLoading();
-        if(popupStream!=null){try{popupStream.release();}catch(RuntimeException ignored){}popupStream=null;}
+        if(popupStream!=null){androidx.media3.exoplayer.ExoPlayer old=popupStream;popupStream=null;try{old.release();}catch(RuntimeException ignored){}}
         if(popupStreamFrame!=null)popupStreamFrame.setVisibility(View.GONE);
         if(historicalGuard!=null){ui.removeCallbacks(historicalGuard);historicalGuard=null;}
         if(popupImage!=null){popupImage.setImageDrawable(null);popupImage.setVisibility(View.GONE);}
-        previewGeneration++;
         previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
         if(previewGuard!=null){ui.removeCallbacks(previewGuard);previewGuard=null;}

@@ -24,10 +24,11 @@ final class RecordingLoader {
         if(retryable(e))return "Temporary network or recording service error";
         return "Recording request failed ("+e.getClass().getSimpleName()+")";
     }
-    static android.graphics.Bitmap thumbnail(VivintClient.History event,BooleanSupplier allowed)throws Exception{
+    static android.graphics.Bitmap thumbnail(VivintClient.History event,BooleanSupplier allowed)throws Exception{return thumbnail(event,allowed,false);}
+    static android.graphics.Bitmap thumbnail(VivintClient.History event,BooleanSupplier allowed,boolean compact)throws Exception{
         for(int attempt=0;attempt<2;attempt++){
             if(!allowed.getAsBoolean())throw new IOException("Thumbnail canceled");
-            try{return EventClip.thumbnail(event.storageProvider,event.thumbnail,allowed);}
+            try{return EventClip.thumbnail(event.storageProvider,event.thumbnail,allowed,compact?480:1280,compact?270:720);}
             catch(IOException e){if(attempt!=0||!retryable(e)||!allowed.getAsBoolean())throw e;Thread.sleep(400);}
         }
         throw new IOException("Thumbnail unavailable");

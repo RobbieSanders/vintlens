@@ -50,7 +50,8 @@ final class EventClip {
         }
         return original;
     }
-    static android.graphics.Bitmap thumbnail(String provider,String raw,java.util.function.BooleanSupplier allowed)throws IOException{
+    static android.graphics.Bitmap thumbnail(String provider,String raw,java.util.function.BooleanSupplier allowed)throws IOException{return thumbnail(provider,raw,allowed,1280,720);}
+    static android.graphics.Bitmap thumbnail(String provider,String raw,java.util.function.BooleanSupplier allowed,int maxWidth,int maxHeight)throws IOException{
         HttpUrl u=thumbnailUrl(provider,raw);
         if(u==null||!allowed.getAsBoolean())throw new IOException("Thumbnail source unavailable");
         try(Response response=HTTP.newCall(new Request.Builder().url(u).header("Accept","image/jpeg, image/png, image/webp").build()).execute()){
@@ -72,7 +73,7 @@ final class EventClip {
             options.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);
             if(options.outWidth<=0||options.outHeight<=0||options.outWidth>8192||options.outHeight>8192)throw new IOException("Unsupported image dimensions");
             options.inSampleSize=1;
-            while(options.outWidth/options.inSampleSize>1280||options.outHeight/options.inSampleSize>720)options.inSampleSize*=2;
+            while(options.outWidth/options.inSampleSize>maxWidth||options.outHeight/options.inSampleSize>maxHeight)options.inSampleSize*=2;
             options.inJustDecodeBounds=false;
             if(!allowed.getAsBoolean())throw new IOException("Thumbnail canceled");
             android.graphics.Bitmap result=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);

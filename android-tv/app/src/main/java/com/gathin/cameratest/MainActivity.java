@@ -1478,7 +1478,7 @@ public final class MainActivity extends Activity {
                         thumbnailWorker.execute(()->{
                             try{
                                 if(!thumbnailActive(request,session))return;
-                                android.graphics.Bitmap bitmap=RecordingLoader.thumbnail(event,()->thumbnailActive(request,session));
+                                android.graphics.Bitmap bitmap=RecordingLoader.thumbnail(event,()->thumbnailActive(request,session),true);
                                 ui.post(()->{
                                     if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis()){bitmap.recycle();return;}
                                     thumbCache.put(key,bitmap);if(thumbTimes.size()>=64)thumbTimes.clear();thumbTimes.put(key,SystemClock.elapsedRealtime());row.show(bitmap);

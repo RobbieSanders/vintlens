@@ -18,10 +18,10 @@ final class ProgressiveClip {
         .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS).build();
     private ProgressiveClip(){}
     static ExoPlayer create(Context context,boolean preview){
-        DefaultLoadControl load=new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(preview?3000:5000,preview?8000:15000,750,1500)
-            .setTargetBufferBytes(preview?2*1024*1024:8*1024*1024)
-            .setPrioritizeTimeOverSizeThresholds(false).build();
+        DefaultLoadControl.Builder buffers=new DefaultLoadControl.Builder()
+            .setBufferDurationsMs(preview?3000:5000,preview?8000:15000,750,1500);
+        if(preview)buffers.setTargetBufferBytes(2*1024*1024).setPrioritizeTimeOverSizeThresholds(false);
+        DefaultLoadControl load=buffers.build();
         ExoPlayer player=new ExoPlayer.Builder(context).setLoadControl(load).build();
         if(preview){
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).build());
