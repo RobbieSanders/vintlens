@@ -432,8 +432,8 @@ final class VivintClient {
         return out.toString();
     }
     static final class History{
-        final String kind,camera;final long time;
-        History(String kind,String camera,long time){this.kind=kind;this.camera=camera;this.time=time;}
+        final String kind,camera,panel,device,clip;final long time;
+        History(String kind,String camera,long time,String panel,String device,String clip){this.kind=kind;this.camera=camera;this.time=time;this.panel=panel;this.device=device;this.clip=clip;}
     }
     static final class EventStats {
         int received,recognized,unknown,invalidTime,unmatched,historyResponses,historyFailures;
@@ -544,7 +544,7 @@ final class VivintClient {
                 result.stats.recognized(kind,time);
                 if(!kind.startsWith("System "))result.stats.recordingFields.inspect(event,kind);
                 String camera=eventDevice(event);
-                result.events.add(new History(kind,camera,time));
+                result.events.add(new History(kind,camera,time,panel,event.optString("did",""),kind.startsWith("System ")?"":EventClip.value(event,"clu")));
             }
         }
         if(states.size()==1)result.arm=states.iterator().next();
@@ -552,6 +552,16 @@ final class VivintClient {
         result.events.sort((a,b)->Long.compare(b.time,a.time));
         if(result.events.size()>30)result.events.subList(30,result.events.size()).clear();
         return result;
+    }
+    boolean recordingCameraAllowed(History event)throws Exception{
+        if(!event.panel.matches("[0-9]+")||!event.device.matches("[0-9]+"))return false;
+        JSONObject account=get(API+"/authuser",true).optJSONObject("u");JSONArray systems=account==null?null:account.optJSONArray("system");boolean permitted=false;
+        if(systems!=null)for(int i=0;i<systems.length();i++){JSONObject s=systems.optJSONObject(i);if(s!=null&&event.panel.equals(s.optString("panid")))permitted=true;}
+        if(!permitted)return false;
+        JSONObject sys=get(API+"/systems/"+event.panel+"?includerules=false",true).optJSONObject("system");JSONArray parts=sys==null?null:sys.optJSONArray("par");
+        if(parts!=null)for(int i=0;i<parts.length();i++){JSONObject part=parts.optJSONObject(i);JSONArray devices=part==null?null:part.optJSONArray("d");if(devices==null)continue;
+            for(int j=0;j<devices.length();j++){JSONObject d=devices.optJSONObject(j);if(d!=null&&event.device.equals(d.optString("_id"))&&!d.optBoolean("cpri",false)&&(d.has("ciu")||d.has("cius")))return true;}}
+        return false;
     }
     static final class Alert {
         final String key,camera,kind,arm;

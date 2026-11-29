@@ -90,6 +90,8 @@ public final class MainActivity extends Activity {
     private final Handler playback=new Handler(Looper.getMainLooper());
     private final List<Slot> players=new ArrayList<>();
     private VideoView recordedVideo;
+    private java.io.File privateEventClip;
+    private volatile int clipRequest;
     private boolean recordedMuted=true;
     private android.media.MediaPlayer recordedPlayer;
     private List<VivintClient.Camera> cameras=new ArrayList<>();
@@ -130,6 +132,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        java.io.File[] staleClips=new java.io.File(getCacheDir(),"event-clips").listFiles();if(staleClips!=null)for(java.io.File clip:staleClips)if(clip.isFile())clip.delete();
         vault=new SessionVault(this);alerts=new AlertPreferences(this);
         receiveIntent(getIntent());stopped=true;
         screenOff=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
@@ -197,7 +200,7 @@ public final class MainActivity extends Activity {
         if(unlockedScreen())resetIdle();
     }
     private boolean unlockedScreen(){
-        return sessionUntil>0&&("settingsPin".equals(screen)||"grid".equals(screen)||"single".equals(screen)||"list".equals(screen)||"settings".equals(screen)||"changePin".equals(screen)||"refresh".equals(screen)||"activity".equals(screen)||"manage".equals(screen)||"recordings".equals(screen)||"recorded".equals(screen));
+        return sessionUntil>0&&("settingsPin".equals(screen)||"grid".equals(screen)||"single".equals(screen)||"list".equals(screen)||"settings".equals(screen)||"changePin".equals(screen)||"refresh".equals(screen)||"activity".equals(screen)||"manage".equals(screen)||"recordings".equals(screen)||"recorded".equals(screen)||"event".equals(screen));
     }
     private void resetIdle(){
         ui.removeCallbacks(idle);
@@ -1004,8 +1007,10 @@ public final class MainActivity extends Activity {
         }catch(Exception|LinkageError e){return -1;}
     }
     private void releaseAll(){
+        clipRequest++;
         if(recordedVideo!=null){try{recordedVideo.stopPlayback();}catch(RuntimeException ignored){}recordedVideo=null;}
         recordedPlayer=null;
+        if(privateEventClip!=null){privateEventClip.delete();privateEventClip=null;}
         videoGeneration++;playback.removeCallbacksAndMessages(null);ui.removeCallbacks(hideControls);
         qualityButton=null;singleCanvas=null;singleBar=null;singleHeading=null;activeCamera=null;activeAudio=false;controlsHidden=false;tileButtons.clear();
         for(Slot s:players)s.close();players.clear();
@@ -1129,7 +1134,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.28",22,WHITE));
+        root.addView(text("VintLens · Version 0.29",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1363,7 +1368,7 @@ public final class MainActivity extends Activity {
         button("Imported recordings / playback test",this::showImportedRecordings);
         button("Refresh activity",()->loadOverview(true));
         if(overview!=null){
-            root.addView(text(overview.events.size()+" recognized recent events · Select an event to open live video",13,MUTED));
+            root.addView(text(overview.events.size()+" recognized recent events · Select an event for recording or live options",13,MUTED));
             long today=java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
             int displayed=0;
             if(!overview.historyAvailable)root.addView(text("History unavailable for one or more panels. Refresh to try again.",15,MUTED));
@@ -1376,14 +1381,35 @@ public final class MainActivity extends Activity {
                 displayed++;
                 String time=android.text.format.DateFormat.format("MMM d  ·  h:mm a",event.time).toString();
                 VivintClient.Camera match=null;
-                for(VivintClient.Camera camera:allCameras)if(camera.name.equalsIgnoreCase(event.camera)){match=camera;break;}
+                for(VivintClient.Camera camera:allCameras)if(camera.key.equals(event.panel+":"+event.device)&&camera.name.equalsIgnoreCase(event.camera)){match=camera;break;}
                 final VivintClient.Camera target=match;
-                if(target!=null)button(event.kind+"  ·  "+target.name+"  ·  "+time,()->{singleReturn="grid";showSingle(target,true);});
+                if(target!=null)button(event.kind+"  ·  "+target.name+"  ·  "+time,()->showEventActions(event,target));
                 else{TextView row=text(event.kind+"  ·  "+time,15,MUTED);row.setPadding(dp(10),dp(10),0,dp(10));root.addView(row);}
             }
             if(displayed==0)root.addView(text("No matching events in the available history.",15,MUTED));
         }
         button("Back to cameras",this::showGrid);
+    }
+    private void showEventActions(VivintClient.History event,VivintClient.Camera camera){
+        if(!unlocked("event","Camera event",event.kind+" · "+camera.name+" · "+EventTimestamp.display(event.time),true))return;
+        root.addView(text("Recorded source: "+EventClip.shape(event.clip),14,MUTED));
+        if(EventClip.trusted(event.clip)!=null)button("Play recorded event (experimental)",()->loadEventClip(event));
+        else root.addView(text("This event has no supported direct Vivint HTTPS clip link. Automatic retrieval is not yet available for this reference.",14,MUTED));
+        button("View live",()->{singleReturn="grid";showSingle(camera,true);});button("Back to activity",this::showActivity);
+    }
+    private void loadEventClip(VivintClient.History event){
+        if(busy||!"event".equals(screen)||EventClip.trusted(event.clip)==null)return;
+        busy=true;status.setText("Checking camera and retrieving recorded event…");final int request=++clipRequest,g=generation;
+        worker.execute(()->{
+            java.io.File file=null;
+            try{
+                final String session=vault.sessionMarker();
+                if(session.isEmpty()||!vault.use(c->c.recordingCameraAllowed(event)))throw new java.io.IOException("Camera authorization or privacy check failed");
+                file=EventClip.download(event.clip,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request&&session.equals(vault.sessionMarker()));
+                final java.io.File ready=file;
+                ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){ready.delete();return;}busy=false;showRecordedClip(ready,true);});
+            }catch(Exception e){if(file!=null)file.delete();ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText("Recording unavailable. The link may require a separate authorized retrieval service.");}});}
+        });
     }
     private java.io.File recordingDirectory(){
         return getExternalFilesDir("recordings");
@@ -1418,9 +1444,11 @@ public final class MainActivity extends Activity {
         int seconds=Math.max(0,milliseconds/1000);
         return String.format(Locale.US,"%d:%02d",seconds/60,seconds%60);
     }
-    private void showRecordedClip(java.io.File clip){
-        if(!safeRecording(clip,recordingDirectory())){showImportedRecordings();return;}
-        if(!unlocked("recorded","Recorded playback",clip.getName()+" · Imported file, not live",false))return;
+    private void showRecordedClip(java.io.File clip){showRecordedClip(clip,false);}
+    private void showRecordedClip(java.io.File clip,boolean direct){
+        if(!safeRecording(clip,direct?new java.io.File(getCacheDir(),"event-clips"):recordingDirectory())){if(direct){clip.delete();showActivity();}else showImportedRecordings();return;}
+        if(!unlocked("recorded","Recorded playback",direct?"Recorded camera event · Not live":clip.getName()+" · Imported file, not live",false)){if(direct)clip.delete();return;}
+        if(direct)privateEventClip=clip;
         final int id=videoGeneration;
         final VideoView video=new VideoView(this);
         recordedVideo=video;recordedMuted=true;
@@ -1435,7 +1463,7 @@ public final class MainActivity extends Activity {
         timeline.setKeyProgressIncrement(1000);
         root.addView(timeline,new LinearLayout.LayoutParams(-1,dp(38)));
         LinearLayout controls=toolbar();
-        Button back=tool(controls,"Back",this::showImportedRecordings);
+        Button back=tool(controls,"Back",direct?this::showActivity:this::showImportedRecordings);
         Button rewind=tool(controls,"-10 sec",()->seekRecorded(video,-10000));
         Button play=tool(controls,"Pause",()->{if(recordedVideo!=video||recordedPlayer==null)return;if(video.isPlaying()){video.pause();}else{if(video.getDuration()>0&&video.getCurrentPosition()>=video.getDuration()-500)video.seekTo(0);video.start();}});
         Button forward=tool(controls,"+10 sec",()->seekRecorded(video,10000));
@@ -1564,7 +1592,8 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if("single".equals(screen)){leaveSingle();return;}
-        if("recorded".equals(screen)){showImportedRecordings();return;}
+        if("recorded".equals(screen)){if(privateEventClip!=null)showActivity();else showImportedRecordings();return;}
+        if("event".equals(screen)){showActivity();return;}
         if("recordings".equals(screen)){showActivity();return;}
         if("list".equals(screen)||"settings".equals(screen)||"activity".equals(screen)||"manage".equals(screen)){showGrid();return;}
         if("settingsPin".equals(screen)){if(!busy)showGrid();return;}

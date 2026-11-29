@@ -11,15 +11,20 @@ final class RecordingFields {
         "playback","playbackurl","playback_url","stream","streamurl","stream_url","url","uri","href","duration","durationms","duration_ms",
         "start","end","starttime","endtime","start_time","end_time","eventid","event_id","id","_id","eid","vid","cid","rid",
         "recordingurl","recording_url","clipurl","clip_url","video_url","videourl","downloadurl","download_url","hls","playlist",
-        "recordingavailable","hasrecording","hasvideo","hasclip","has_video","has_clip","has_recording","md","meta","metadata","data","pnlctx"));
+        "clu","clen","clpt","thu","storage_provider","detection_event_id","did","edat","recordingavailable","hasrecording","hasvideo","hasclip","has_video","has_clip","has_recording","md","meta","metadata","data","pnlctx"));
     private final Map<String,Integer> kinds=new TreeMap<>();
     private final Map<String,Integer> fields=new TreeMap<>();
     private final Map<String,Integer> additional=new TreeMap<>();
     private final Map<String,Integer> identifierPresence=new TreeMap<>();
     private final Map<String,Set<String>> fieldsByKind=new TreeMap<>();
+    private final Map<String,Integer> clipShapes=new TreeMap<>(),thumbnailShapes=new TreeMap<>(),providers=new TreeMap<>();
     private int events,unknownFields;
+    private static void count(Map<String,Integer> map,String key){map.put(key,map.getOrDefault(key,0)+1);}
     void inspect(JSONObject event,String kind){
         events++;kinds.put(kind,kinds.getOrDefault(kind,0)+1);
+        count(clipShapes,EventClip.shape(EventClip.value(event,"clu")));
+        count(thumbnailShapes,EventClip.shape(EventClip.value(event,"thu")));
+        count(providers,EventClip.provider(EventClip.value(event,"storage_provider")));
         if(event.has("_id")&&!event.isNull("_id"))identifierPresence.put(kind,identifierPresence.getOrDefault(kind,0)+1);
         walk(event,"",0,new int[]{0},kind);
     }
@@ -51,6 +56,8 @@ final class RecordingFields {
             .append("\n\nPotential recording-related field names and types (counts):\n");
         if(fields.isEmpty())b.append("None of the known candidate fields were returned.\n");
         else for(Map.Entry<String,Integer> item:fields.entrySet())b.append(item.getKey()).append(": ").append(item.getValue()).append("\n");
+        b.append("\n\nClip reference shapes (no values): ").append(clipShapes)
+            .append("\nThumbnail reference shapes: ").append(thumbnailShapes).append("\nStorage categories: ").append(providers);
         b.append("\nEvents containing an identifier (values hidden): ").append(identifierPresence);
         b.append("\n\nAdditional top-level field names and types:\n");
         if(additional.isEmpty())b.append("None to display.\n");
