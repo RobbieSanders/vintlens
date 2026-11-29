@@ -48,9 +48,10 @@ final class VivintClient {
         }
         synchronized void clear(){values.clear();}
     }
+    private static final okhttp3.ConnectionPool CONNECTIONS=new okhttp3.ConnectionPool(5,60,TimeUnit.SECONDS);
     private final SessionCookies cookies = new SessionCookies();
     private final OkHttpClient http = new OkHttpClient.Builder()
-        .cookieJar(cookies).followRedirects(false).followSslRedirects(false)
+        .connectionPool(CONNECTIONS).cookieJar(cookies).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(15,TimeUnit.SECONDS)
         .readTimeout(20,TimeUnit.SECONDS).callTimeout(35,TimeUnit.SECONDS).build();
     private String verifier, state, username, password, token, mfaType, refreshToken;
@@ -587,6 +588,7 @@ final class VivintClient {
     static final class Alert {
         final String key,camera,kind,arm;
         final long time;
+        History history;
         Alert(String key,String camera,String kind,String arm,long time){
             this.key=key;this.camera=camera;this.kind=kind;this.arm=arm;this.time=time;
         }
@@ -683,7 +685,9 @@ final class VivintClient {
                 long now=System.currentTimeMillis();
                 if(time>now+5000){batch.stats.future++;continue;}
                 if(now-time>300000L){batch.stats.tooOld++;continue;}
-                batch.events.add(new Alert(panel+":"+time+":"+device+":"+kind,name,kind,arms.get(device),time));
+                Alert alert=new Alert(panel+":"+time+":"+device+":"+kind,name,kind,arms.get(device),time);
+                alert.history=new History(kind,name,time,panel,event.optString("did",""),EventClip.suppliedClip(event),EventClip.value(event,"thu"),EventClip.value(event,"storage_provider"),EventClip.signatureShape(EventClip.value(event,"clpt")),EventClip.signatureShape(EventClip.value(event,"hdt")),event.optString("_id",""));
+                batch.events.add(alert);
             }
         }
         return batch;

@@ -1087,17 +1087,17 @@ public final class MainActivity extends Activity {
                 button("Per-camera notifications",this::chooseAlertCameras);
                 toggle("Optional notification chime","chime",false,null);
                 toggle("Passive popup (no remote buttons; auto-dismiss only)","passivePopup",false,null);
-                button("Preview source: "+alerts.previewMode(),()->chooseAlertText("Notification preview source","previewMode",new String[]{AlertTiming.LIVE,AlertTiming.RECORDING,AlertTiming.TEXT}));
+                button("Preview source: "+alerts.previewMode(),()->chooseAlertText("Notification preview source","previewMode",new String[]{AlertTiming.LIVE,AlertTiming.SNAPSHOT,AlertTiming.RECORDING,AlertTiming.TEXT}));
                 toggle("Software preview decoder (compatibility test)","softwarePreview",false,null);
                 toggle("Fast preview buffer (500 ms, experimental)","fastPreviewBuffer",false,null);
                 root.addView(text("Software decoding may avoid competition for hardware video decoders, but can increase CPU use. The smaller buffer may reduce latency or cause stutter. Both affect popup previews only.",13,MUTED));
-                root.addView(text("Recorded playback is not available yet. Prefer recording currently uses a clearly labeled live fallback. Text only opens the notification without video.",13,MUTED));
+                root.addView(text("Event snapshot displays a historical still image. Prefer recording tries the clip, then a snapshot, then live video if unavailable. Real-time doorbell alerts without history use live fallback. Text only shows no image.",13,MUTED));
                 toggle("Experimental real-time doorbell (PubNub)","realtime",false,null);
                 root.addView(text("Uses your signed-in account subscription for doorbell signals, verifies the camera and current alarm mode, and keeps history polling as fallback. Other event types still use history.",13,MUTED));
                 button("Event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Seconds between history checks","pollSeconds",new String[]{"15","30","60"}));
                 root.addView(text("15 seconds: faster experimental checks. 30 or 60 seconds reduce API traffic. Requests never overlap and failures back off. Vivint may publish events late.",13,MUTED));
                 root.addView(text("Interactive popups offer Dismiss and View live. VintLens never opens a camera automatically. Interactive mode temporarily receives remote focus; enable passive mode only if you prefer a hands-free popup.",13,MUTED));
-                root.addView(text("Live preview requires a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
+                root.addView(text("All media previews require a valid remembered PIN session. Passive popups have no remote actions. Immediate test remains interactive inside VintLens.",13,MUTED));
                 button("Popup position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
                 button("Popup size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
                 toggle("Quiet hours","quietEnabled",false,null);
@@ -1146,7 +1146,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.33",22,WHITE));
+        root.addView(text("VintLens · Version 0.34",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

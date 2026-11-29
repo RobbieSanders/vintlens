@@ -40,7 +40,10 @@ public final class AlertService extends Service {
     private org.videolan.libvlc.LibVLC previewVlc;
     private org.videolan.libvlc.MediaPlayer previewPlayer;
     private org.videolan.libvlc.Media previewMedia;
-    private int previewGeneration;
+    private volatile int previewGeneration;
+    private java.io.File popupClip;
+    private ImageView popupImage;
+    private Runnable historicalGuard;
     private Runnable previewGuard;
     private android.media.ToneGenerator tone;
     private long started;
@@ -102,6 +105,7 @@ public final class AlertService extends Service {
     }
     @Override public void onCreate(){
         super.onCreate();
+        java.io.File[] stale=new java.io.File(getCacheDir(),"popup-clips").listFiles();if(stale!=null)for(java.io.File file:stale)if(file.isFile())file.delete();
         options=new AlertPreferences(this);vault=new SessionVault(this);extras=new AlertExtras(this);
         windows=getSystemService(WindowManager.class);
         NotificationChannel status=new NotificationChannel(STATUS_CHANNEL,"Security monitoring",NotificationManager.IMPORTANCE_LOW);
@@ -118,7 +122,7 @@ public final class AlertService extends Service {
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
             if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
-            if(!options.previewEnabled())stopPreview();
+            if(!options.previewEnabled()||"previewMode".equals(key))stopPreview();
             refreshRealtime();
         });
         options.prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
@@ -297,7 +301,7 @@ public final class AlertService extends Service {
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
         diagnostics().edit().putString("popupFocus","Not yet attached").putString("previewLookup","Not yet attempted").apply();
-        if(!test)diagnostics().edit().putString("previewState","No preview started yet").putString("previewSource",options.previewMode()+(options.preferRecording()?" · recorded source unavailable; live fallback":"")).apply();
+        if(!test)diagnostics().edit().putString("previewState","No preview started yet").putString("previewSource",options.previewMode()).apply();
         long duration=options.durationFor(test)*1000L;
         closePopup("Replaced by a new popup");
         boolean granted=Settings.canDrawOverlays(this);
@@ -423,6 +427,72 @@ public final class AlertService extends Service {
             }catch(Exception e){ui.post(()->{if(generation==previewGeneration){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","Camera discovery failed").apply();}});}
         });
     }
+    private void startHistoricalPreview(VivintClient.Alert event,org.videolan.libvlc.util.VLCVideoLayout layout,TextView state){
+        final int generation=++previewGeneration;
+        final boolean recording=options.preferRecording();
+        if(event.history==null){
+            if(recording){diagnostics().edit().putString("previewSource","Live fallback · event history pending").apply();startPreview(event,layout,state);}
+            else{finishPreviewLoading();state.setText("Event snapshot not yet available");}
+            return;
+        }
+        state.setText(recording?"Loading recorded event…":"Loading event snapshot…");
+        final long startedAt=SystemClock.elapsedRealtime();
+        final String mode=options.previewMode();
+        final String session=vault.sessionMarker();
+        java.util.function.BooleanSupplier valid=()->generation==previewGeneration&&!session.isEmpty()&&session.equals(vault.sessionMarker())&&mode.equals(options.previewMode())&&awake();
+        historicalGuard=new Runnable(){public void run(){
+            if(generation!=previewGeneration)return;
+            if(!previewAuthorized()||MainActivity.visible||!mode.equals(options.previewMode())){stopPreview();state.setText("Preview hidden for privacy or performance");return;}
+            ui.postDelayed(this,1000L);
+        }};
+        ui.postDelayed(historicalGuard,1000L);
+        previewWorker.execute(()->{
+            java.io.File clip=null;android.graphics.Bitmap snapshot=null;boolean authorized=false;
+            try{
+                if(valid.getAsBoolean())authorized=vault.use(c->c.recordingCameraAllowed(event.history));
+                if(authorized&&recording&&valid.getAsBoolean())try{
+                    clip=RecordingLoader.load(vault,event.history,new java.io.File(getCacheDir(),"popup-clips"),valid,
+                        message->ui.post(()->{if(generation==previewGeneration)state.setText(message);}),message->{});
+                }catch(Exception e){diagnostics().edit().putString("previewState",RecordingLoader.safeError(e)).apply();}
+                if(authorized&&clip==null&&valid.getAsBoolean()&&EventClip.thumbnailUrl(event.history.storageProvider,event.history.thumbnail)!=null)
+                    snapshot=EventClip.thumbnail(event.history.storageProvider,event.history.thumbnail,valid);
+            }catch(Exception ignored){}
+            final java.io.File ready=clip;final android.graphics.Bitmap image=snapshot;final boolean allowed=authorized;
+            if(!valid.getAsBoolean()){if(ready!=null)ready.delete();if(image!=null)image.recycle();return;}
+            ui.post(()->{
+                if(generation!=previewGeneration||overlay==null||!previewAuthorized()||MainActivity.visible||!session.equals(vault.sessionMarker())){
+                    if(ready!=null)ready.delete();if(image!=null)image.recycle();return;
+                }
+                if(ready!=null){
+                    try{
+                        popupClip=ready;
+                        previewVlc=new org.videolan.libvlc.LibVLC(this,new ArrayList<>(Arrays.asList("--quiet","--no-video-title-show")));
+                        previewPlayer=new org.videolan.libvlc.MediaPlayer(previewVlc);
+                        previewPlayer.attachViews(layout,null,false,true);
+                        previewMedia=new org.videolan.libvlc.Media(previewVlc,android.net.Uri.fromFile(ready));
+                        previewMedia.setHWDecoderEnabled(!options.softwarePreview(),false);previewMedia.addOption(":no-audio");
+                        previewPlayer.setMedia(previewMedia);previewPlayer.setVolume(0);previewOutput=false;
+                        previewPlayer.setEventListener(e->{int type=e.type;int count=type==org.videolan.libvlc.MediaPlayer.Event.Vout?e.getVoutCount():0;
+                            ui.post(()->{if(generation!=previewGeneration)return;
+                                if(count>0){previewOutput=true;finishPreviewLoading();state.setText("Recorded event · Muted");diagnostics().edit().putString("previewSource","Recorded event").putString("previewState","Recorded preview output · "+(SystemClock.elapsedRealtime()-startedAt)+" ms").apply();}
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EndReached){finishPreviewLoading();state.setText("Recording ended · View live or dismiss");}
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError){stopPreview();state.setText("Recording could not play");}
+                            });});
+                        previewPlayer.play();
+                        previewTimeout=()->{if(generation==previewGeneration&&!previewOutput){stopPreview();state.setText("Recording preview timed out");}};
+                        ui.postDelayed(previewTimeout,15000L);
+                    }catch(RuntimeException|LinkageError e){stopPreview();state.setText("Recording preview unavailable");}
+                }else if(image!=null&&popupImage!=null){
+                    popupImage.setImageBitmap(image);popupImage.setVisibility(View.VISIBLE);finishPreviewLoading();
+                    state.setText(recording?"Recorded snapshot · Video unavailable":"Event snapshot");
+                    diagnostics().edit().putString("previewSource",recording?"Snapshot fallback":"Event snapshot").putString("previewState","Snapshot loaded · "+(SystemClock.elapsedRealtime()-startedAt)+" ms").apply();
+                }else if(recording&&allowed){
+                    if(historicalGuard!=null){ui.removeCallbacks(historicalGuard);historicalGuard=null;}
+                    diagnostics().edit().putString("previewSource","Live fallback · historical media unavailable").apply();startPreview(event,layout,state);
+                }else{finishPreviewLoading();state.setText("Event preview unavailable");}
+            });
+        });
+    }
     private long displayedPreviewFrames(){
         if(previewMedia==null)return -1;
         try{
@@ -456,6 +526,8 @@ public final class AlertService extends Service {
     private void finishPreviewLoading(){if(previewLoading!=null)previewLoading.setVisibility(View.GONE);}
     private void stopPreview(){
         finishPreviewLoading();
+        if(historicalGuard!=null){ui.removeCallbacks(historicalGuard);historicalGuard=null;}
+        if(popupImage!=null){popupImage.setImageDrawable(null);popupImage.setVisibility(View.GONE);}
         previewGeneration++;
         previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
@@ -467,6 +539,7 @@ public final class AlertService extends Service {
         }
         if(previewMedia!=null){try{previewMedia.release();}catch(RuntimeException ignored){}previewMedia=null;}
         if(previewVlc!=null){try{previewVlc.release();}catch(RuntimeException ignored){}previewVlc=null;}
+        if(popupClip!=null){popupClip.delete();popupClip=null;}
     }
     private int popupWidth(){
         float fraction="Small".equals(options.size())?0.20f:"Large".equals(options.size())?0.32f:0.26f;
@@ -522,9 +595,6 @@ public final class AlertService extends Service {
             boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
-            if(options.preferRecording()&&!"test".equals(a.key)){
-                TextView fallback=new TextView(this);fallback.setText("Recording unavailable · Live fallback");fallback.setTextColor(0xffa8bdd0);fallback.setTextSize(11);box.addView(fallback);
-            }
             if(options.previewEnabled()&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
                 preview=new org.videolan.libvlc.util.VLCVideoLayout(this);
                 preview.setFocusable(false);
@@ -534,6 +604,7 @@ public final class AlertService extends Service {
                 };
                 frame.setClipChildren(true);frame.setClipToPadding(true);frame.setBackgroundColor(Color.BLACK);
                 frame.addView(preview,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+                popupImage=new ImageView(this);popupImage.setScaleType(ImageView.ScaleType.FIT_CENTER);popupImage.setVisibility(View.GONE);frame.addView(popupImage,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
                 previewLoading=new ProgressBar(this);previewLoading.setIndeterminate(true);previewLoading.setFocusable(false);
                 frame.addView(previewLoading,new FrameLayout.LayoutParams(dp(30),dp(30),Gravity.CENTER));
                 box.addView(frame,new LinearLayout.LayoutParams(-1,previewHeight));
@@ -557,7 +628,10 @@ public final class AlertService extends Service {
             String position=options.position();
             p.gravity=(position.startsWith("Bottom")?Gravity.BOTTOM:Gravity.TOP)|(position.endsWith("left")?Gravity.LEFT:Gravity.RIGHT);p.x=dp(24);p.y=dp(24);
             windows.addView(box,p);overlay=box;if(interactive)no.requestFocus();
-            if(preview!=null)startPreview(a,preview,previewStatus);
+            if(preview!=null){
+                if(!"test".equals(a.key)&&!AlertTiming.LIVE.equals(options.previewMode()))startHistoricalPreview(a,preview,previewStatus);
+                else startPreview(a,preview,previewStatus);
+            }
             return true;
         }catch(RuntimeException e){diagnostics().edit().putString("windowVisibility","Overlay creation failed: "+e.getClass().getSimpleName()).apply();hideOverlay();return false;}
     }
@@ -575,7 +649,7 @@ public final class AlertService extends Service {
     private void hideOverlay(){
         if(countdownTick!=null){ui.removeCallbacks(countdownTick);countdownTick=null;}
         popupCountdown=null;
-        stopPreview();previewLoading=null;
+        stopPreview();previewLoading=null;popupImage=null;
         if(expiry!=null){ui.removeCallbacks(expiry);expiry=null;}
         if(overlay!=null){try{windows.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}
     }
