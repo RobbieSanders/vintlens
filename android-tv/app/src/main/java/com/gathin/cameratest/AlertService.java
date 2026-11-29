@@ -35,6 +35,8 @@ public final class AlertService extends Service {
     private volatile RealtimeSubscriber realtime;
     private final java.util.concurrent.atomic.AtomicBoolean validatingDing=new java.util.concurrent.atomic.AtomicBoolean();
     private long lastDingCheck=-10000L;
+    private final java.util.concurrent.atomic.AtomicLong cameraHintAt=new java.util.concurrent.atomic.AtomicLong();
+    private long lastHintPoll=-10000L;
     private final Map<String,Long> recentPushDoorbells=new HashMap<>(),recentHistoryDoorbells=new HashMap<>();
     private final ExecutorService previewWorker=Executors.newSingleThreadExecutor();
     private org.videolan.libvlc.LibVLC previewVlc;
@@ -183,10 +185,15 @@ public final class AlertService extends Service {
                     .putInt("realtimeDings",d.getInt("realtimeDings",0)+dings).putInt("realtimeVisitors",d.getInt("realtimeVisitors",0)+visitors)
                     .putLong("realtimeLast",System.currentTimeMillis()).apply();}
             public void doorbell(RealtimeSubscriber source,RealtimeSubscriber.Config config,String session,RealtimeSubscriber.Ding ding){queueDing(source,config,session,ding);}
+            public void cameraHint(RealtimeSubscriber source,String session,String panel,String device,long time){
+                if(source!=realtime||!running||!options.realtime()||!RealtimeSubscriber.fresh(time,System.currentTimeMillis())||!session.equals(vault.sessionMarker()))return;
+                cameraHintAt.accumulateAndGet(SystemClock.elapsedRealtime()+1,Math::max);
+                diagnostics().edit().putString("realtimeDecision","Camera update received; expedited history verification pending").apply();
+            }
         });
         realtime=source;diagnostics().edit().putString("realtimeState","Starting subscription").apply();source.start();
     }
-    private void stopRealtime(){RealtimeSubscriber source=realtime;realtime=null;if(source!=null)source.close();
+    private void stopRealtime(){cameraHintAt.set(0);RealtimeSubscriber source=realtime;realtime=null;if(source!=null)source.close();
         if(options!=null)diagnostics().edit().putString("realtimeState",options.realtime()?"Paused; history fallback":"Disabled; history polling").apply();}
     private void queueDing(RealtimeSubscriber source,RealtimeSubscriber.Config config,String session,RealtimeSubscriber.Ding ding){
         ScheduledExecutorService executor=worker;
@@ -220,10 +227,15 @@ public final class AlertService extends Service {
     private void pollIfDue(){
         if(!running)return;
         long now=SystemClock.elapsedRealtime();
-        if(now<nextPollAllowed||!AlertTiming.due(lastPollFinished,now,options.pollSeconds()))return;
-        try{poll();}finally{lastPollFinished=SystemClock.elapsedRealtime();}
+        if(now<nextPollAllowed)return;
+        long hint=cameraHintAt.get();
+        boolean push=options.realtime()&&hint>0&&now-hint<=45000L&&now-lastHintPoll>=5000L&&awake();
+        if(hint>0&&now-hint>45000L)cameraHintAt.compareAndSet(hint,0);
+        if(!push&&!AlertTiming.due(lastPollFinished,now,options.pollSeconds()))return;
+        if(push){cameraHintAt.compareAndSet(hint,0);lastHintPoll=now;}
+        try{poll(push);}finally{lastPollFinished=SystemClock.elapsedRealtime();}
     }
-    private void poll(){
+    private void poll(boolean pushHint){
         if(!running)return;
         if(!options.enabled()||!vault.usable()){ui.post(this::stopSelf);return;}
         if(!awake()){diagnostics().edit().putString("pollState","Paused: TV not interactive or keyguard locked").apply();return;}
@@ -232,7 +244,7 @@ public final class AlertService extends Service {
         try{
             long requestedAt=System.currentTimeMillis(),requestStart=SystemClock.elapsedRealtime();
             long previousSuccess=diagnostics().getLong("lastSuccess",0);
-            diagnostics().edit().putLong("lastAttempt",requestedAt).putString("pollState","Checking history").apply();
+            diagnostics().edit().putLong("lastAttempt",requestedAt).putString("pollState",pushHint?"Checking history after PubNub camera update":"Checking history").apply();
             VivintClient.AlertBatch batch=vault.use(client->client.alerts(options.get("historyLocalTime",false)));
             long receivedAt=System.currentTimeMillis(),requestMs=SystemClock.elapsedRealtime()-requestStart;
             if(!running||!vault.exists())return;
@@ -260,7 +272,7 @@ public final class AlertService extends Service {
                     +" · before start: "+beforeStart+" · blocked by settings: "+blocked+" · other eligible events grouped: "+Math.max(0,eligible-1)).apply();
             if(newest!=null){
                 VivintClient.Alert event=newest;
-                ui.post(()->deliverReal(event,requestedAt,receivedAt,requestMs,previousSuccess,"History"));
+                ui.post(()->deliverReal(event,requestedAt,receivedAt,requestMs,previousSuccess,pushHint?"PubNub-triggered history":"History"));
             }
         }catch(Exception e){
             diagnostics().edit().putString("pollState",AlertTiming.rateLimited(e)?"Vivint rate limit; retry with backoff":"History request failed; retry with backoff").putInt("eligible",0).apply();

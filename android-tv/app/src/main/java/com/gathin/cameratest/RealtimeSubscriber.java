@@ -28,6 +28,7 @@ final class RealtimeSubscriber implements Runnable {
         void status(String message);
         void signals(int messages,int dings,int visitorHints);
         void doorbell(RealtimeSubscriber source,Config config,String session,Ding ding);
+        default void cameraHint(RealtimeSubscriber source,String session,String panel,String device,long time){}
     }
     private final SessionVault vault;
     private final Listener listener;
@@ -43,6 +44,14 @@ final class RealtimeSubscriber implements Runnable {
         closed=true;
         Call call=pending;if(call!=null)call.cancel();
         if(thread!=null)thread.interrupt();
+    }
+    static boolean cameraHint(JSONObject d){
+        if(d==null||!numericId(d.optString("_id")))return false;
+        if(activeFlag(d.opt("vdt"))||activeFlag(d.opt("ctd")))return true;
+        Set<String> keys=d.keySet();
+        return keys.equals(new HashSet<>(Arrays.asList("_id","t")))
+            ||keys.equals(new HashSet<>(Arrays.asList("_id","act","s")))
+            ||keys.equals(new HashSet<>(Arrays.asList("_id","deter_on_duty","t")));
     }
     static boolean activeFlag(Object value){
         if(Boolean.TRUE.equals(value))return true;
@@ -117,9 +126,10 @@ final class RealtimeSubscriber implements Runnable {
                                 JSONObject d=devices.optJSONObject(j);
                                 if(d==null||!numericId(d.optString("_id")))continue;
                                 if(activeFlag(d.opt("vdt")))visitors++;
-                                if(!activeFlag(d.opt("dng")))continue;
-                                dings++;
-                                if(!closed)listener.doorbell(this,config,marker,new Ding(panel,partition,d.optString("_id"),time));
+                                if(activeFlag(d.opt("dng"))){
+                                    dings++;
+                                    if(!closed)listener.doorbell(this,config,marker,new Ding(panel,partition,d.optString("_id"),time));
+                                }else if(cameraHint(d)&&!closed)listener.cameraHint(this,marker,panel,d.optString("_id"),time);
                             }
                         }
                         if(total>0)listener.signals(total,dings,visitors);

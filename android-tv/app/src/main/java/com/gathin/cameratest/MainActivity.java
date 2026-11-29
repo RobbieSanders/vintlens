@@ -98,6 +98,8 @@ public final class MainActivity extends Activity {
     };
     private final Map<String,Long> thumbTimes=new HashMap<>();
     private androidx.media3.exoplayer.ExoPlayer streamPlayer;
+    private TimeShiftRecorder timeShift;
+    private androidx.media3.exoplayer.ExoPlayer shiftPlayer;
     private boolean recordedEventMode;
     private final ArrayList<ThumbRow> activeThumbnailRows=new ArrayList<>();
     private static final class ThumbRow{
@@ -146,6 +148,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        TimeShiftRecorder.clearStale(getCacheDir());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         java.io.File[] staleClips=new java.io.File(getCacheDir(),"event-clips").listFiles();if(staleClips!=null)for(java.io.File clip:staleClips)if(clip.isFile())clip.delete();
         vault=new SessionVault(this);alerts=new AlertPreferences(this);
@@ -215,7 +218,7 @@ public final class MainActivity extends Activity {
         if(unlockedScreen())resetIdle();
     }
     private boolean unlockedScreen(){
-        return sessionUntil>0&&("settingsPin".equals(screen)||"grid".equals(screen)||"single".equals(screen)||"list".equals(screen)||"settings".equals(screen)||"changePin".equals(screen)||"refresh".equals(screen)||"activity".equals(screen)||"manage".equals(screen)||"recordings".equals(screen)||"recorded".equals(screen)||"event".equals(screen));
+        return sessionUntil>0&&("settingsPin".equals(screen)||"grid".equals(screen)||"single".equals(screen)||"list".equals(screen)||"settings".equals(screen)||"changePin".equals(screen)||"refresh".equals(screen)||"activity".equals(screen)||"manage".equals(screen)||"recordings".equals(screen)||"recorded".equals(screen)||"event".equals(screen)||"timeshift".equals(screen));
     }
     private void resetIdle(){
         ui.removeCallbacks(idle);
@@ -608,7 +611,7 @@ public final class MainActivity extends Activity {
         releaseAll();screen=name;busy=false;page(title,description,scroll);
         if(!"activity".equals(name))ui.removeCallbacks(activityRefresh);
         if(!"settings".equals(name)&&!"manage".equals(name)&&!"changePin".equals(name))ui.removeCallbacks(settingsExpiry);
-        if(securityPrefs().getBoolean("keepAwake",true)&&("grid".equals(name)||"single".equals(name)||"recorded".equals(name)))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(securityPrefs().getBoolean("keepAwake",true)&&("grid".equals(name)||"single".equals(name)||"recorded".equals(name)||"timeshift".equals(name)))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         resetIdle();
         return true;
@@ -784,6 +787,7 @@ public final class MainActivity extends Activity {
         tool(bar,audio?"Mute":"Audio",()->{singleFocus=4;showSingle(camera,activeHd,!activeAudio);});
         tool(bar,"Reconnect",()->{singleFocus=5;showSingle(camera,activeHd,activeAudio);});
         tool(bar,"Hide controls",()->{singleFocus=6;hideControls.run();});
+        if(!notificationOnly)tool(bar,"TimeShift",()->confirmTimeShift(camera));
         audioStatus=status;
         FrameLayout frame=new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);frame.setFocusable(true);frame.setFocusableInTouchMode(true);frame.setId(View.generateViewId());
@@ -819,6 +823,98 @@ public final class MainActivity extends Activity {
         playback.postDelayed(()->{
             if(id==videoGeneration&&"single".equals(screen))start(camera,hd,layout,status,0,audio);
         },650);
+    }
+    private void confirmTimeShift(VivintClient.Camera camera){
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Local TimeShift")
+            .setMessage("Buffer this camera locally while the TimeShift screen is open. Up to five minutes, 128 MB maximum, muted SD video. Footage is deleted when you leave or lock the app. This is not Vivint's existing DVR history.")
+            .setPositiveButton("Start buffer",(d,w)->showTimeShift(camera)).setNegativeButton("Cancel",null).show();
+    }
+    @androidx.media3.common.util.UnstableApi
+    private void showTimeShift(VivintClient.Camera camera){
+        if(!unlocked("timeshift",camera.name+" · TimeShift","Local buffer · Not Vivint DVR",false))return;
+        VivintClient.Stream stream=selectStream(camera,false);
+        if(stream==null){status.setText("No compatible local stream.");button("Return to live",()->showSingle(camera,false));return;}
+        FrameLayout canvas=new FrameLayout(this);canvas.setBackgroundColor(Color.BLACK);root.addView(canvas,new LinearLayout.LayoutParams(-1,0,1));
+        TextView waiting=text("Creating local buffer…",19,WHITE);waiting.setGravity(Gravity.CENTER);canvas.addView(waiting,new FrameLayout.LayoutParams(-1,-1));
+        TextView position=text("Waiting for completed video segments",13,MUTED);root.addView(position);
+        SeekBar timeline=new SeekBar(this);timeline.setEnabled(false);timeline.setMax(1);timeline.setKeyProgressIncrement(10000);root.addView(timeline,new LinearLayout.LayoutParams(-1,dp(34)));
+        LinearLayout controls=toolbar();
+        Button back=tool(controls,"Exit to live",()->showSingle(camera,preferredHd(camera)));
+        Button rewind=tool(controls,"-30 sec",()->{if(shiftPlayer!=null&&shiftPlayer.isCurrentMediaItemSeekable())shiftPlayer.seekTo(Math.max(0,shiftPlayer.getCurrentPosition()-30000L));});
+        Button pause=tool(controls,"Pause",()->{if(shiftPlayer!=null){if(shiftPlayer.getPlayWhenReady())shiftPlayer.pause();else shiftPlayer.play();}});
+        Button forward=tool(controls,"+30 sec",()->{if(shiftPlayer!=null&&shiftPlayer.isCurrentMediaItemSeekable()&&shiftPlayer.getDuration()>0)shiftPlayer.seekTo(Math.min(shiftPlayer.getDuration(),shiftPlayer.getCurrentPosition()+30000L));});
+        Button edge=tool(controls,"Latest buffered",()->{if(shiftPlayer!=null){shiftPlayer.seekToDefaultPosition();shiftPlayer.play();}});
+        Button choose=tool(controls,"Date / time",()->chooseBufferedTime());
+        for(Button b:new Button[]{rewind,pause,forward,edge,choose})b.setEnabled(false);
+        timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int value,boolean user){if(user&&shiftPlayer!=null&&shiftPlayer.isCurrentMediaItemSeekable())shiftPlayer.seekTo(value);}
+            public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}
+        });
+        final int id=videoGeneration;
+        try{
+            timeShift=new TimeShiftRecorder(this,stream);
+        }catch(Exception|LinkageError e){waiting.setText("Local recorder unavailable on this TV.");status.setText("TimeShift could not start. Return to live.");return;}
+        final TimeShiftRecorder recorder=timeShift;
+        back.requestFocus();
+        playback.post(new Runnable(){public void run(){
+            if(id!=videoGeneration||timeShift!=recorder||!"timeshift".equals(screen))return;
+            if(viewUntil<=System.currentTimeMillis()||!vault.exists()){expireView();return;}
+            if(!recorder.healthy()){
+                if(shiftPlayer!=null){shiftPlayer.release();shiftPlayer=null;}
+                recorder.close();timeShift=null;waiting.setVisibility(View.VISIBLE);waiting.setText("Local buffer stopped");
+                status.setText("Recording unavailable, storage limit reached or stream disconnected. Return to live.");
+                timeline.setEnabled(false);for(Button b:new Button[]{rewind,pause,forward,edge,choose})b.setEnabled(false);return;
+            }
+            if(shiftPlayer==null&&recorder.ready()){
+                try{
+                    androidx.media3.exoplayer.ExoPlayer player=new androidx.media3.exoplayer.ExoPlayer.Builder(MainActivity.this).build();
+                    shiftPlayer=player;
+                    androidx.media3.ui.PlayerView view=new androidx.media3.ui.PlayerView(MainActivity.this);view.setUseController(false);view.setPlayer(player);view.setFocusable(false);
+                    canvas.addView(view,0,new FrameLayout.LayoutParams(-1,-1));waiting.setVisibility(View.GONE);
+                    player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO,true).build());player.setVolume(0);
+                    player.addListener(new androidx.media3.common.Player.Listener(){
+                        @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
+                            if(shiftPlayer!=player)return;
+                            status.setText("Buffer playback interrupted. Exit to live or restart TimeShift.");
+                            recorder.fail();
+                        }
+                    });
+                    androidx.media3.common.MediaItem item=new androidx.media3.common.MediaItem.Builder().setUri(Uri.fromFile(recorder.playlist())).setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).setLiveConfiguration(new androidx.media3.common.MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(20000L).build()).build();
+                    player.setMediaItem(item);player.prepare();player.play();
+                }catch(RuntimeException|LinkageError e){recorder.fail();}
+            }
+            if(shiftPlayer!=null){
+                long duration=shiftPlayer.getDuration(),current=shiftPlayer.getCurrentPosition();
+                boolean seekable=duration>0&&duration<Integer.MAX_VALUE&&shiftPlayer.isCurrentMediaItemSeekable();
+                timeline.setEnabled(seekable);
+                if(seekable){timeline.setMax((int)duration);timeline.setProgress((int)Math.min(duration,current));}
+                rewind.setEnabled(seekable);forward.setEnabled(seekable);choose.setEnabled(seekable);pause.setEnabled(true);edge.setEnabled(true);
+                pause.setText(shiftPlayer.getPlayWhenReady()?"Pause":"Play");
+                position.setText(seekable?"BUFFERED · "+playbackClock((int)Math.max(0,duration-current))+" behind buffered edge · "+playbackClock((int)duration)+" retained":"Waiting for seekable buffer…");
+                status.setText("Local TimeShift · "+recorder.megabytes()+" MB · Live edge has segment delay");
+            }
+            playback.postDelayed(this,1000L);
+        }});
+    }
+    private void chooseBufferedTime(){
+        if(shiftPlayer==null||timeShift==null||!shiftPlayer.isCurrentMediaItemSeekable())return;
+        // Camera clock is not known; use the local observation time of completed media.
+        long duration=shiftPlayer.getDuration(),end=timeShift.lastCompletedAt();
+        if(duration<=0||end<=0)return;
+        long first=end-duration;
+        java.util.Calendar now=java.util.Calendar.getInstance();now.setTimeInMillis(end);
+        android.app.DatePickerDialog date=new android.app.DatePickerDialog(this,(v,y,m,d)->{
+            if(shiftPlayer==null||timeShift==null||!"timeshift".equals(screen))return;
+            protectedDialog=new android.app.TimePickerDialog(this,(t,h,min)->{
+                if(shiftPlayer==null||timeShift==null||!"timeshift".equals(screen))return;
+                java.util.Calendar selected=java.util.Calendar.getInstance();selected.clear();selected.set(y,m,d,h,min,0);
+                long newest=timeShift.lastCompletedAt(),length=shiftPlayer.getDuration(),start=newest-length,target=selected.getTimeInMillis();
+                if(length<=0||target<start||target>newest){status.setText("Selected time is outside the current local buffer.");return;}
+                shiftPlayer.seekTo(target-start);shiftPlayer.play();
+            },now.get(java.util.Calendar.HOUR_OF_DAY),now.get(java.util.Calendar.MINUTE),false);
+            protectedDialog.show();
+        },now.get(java.util.Calendar.YEAR),now.get(java.util.Calendar.MONTH),now.get(java.util.Calendar.DAY_OF_MONTH));
+        date.getDatePicker().setMinDate(first);date.getDatePicker().setMaxDate(end);protectedDialog=date;date.show();
     }
     private void revealControls(){
         if(singleBar==null)return;
@@ -1023,6 +1119,8 @@ public final class MainActivity extends Activity {
     }
     private void releaseAll(){
         clipRequest++;thumbnailGeneration++;activeThumbnailRows.clear();
+        if(shiftPlayer!=null){try{shiftPlayer.release();}catch(RuntimeException ignored){}shiftPlayer=null;}
+        if(timeShift!=null){timeShift.close();timeShift=null;}
         if(streamPlayer!=null){try{streamPlayer.release();}catch(RuntimeException ignored){}streamPlayer=null;}
         recordedEventMode=false;
         if(recordedVideo!=null){try{recordedVideo.stopPlayback();}catch(RuntimeException ignored){}recordedVideo=null;}
@@ -1107,8 +1205,8 @@ public final class MainActivity extends Activity {
                 toggle("Fast preview buffer (500 ms, experimental)","fastPreviewBuffer",false,null);
                 root.addView(text("Software decoding may avoid competition for hardware video decoders, but can increase CPU use. The smaller buffer may reduce latency or cause stutter. Both affect popup previews only.",13,MUTED));
                 root.addView(text("Event snapshot displays a historical still image. Prefer recording tries the clip, then a snapshot, then live video if unavailable. Real-time doorbell alerts without history use live fallback. Text only shows no image.",13,MUTED));
-                toggle("Experimental real-time doorbell (PubNub)","realtime",false,null);
-                root.addView(text("Uses your signed-in account subscription for doorbell signals, verifies the camera and current alarm mode, and keeps history polling as fallback. Other event types still use history.",13,MUTED));
+                toggle("Experimental real-time camera alerts (PubNub)","realtime",false,null);
+                root.addView(text("Doorbells can use direct signals. Motion and video-ready signals trigger an expedited history check for person, lingering and motion events. Normal history polling remains the fallback.",13,MUTED));
                 button("Event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Seconds between history checks","pollSeconds",new String[]{"15","30","60"}));
                 root.addView(text("15 seconds: faster experimental checks. 30 or 60 seconds reduce API traffic. Requests never overlap and failures back off. Vivint may publish events late.",13,MUTED));
                 root.addView(text("Interactive popups offer Dismiss and View live. VintLens never opens a camera automatically. Interactive mode temporarily receives remote focus; enable passive mode only if you prefer a hands-free popup.",13,MUTED));
@@ -1161,7 +1259,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.36",22,WHITE));
+        root.addView(text("VintLens · Version 0.37",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1390,17 +1488,21 @@ public final class MainActivity extends Activity {
     private void activityFilter(String title,String[] values,java.util.function.Consumer<String> setter){
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setItems(values,(d,i)->{if("activity".equals(screen)){setter.accept(values[i]);renderActivity();}}).setNegativeButton("Cancel",null).show();
     }
+    private LinearLayout activityToolbar(){
+        LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);bar.setClipChildren(false);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(42));p.topMargin=dp(5);p.bottomMargin=dp(7);root.addView(bar,p);return bar;
+    }
     private void renderActivity(){
         if(!"activity".equals(screen))return;
         final int thumbGeneration=++thumbnailGeneration;
         activeThumbnailRows.clear();
         ArrayList<ThumbRow> thumbnailRows=activeThumbnailRows;
         page("Recent activity",activitySummary(),true);
-        LinearLayout filters=toolbar();
+        LinearLayout filters=activityToolbar();
         tool(filters,activityType,()->activityFilter("Event type",new String[]{"All events","Doorbell pressed","Person lingering","Person seen","Motion detected","System events"},v->activityType=v));
         tool(filters,activityCamera,()->{ArrayList<String> names=new ArrayList<>();names.add("All cameras");for(VivintClient.Camera c:allCameras)if(!names.contains(c.name))names.add(c.name);activityFilter("Camera",names.toArray(new String[0]),v->activityCamera=v);});
         tool(filters,activityDate,()->activityFilter("Date",new String[]{"All recent","Today","Last 24 hours"},v->activityDate=v));
-        LinearLayout actions=toolbar();tool(actions,"Refresh",()->loadOverview(true));tool(actions,"Back to cameras",this::showGrid);
+        LinearLayout actions=activityToolbar();tool(actions,"Refresh",()->loadOverview(true));tool(actions,"Back to cameras",this::showGrid);
         if(overview!=null){
             root.addView(text("Select an event to play its recording",13,MUTED));
             long today=java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
@@ -1813,6 +1915,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if("single".equals(screen)){leaveSingle();return;}
+        if("timeshift".equals(screen)){showGrid();return;}
         if("recorded".equals(screen)){if(recordedEventMode||privateEventClip!=null)showActivity();else showImportedRecordings();return;}
         if("event".equals(screen)){showActivity();return;}
         if("recordings".equals(screen)){showActivity();return;}
