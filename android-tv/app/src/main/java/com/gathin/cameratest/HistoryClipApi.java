@@ -61,11 +61,13 @@ final class HistoryClipApi {
         if(EventClip.trusted(url)==null)throw new IOException(url.isEmpty()?"Clip service returned no URL":"Clip service returned unsupported URL");
         return url;
     }
+    private static final class Transport {
+        static final ManagedChannel CHANNEL=OkHttpChannelBuilder.forAddress("grpc.vivintsky.com",50051).useTransportSecurity().idleTimeout(60,TimeUnit.SECONDS).maxInboundMessageSize(MAX_RESPONSE).build();
+    }
     static String resolve(String accessToken,String historyId)throws Exception{
         if(accessToken==null||accessToken.isEmpty())throw new IOException("Vivint session unavailable");
         byte[] payload=request(historyId);
-        ManagedChannel channel=OkHttpChannelBuilder.forAddress("grpc.vivintsky.com",50051)
-            .useTransportSecurity().maxInboundMessageSize(MAX_RESPONSE).build();
+        ManagedChannel channel=Transport.CHANNEL;
         try{
             Metadata metadata=new Metadata();
             metadata.put(Metadata.Key.of("token",Metadata.ASCII_STRING_MARSHALLER),accessToken);
@@ -75,6 +77,6 @@ final class HistoryClipApi {
             return response(result);
         }catch(StatusRuntimeException e){
             throw new IOException("Clip gRPC: "+e.getStatus().getCode().name());
-        }finally{channel.shutdownNow();}
+        }
     }
 }

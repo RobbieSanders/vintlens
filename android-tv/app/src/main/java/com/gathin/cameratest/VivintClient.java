@@ -553,10 +553,14 @@ final class VivintClient {
         if(result.events.size()>30)result.events.subList(30,result.events.size()).clear();
         return result;
     }
-    String resolveHistoryClip(History event)throws Exception{
+    String resolveHistoryClip(History event)throws Exception{return resolveHistoryClip(event,message->{});}
+    String resolveHistoryClip(History event,java.util.function.Consumer<String> timing)throws Exception{
+        long start=android.os.SystemClock.elapsedRealtime();
         if(!recordingCameraAllowed(event))throw new java.io.IOException("Camera authorization or privacy check failed");
+        timing.accept("Camera permission check: "+(android.os.SystemClock.elapsedRealtime()-start)+" ms");
         if(EventClip.trusted(event.clip)!=null)return event.clip;
         if(!HistoryClipApi.validId(event.historyId))throw new java.io.IOException("History identifier unavailable");
+        long linkStart=android.os.SystemClock.elapsedRealtime();
         try{return HistoryClipApi.resolve(token,event.historyId);}
         catch(java.io.IOException e){
             if(!"Clip gRPC: UNIMPLEMENTED".equals(e.getMessage()))throw e;
@@ -568,7 +572,7 @@ final class VivintClient {
                 if(EventClip.trusted(url)!=null)return url;
             }
             throw new java.io.IOException("Legacy clip service returned no supported URL");
-        }
+        }finally{timing.accept("Clip service: "+(android.os.SystemClock.elapsedRealtime()-linkStart)+" ms");}
     }
     boolean recordingCameraAllowed(History event)throws Exception{
         if(!event.panel.matches("[0-9]+")||!event.device.matches("[0-9]+"))return false;

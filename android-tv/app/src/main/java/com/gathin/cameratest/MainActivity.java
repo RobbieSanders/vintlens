@@ -91,7 +91,9 @@ public final class MainActivity extends Activity {
     private final List<Slot> players=new ArrayList<>();
     private VideoView recordedVideo;
     private java.io.File privateEventClip;
-    private volatile int clipRequest;
+    private volatile int clipRequest,thumbnailGeneration;
+    private final ExecutorService thumbnailWorker=Executors.newSingleThreadExecutor();
+    private float recordedSpeed=1f;
     private boolean recordedMuted=true;
     private android.media.MediaPlayer recordedPlayer;
     private List<VivintClient.Camera> cameras=new ArrayList<>();
@@ -191,7 +193,7 @@ public final class MainActivity extends Activity {
         if(requestCode==100&&alerts.enabled()&&vault.exists())AlertService.start(this);
     }
     @Override protected void onDestroy(){
-        invalidate();worker.shutdownNow();ui.removeCallbacksAndMessages(null);
+        invalidate();worker.shutdownNow();thumbnailWorker.shutdownNow();ui.removeCallbacksAndMessages(null);
         if(screenOff!=null)try{unregisterReceiver(screenOff);}catch(RuntimeException ignored){}
         super.onDestroy();
     }
@@ -1007,7 +1009,7 @@ public final class MainActivity extends Activity {
         }catch(Exception|LinkageError e){return -1;}
     }
     private void releaseAll(){
-        clipRequest++;
+        clipRequest++;thumbnailGeneration++;
         if(recordedVideo!=null){try{recordedVideo.stopPlayback();}catch(RuntimeException ignored){}recordedVideo=null;}
         recordedPlayer=null;
         if(privateEventClip!=null){privateEventClip.delete();privateEventClip=null;}
@@ -1034,12 +1036,12 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);shell.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(12),dp(5),dp(12),dp(8));content.setBackground(glass());scroll.addView(content);
         Button chosen=null;
-        for(String category:new String[]{"Cameras","Appearance","Security","Notifications","Storage","Account","About"}){
+        for(String category:new String[]{"Cameras","Appearance","Security","Notifications","Storage","Diagnostics","Account","About"}){
             Button b=makeButton((settingsCategory.equals(category)?"●  ":"")+category,()->{settingsCategory=category;showSettings();});
-            b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(42));bp.bottomMargin=dp(4);nav.addView(b,bp);
+            b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(37));bp.bottomMargin=dp(3);nav.addView(b,bp);
             if(settingsCategory.equals(category))chosen=b;
         }
-        Button done=makeButton("‹ Cameras",this::showGrid);nav.addView(done,new LinearLayout.LayoutParams(-1,dp(42)));
+        Button done=makeButton("‹ Cameras",this::showGrid);nav.addView(done,new LinearLayout.LayoutParams(-1,dp(37)));
         root=content;section(settingsCategory);
         switch(settingsCategory){
             case "Cameras":
@@ -1113,18 +1115,27 @@ public final class MainActivity extends Activity {
                     if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
                     status.setText(AlertService.test(this,allCameras.get(0).name,true)?"Test in 15 seconds. Open YouTube now.":"Could not start notification service.");
                 });
-                button("Notification diagnostics",this::showNotificationDiagnostics);
-                toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
-                root.addView(text("Default: UTC. Enable only if diagnostic event times are offset from the Vivint app.",13,MUTED));
+                button("Diagnostics",()->{settingsCategory="Diagnostics";showSettings();});
                 root.addView(text("Overlay permission: "+(Settings.canDrawOverlays(this)?"Granted":"Not granted")+" · Alerts check history every "+alerts.pollSeconds()+" seconds after the previous request finishes.",13,MUTED));
                 break;
             case "Storage":
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
+                toggle("Activity event thumbnails","activityThumbnails",true,null);
+                root.addView(text("Recent event recordings are available through Activity. Continuous DVR rewind is not yet supported. Event clips use private temporary storage.",14,MUTED));
+                break;
+            case "Diagnostics":
+                section("Notifications & playback");
+                button("Notification diagnostics",this::showNotificationDiagnostics);
+                button("Recording request diagnostics",this::showClipDiagnostics);
+                button("Notification history",this::showAlertHistory);
+                section("Storage & advanced reports");
+                button("Camera recording & storage health",this::showRecordingDiagnostics);
                 button("Smart Drive compatibility",this::showRecordingStatus);
                 button("Event recording capability report",this::showEventRecordingReport);
                 button("Recording retrieval investigation",this::showRecordingRetrievalReport);
-                root.addView(text("Recorded clips are not yet available through the current integration. Live preview remains available. The report inspects event metadata without displaying identifiers or private values.",13,MUTED));
-                root.addView(text("Imported MP4 playback is available in Activity. Automatic camera DVR retrieval is not implemented.",14,MUTED));break;
+                button("Imported recordings / local playback test",this::showImportedRecordings);
+                toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
+                root.addView(text("Default UTC. Only change when timestamps differ from Vivint.",13,MUTED));break;
             case "Account":
                 long days=Math.max(1,(sessionUntil-System.currentTimeMillis()+86399999L)/86400000L);
                 root.addView(text("Full Vivint sign-in expires in "+days+" day(s).",16,ACCENT));
@@ -1273,18 +1284,23 @@ public final class MainActivity extends Activity {
             },i*1000L);
         }
     }
+    private void showClipDiagnostics(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recording request diagnostics").setMessage(d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")).setPositiveButton("Close",null).show();
+    }
     private void showNotificationDiagnostics(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
         long attempt=d.getLong("lastAttempt",0),success=d.getLong("lastSuccess",0);
-        String report="Monitoring: "+(AlertService.monitoring()?"Running":"Not running")
+        String report="CONNECTION & MONITORING\nMonitoring: "+(AlertService.monitoring()?"Running":"Not running")
             +"\nHistory status: "+d.getString("pollState","No polling result yet")
             +"\nLast poll: "+(attempt==0?"Never":android.text.format.DateFormat.format("MMM d h:mm:ss a",attempt))
             +"\nLast successful sync: "+(success==0?"Never":android.text.format.DateFormat.format("MMM d h:mm:ss a",success))
             +"\n"+d.getString("pollReport","No event counts yet")
             +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
             +"\n"+d.getString("filterReport","No filter counts yet")
-            +"\nLast delivery: "+d.getString("delivery","None")
+            +"\n\nPOPUP DELIVERY\nLast delivery: "+d.getString("delivery","None")
             +"\nPopup duration: "+durationLabel(alerts.durationSeconds())+" · one alert at a time"
             +"\nPriority decision: "+d.getString("priorityDecision","None")
             +"\nLast popup opened: "+d.getString("popupOpened","None")
@@ -1294,11 +1310,11 @@ public final class MainActivity extends Activity {
             +"\nPreview lookup: "+d.getString("previewLookup","None")
             +"\nPopup remote focus: "+d.getString("popupFocus","None")
             +"\nAuto-open state: "+d.getString("autoViewState","None")
-            +"\nReal-time subscription: "+d.getString("realtimeState","Disabled")
+            +"\n\nREAL-TIME EVENTS\nReal-time subscription: "+d.getString("realtimeState","Disabled")
             +"\nReal-time messages: "+d.getInt("realtimeMessages",0)+" · doorbell signals: "+d.getInt("realtimeDings",0)+" · visitor hints: "+d.getInt("realtimeVisitors",0)
             +"\nLast real-time signal: "+EventTimestamp.display(d.getLong("realtimeLast",0))
             +"\nReal-time decision: "+d.getString("realtimeDecision","None")
-            +"\nLast delivered source: "+d.getString("eventSource","None")
+            +"\n\nTIMING\nLast delivered source: "+d.getString("eventSource","None")
             +"\nEvent-to-notification latency: "+d.getString("eventLatency","None")
             +"\n"+d.getString("eventTiming","No real event timing yet")
             +"\nLast history request duration: "+d.getLong("lastRequestMs",0)+" ms"
@@ -1340,7 +1356,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void showActivity(){
-        if(!unlocked("activity","Recent activity","Read-only Vivint history · Select an event to view its camera live.",true))return;
+        if(!unlocked("activity","Recent activity","Select a camera event to play its recording or view live.",true))return;
         renderActivity();loadOverview(true);
         ui.removeCallbacks(activityRefresh);ui.postDelayed(activityRefresh,60000L);
     }
@@ -1361,12 +1377,12 @@ public final class MainActivity extends Activity {
     }
     private void renderActivity(){
         if(!"activity".equals(screen))return;
+        final int thumbGeneration=++thumbnailGeneration;
         page("Recent activity",activitySummary(),true);
         LinearLayout filters=toolbar();
         tool(filters,activityType,()->activityFilter("Event type",new String[]{"All events","Doorbell pressed","Person lingering","Person seen","Motion detected","System events"},v->activityType=v));
         tool(filters,activityCamera,()->{ArrayList<String> names=new ArrayList<>();names.add("All cameras");for(VivintClient.Camera c:allCameras)if(!names.contains(c.name))names.add(c.name);activityFilter("Camera",names.toArray(new String[0]),v->activityCamera=v);});
         tool(filters,activityDate,()->activityFilter("Date",new String[]{"All recent","Today","Last 24 hours"},v->activityDate=v));
-        button("Imported recordings / playback test",this::showImportedRecordings);
         button("Refresh activity",()->loadOverview(true));
         if(overview!=null){
             root.addView(text(overview.events.size()+" recognized recent events · Select an event for recording or live options",13,MUTED));
@@ -1384,23 +1400,43 @@ public final class MainActivity extends Activity {
                 VivintClient.Camera match=null;
                 for(VivintClient.Camera camera:allCameras)if(camera.key.equals(event.panel+":"+event.device)&&camera.name.equalsIgnoreCase(event.camera)){match=camera;break;}
                 final VivintClient.Camera target=match;
-                if(target!=null)button(event.kind+"  ·  "+target.name+"  ·  "+time,()->showEventActions(event,target));
+                if(target!=null){
+                    if(alerts.get("activityThumbnails",true)&&displayed<=4&&EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null){
+                        LinearLayout card=new LinearLayout(this);card.setGravity(Gravity.CENTER_VERTICAL);card.setPadding(dp(4),dp(4),dp(4),dp(4));
+                        ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xff101923);image.setContentDescription("Event snapshot");card.addView(image,new LinearLayout.LayoutParams(dp(120),dp(68)));
+                        Button b=makeButton(event.kind+" · "+target.name+"\n"+time,()->showEventActions(event,target));card.addView(b,new LinearLayout.LayoutParams(0,dp(68),1));root.addView(card);
+                        queueActivityThumbnail(event,image,thumbGeneration);
+                    }else button(event.kind+"  ·  "+target.name+"  ·  "+time,()->showEventActions(event,target));
+                }
                 else{TextView row=text(event.kind+"  ·  "+time,15,MUTED);row.setPadding(dp(10),dp(10),0,dp(10));root.addView(row);}
             }
             if(displayed==0)root.addView(text("No matching events in the available history.",15,MUTED));
         }
         button("Back to cameras",this::showGrid);
     }
+    private void queueActivityThumbnail(VivintClient.History event,ImageView image,int request){
+        thumbnailWorker.execute(()->{
+            try{
+                if(request!=thumbnailGeneration)return;
+                String session=vault.sessionMarker();
+                if(session.isEmpty()||!vault.use(c->c.recordingCameraAllowed(event))||request!=thumbnailGeneration)return;
+                android.graphics.Bitmap bitmap=EventClip.thumbnail(event.storageProvider,event.thumbnail,()->request==thumbnailGeneration&&session.equals(vault.sessionMarker()));
+                ui.post(()->{
+                    if(request!=thumbnailGeneration||!"activity".equals(screen)||!visible||viewUntil<=System.currentTimeMillis()||!session.equals(vault.sessionMarker())){bitmap.recycle();return;}
+                    image.setImageBitmap(bitmap);
+                });
+            }catch(Exception ignored){}
+        });
+    }
     private void showEventActions(VivintClient.History event,VivintClient.Camera camera){
         if(!unlocked("event","Camera event",event.kind+" · "+camera.name+" · "+EventTimestamp.display(event.time),true))return;
-        root.addView(text("Recorded source: "+EventClip.shape(event.clip),14,MUTED));
-        root.addView(text("Thumbnail authorization: "+EventClip.signatureShape(event.thumbnail)+"\nClip authorization field: "+event.clipAuth+"\nHD authorization field: "+event.hdAuth,13,MUTED));
+        root.addView(text("Watch the original footage or switch to the current live camera.",14,MUTED));
         if(EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null){
             ImageView picture=new ImageView(this);picture.setScaleType(ImageView.ScaleType.FIT_CENTER);picture.setVisibility(View.GONE);
             root.addView(picture,new LinearLayout.LayoutParams(-1,dp(180)));
             button("Load event snapshot",()->loadEventSnapshot(event,picture));
         }
-        if(EventClip.trusted(event.clip)!=null||HistoryClipApi.validId(event.historyId))button("Play recorded event (experimental)",()->loadEventClip(event));
+        if(EventClip.trusted(event.clip)!=null||HistoryClipApi.validId(event.historyId))button("Play recording",()->loadEventClip(event));
         else root.addView(text("No supported clip reference or event identifier.",14,MUTED));
         button("View live",()->{singleReturn="grid";showSingle(camera,true);});button("Back to activity",this::showActivity);
     }
@@ -1424,19 +1460,23 @@ public final class MainActivity extends Activity {
     }
     private void loadEventClip(VivintClient.History event){
         if(busy||!"event".equals(screen))return;
-        busy=true;status.setText("Checking camera and retrieving recorded event…");final int request=++clipRequest,g=generation;
+        busy=true;status.setText("Requesting recording…");final int request=++clipRequest,g=generation;
         worker.execute(()->{
-            java.io.File file=null;
+            java.io.File file=null;long started=SystemClock.elapsedRealtime();
+            StringBuilder timings=new StringBuilder();
+            SharedPreferences diagnostics=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
             try{
-                final String session=vault.sessionMarker();
-                if(session.isEmpty())throw new java.io.IOException("Vivint session unavailable");
-                String clipUrl=vault.use(c->c.resolveHistoryClip(event));
-                if(clipRequest!=request||!session.equals(vault.sessionMarker()))return;
-                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen))status.setText("Authorized video link received. Loading recording…");});
-                file=EventClip.download(clipUrl,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request&&session.equals(vault.sessionMarker()));
+                String session=vault.sessionMarker();
+                file=RecordingLoader.load(vault,event,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request,
+                    message->{diagnostics.edit().putString("clipRequestState",message).apply();
+                        ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen))status.setText(message);});},
+                    message->{timings.append(message).append("\n");diagnostics.edit().putString("clipTiming",timings.toString()).apply();});
                 final java.io.File ready=file;
-                ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){ready.delete();return;}busy=false;showRecordedClip(ready,true);});
-            }catch(Exception e){if(file!=null)file.delete();String raw=e.getMessage();String message=raw!=null&&(raw.matches("Clip gRPC: [A-Z_]+")||raw.matches("Clip HTTP [0-9]{3} \\(no redirect or credential forwarding\\)")||java.util.Arrays.asList("Camera authorization or privacy check failed","History identifier unavailable","Clip service returned no URL","Clip service returned unsupported URL","Legacy clip service returned no supported URL","Response is not MP4 media","Response is not a recognized MP4 file","Clip unavailable or too large","Vivint session unavailable").contains(raw))?raw:"Recording request failed ("+e.getClass().getSimpleName()+")";ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText(message);}});}
+                diagnostics.edit().putString("clipRequestState","Recording retrieved in "+(SystemClock.elapsedRealtime()-started)+" ms").apply();
+                ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){ready.delete();return;}busy=false;showRecordedClip(ready,true,event);});
+            }catch(Exception e){if(file!=null)file.delete();String message=RecordingLoader.safeError(e);
+                diagnostics.edit().putString("clipRequestState",message).apply();
+                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText(message+". Select Play recording to try again.");}});}
         });
     }
     private java.io.File recordingDirectory(){
@@ -1472,11 +1512,12 @@ public final class MainActivity extends Activity {
         int seconds=Math.max(0,milliseconds/1000);
         return String.format(Locale.US,"%d:%02d",seconds/60,seconds%60);
     }
-    private void showRecordedClip(java.io.File clip){showRecordedClip(clip,false);}
-    private void showRecordedClip(java.io.File clip,boolean direct){
+    private void showRecordedClip(java.io.File clip){showRecordedClip(clip,false,null);}
+    private void showRecordedClip(java.io.File clip,boolean direct,VivintClient.History event){
         if(!safeRecording(clip,direct?new java.io.File(getCacheDir(),"event-clips"):recordingDirectory())){if(direct){clip.delete();showActivity();}else showImportedRecordings();return;}
-        if(!unlocked("recorded","Recorded playback",direct?"Recorded camera event · Not live":clip.getName()+" · Imported file, not live",false)){if(direct)clip.delete();return;}
+        if(!unlocked("recorded",event==null?"Recorded playback":event.camera+" · Recording",event==null?clip.getName()+" · Imported file":event.kind+" · "+EventTimestamp.display(event.time)+" · Not live",false)){if(direct)clip.delete();return;}
         if(direct)privateEventClip=clip;
+        recordedSpeed=1f;
         final int id=videoGeneration;
         final VideoView video=new VideoView(this);
         recordedVideo=video;recordedMuted=true;
@@ -1496,7 +1537,17 @@ public final class MainActivity extends Activity {
         Button play=tool(controls,"Pause",()->{if(recordedVideo!=video||recordedPlayer==null)return;if(video.isPlaying()){video.pause();}else{if(video.getDuration()>0&&video.getCurrentPosition()>=video.getDuration()-500)video.seekTo(0);video.start();}});
         Button forward=tool(controls,"+10 sec",()->seekRecorded(video,10000));
         Button audio=tool(controls,"Audio off",()->{if(recordedVideo!=video||recordedPlayer==null)return;recordedMuted=!recordedMuted;recordedPlayer.setVolume(recordedMuted?0f:1f,recordedMuted?0f:1f);});
-        tool(controls,"Cameras",this::showGrid);
+        Button speed=tool(controls,"1x",()->{
+            if(recordedVideo!=video||recordedPlayer==null||!video.isPlaying())return;
+            float next=recordedSpeed==1f?2f:recordedSpeed==2f?4f:1f;
+            try{recordedPlayer.setPlaybackParams(recordedPlayer.getPlaybackParams().setSpeed(next));recordedSpeed=next;}
+            catch(RuntimeException e){status.setText("Playback speed not supported by this TV.");}
+        });
+        tool(controls,event==null?"Cameras":"Go live",()->{
+            if(event!=null)for(VivintClient.Camera c:allCameras)if(c.key.equals(event.panel+":"+event.device)){singleReturn="grid";showSingle(c,true);return;}
+            showGrid();
+        });
+        speed.setEnabled(false);
         rewind.setEnabled(false);play.setEnabled(false);forward.setEnabled(false);audio.setEnabled(false);
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar bar,int value,boolean fromUser){if(fromUser&&recordedVideo==video&&recordedPlayer!=null)video.seekTo(value);}
@@ -1517,12 +1568,13 @@ public final class MainActivity extends Activity {
                 position.setText("RECORDED · "+playbackClock(current)+" / "+playbackClock(total));
                 play.setText(video.isPlaying()?"Pause":"Play");
                 audio.setText(recordedMuted?"Audio off":"Audio on");
+                speed.setEnabled(video.isPlaying());speed.setText(((int)recordedSpeed)+"x");
                 playback.postDelayed(this,500);
             }});
         });
         video.setOnCompletionListener(player->{if(recordedVideo==video){play.setText("Replay");position.setText("Recording complete");}});
         video.setOnErrorListener((player,what,extra)->{
-            if(recordedVideo==video){recordedPlayer=null;position.setText("Unable to play this MP4 on the TV. Try another exported clip.");
+            if(recordedVideo==video){recordedPlayer=null;position.setText("Unable to play this recording on the TV. Return and retry.");speed.setEnabled(false);
                 timeline.setEnabled(false);rewind.setEnabled(false);play.setEnabled(false);forward.setEnabled(false);audio.setEnabled(false);}
             return true;
         });
