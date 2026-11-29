@@ -111,6 +111,8 @@ public final class MainActivity extends Activity {
     private long pendingShiftBehind=-1;
     private boolean pendingShiftPause,shiftReplay,shiftUnavailable;
     private int liveEpoch;
+    private long gridOpenedAt;
+    private final Map<String,String> gridTimings=new LinkedHashMap<>();
     private long liveOpenedAt,liveAttemptAt;
     private boolean shiftStartQueued,liveTimingReported;
     private long shiftStartedAt;
@@ -638,6 +640,8 @@ public final class MainActivity extends Activity {
     private void showGrid(){
         gridPage=Math.max(0,Math.min(gridPage,pages()-1));
         if(!unlocked("grid","VintLens",cameras.size()+" cameras"+(overview==null?"":"  ·  "+overview.arm+" (last checked)")+(pages()>1?"  ·  Page "+(gridPage+1)+" of "+pages():""),false))return;
+        gridOpenedAt=SystemClock.elapsedRealtime();gridTimings.clear();
+        getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("gridTiming","Connecting dashboard cameras").apply();
         LinearLayout bar=toolbar();
         Button list=tool(bar,"All cameras",this::showList);
         tool(bar,"Activity",this::showActivity);
@@ -673,7 +677,7 @@ public final class MainActivity extends Activity {
                 TextView name=text((favorite(camera)?"★  ":"")+camera.name,15,WHITE);
                 name.setPadding(dp(9),0,dp(8),0);name.setGravity(Gravity.CENTER_VERTICAL);name.setSingleLine(true);
                 tile.addView(name,new LinearLayout.LayoutParams(-1,dp(28)));
-                TextView caption=text("",11,MUTED);caption.setVisibility(View.GONE);caption.setSingleLine(true);tile.addView(caption);
+                TextView caption=text("Connecting…",13,WHITE);caption.setGravity(Gravity.CENTER);caption.setBackgroundColor(0x990c1620);caption.setVisibility(View.VISIBLE);caption.setFocusable(false);frame.addView(caption,new FrameLayout.LayoutParams(-1,dp(30),Gravity.CENTER));
                 tile.setId(View.generateViewId());tile.setFocusable(true);tile.setClickable(true);
                 tile.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
                 tile.setContentDescription(camera.name+" camera");tile.setOnClickListener(view->openFromGrid(index));
@@ -686,7 +690,7 @@ public final class MainActivity extends Activity {
                 });
                 playback.postDelayed(()->{
                     if(videoGeneration==id&&"grid".equals(screen))start(camera,false,layout,caption);
-                },local*450L);
+                },local*300L);
             }
         }
         for(int i=0;i<tileButtons.size();i++){
@@ -1117,6 +1121,12 @@ public final class MainActivity extends Activity {
         for(VivintClient.Stream s:camera.streams)if(s.label.startsWith(wanted))return s;
         return camera.streams.isEmpty()?null:camera.streams.get(0);
     }
+    private void reportGridTiming(VivintClient.Camera camera,String message){
+        if(!"grid".equals(screen))return;
+        gridTimings.put(camera.name,message);
+        StringBuilder report=new StringBuilder();for(Map.Entry<String,String> entry:gridTimings.entrySet())report.append(entry.getKey()).append(": ").append(entry.getValue()).append("\n");
+        getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("gridTiming",report.toString()).apply();
+    }
     private static final class Slot {
         MediaPlayer player;
         boolean output,closed,frames,audioReady;
@@ -1144,11 +1154,13 @@ public final class MainActivity extends Activity {
         boolean single="single".equals(screen);
         if(attempt>=(single?3:2)){
             if(single)getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("liveTiming","Live video unavailable after "+(attempt+1)+" attempts").apply();
-            label.setText("Video unavailable · Try switching quality");label.setVisibility(View.VISIBLE);return;
+            if(!single)reportGridTiming(camera,"Unavailable after "+(attempt+1)+" attempts");
+            label.setText(single?"Video unavailable · Try switching quality":"Unavailable · Open camera to retry");label.setVisibility(View.VISIBLE);return;
         }
         boolean alternate=camera.streams.stream().anyMatch(s->s.label.startsWith(hd?"SD":"HD"));
         boolean nextHd=single&&attempt==1&&alternate?!hd:hd;
-        label.setText(single?"Reconnecting video · "+(nextHd?"HD":"SD")+"…":"Reconnecting…");label.setVisibility(View.VISIBLE);
+        label.setText(single?"Reconnecting video · "+(nextHd?"HD":"SD")+"…":"Reconnecting ("+(attempt+2)+"/3)…");label.setVisibility(View.VISIBLE);
+        if(!single)reportGridTiming(camera,"Retry "+(attempt+2)+" · "+(SystemClock.elapsedRealtime()-gridOpenedAt)+" ms since dashboard opened");
         ViewGroup container=layout.getParent() instanceof ViewGroup?(ViewGroup)layout.getParent():null;
         VLCVideoLayout fresh=new VLCVideoLayout(this);fresh.setFocusable(false);fresh.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         if(container!=null){container.removeView(layout);container.addView(fresh,0,new FrameLayout.LayoutParams(-1,-1));}
@@ -1157,15 +1169,16 @@ public final class MainActivity extends Activity {
                 if(single){activeHd=nextHd;if(qualityButton!=null)qualityButton.setText(nextHd?"Quality: HD":"Quality: SD");}
                 start(camera,nextHd,container==null?layout:fresh,label,attempt+1,audio);
             }
-        },single?350L:900L);
+        },single?350L:500L);
     }
     private void start(VivintClient.Camera camera,boolean hd,VLCVideoLayout layout,TextView label,int attempt,boolean audio){
         VivintClient.Stream stream=selectStream(camera,hd);
         String prefix="single".equals(screen)?camera.name+" · ":"";
-        if(stream==null){label.setText(prefix+"Unavailable");return;}
+        if(stream==null){label.setText(prefix+"Unavailable");label.setVisibility(View.VISIBLE);if("grid".equals(screen))reportGridTiming(camera,"No compatible stream");return;}
         final int id=videoGeneration;
         final boolean single="single".equals(screen);
-        if(single){liveAttemptAt=SystemClock.elapsedRealtime();liveTimingReported=false;}
+        final long attemptStarted=SystemClock.elapsedRealtime();
+        if(single){liveAttemptAt=attemptStarted;liveTimingReported=false;}else if("grid".equals(screen))reportGridTiming(camera,"Connecting · Attempt "+(attempt+1));
         Slot created=null;
         try{
             if(vlc==null){
@@ -1184,7 +1197,7 @@ public final class MainActivity extends Activity {
                     if(type==MediaPlayer.Event.Vout&&outputs>0){
                         slot.output=true;
                         if("single".equals(screen)&&!slot.frames)label.setText("Waiting for video…");
-                        else if(!"single".equals(screen))label.setVisibility(View.GONE);
+                        else if(!"single".equals(screen)&&!slot.frames)label.setText("Waiting for video…");
                     }
                     if(audio&&(type==MediaPlayer.Event.Playing||type==MediaPlayer.Event.Vout)){
                         playback.postDelayed(()->{
@@ -1209,7 +1222,7 @@ public final class MainActivity extends Activity {
             Media media=new Media(vlc,Uri.parse(stream.address));slot.media=media;
             {
                 media.setHWDecoderEnabled(attempt<2,false);
-                if(single)media.addOption(":network-caching="+(attempt==0?500:1000));
+                if(single||"grid".equals(screen))media.addOption(":network-caching="+(attempt==0?500:1000));
                 media.addOption(":rtsp-tcp");media.addOption(":rtsp-user="+stream.username);
                 media.addOption(":rtsp-pwd="+stream.password);
                 if(!audio)media.addOption(":no-audio");
@@ -1250,13 +1263,18 @@ public final class MainActivity extends Activity {
                 public void run(){
                     if(id!=videoGeneration||slot.closed)return;
                     long count=displayedPictures(slot),now=SystemClock.uptimeMillis();
-                    if(count>0&&count!=previous){lastFrame=now;label.setVisibility(View.GONE);}
+                    if(count>0&&count!=previous){
+                        lastFrame=now;label.setVisibility(View.GONE);
+                        if(!slot.frames){slot.frames=true;reportGridTiming(camera,"First frame observed · "+(SystemClock.elapsedRealtime()-attemptStarted)+" ms · Dashboard total "+(SystemClock.elapsedRealtime()-gridOpenedAt)+" ms · Attempt "+(attempt+1));}
+                    }
                     previous=count;
-                    if(count<0&&slot.output)return;
-                    if(now-lastFrame>20000){reconnect(camera,hd,layout,label,attempt,audio,id,slot);return;}
-                    playback.postDelayed(this,5000);
+                    if(count<0&&slot.output){
+                        label.setVisibility(View.GONE);reportGridTiming(camera,"Video output ready (frame statistics unavailable) · "+(SystemClock.elapsedRealtime()-attemptStarted)+" ms");return;
+                    }
+                    if(now-lastFrame>(slot.frames?15000L:attempt==0?8000L:12000L)){reconnect(camera,hd,layout,label,attempt,audio,id,slot);return;}
+                    playback.postDelayed(this,slot.frames?2000L:500L);
                 }
-            },5000);
+            },500L);
         }catch(Exception|LinkageError e){
             if(created!=null){created.close();players.remove(created);}
             reconnect(camera,hd,layout,label,attempt,audio,id,null);
@@ -1270,6 +1288,7 @@ public final class MainActivity extends Activity {
         }catch(Exception|LinkageError e){return -1;}
     }
     private void releaseAll(){
+        videoGeneration++;playback.removeCallbacksAndMessages(null);ui.removeCallbacks(hideControls);
         clipRequest++;thumbnailGeneration++;activeThumbnailRows.clear();liveEpoch++;
         shiftReplay=false;shiftUnavailable=false;shiftStartQueued=false;liveTimingReported=false;pendingShiftBehind=-1;
         if(shiftView!=null)shiftView.setPlayer(null);shiftView=null;
@@ -1281,7 +1300,6 @@ public final class MainActivity extends Activity {
         if(recordedVideo!=null){try{recordedVideo.stopPlayback();}catch(RuntimeException ignored){}recordedVideo=null;}
         recordedPlayer=null;
         if(privateEventClip!=null){privateEventClip.delete();privateEventClip=null;}
-        videoGeneration++;playback.removeCallbacksAndMessages(null);ui.removeCallbacks(hideControls);
         qualityButton=null;singleCanvas=null;singleBar=null;singleHeading=null;activeCamera=null;activeAudio=false;controlsHidden=false;tileButtons.clear();
         for(Slot s:players)s.close();players.clear();
         if(vlc!=null){try{vlc.release();}catch(RuntimeException ignored){}vlc=null;}
@@ -1427,7 +1445,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.40",22,WHITE));
+        root.addView(text("VintLens · Version 0.41",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1583,7 +1601,7 @@ public final class MainActivity extends Activity {
     private void showClipDiagnostics(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recording request diagnostics").setMessage(d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")+"\n\nLocal rewind: "+d.getString("shiftTiming","Not tested")+"\n\nLive camera: "+d.getString("liveTiming","Not tested")).setPositiveButton("Close",null).show();
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recording request diagnostics").setMessage(d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")+"\n\nLocal rewind: "+d.getString("shiftTiming","Not tested")+"\n\nLive camera: "+d.getString("liveTiming","Not tested")+"\n\nDashboard cameras:\n"+d.getString("gridTiming","Not tested")).setPositiveButton("Close",null).show();
     }
     private void showNotificationDiagnostics(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
