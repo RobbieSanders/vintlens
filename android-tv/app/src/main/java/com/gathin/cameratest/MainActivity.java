@@ -1135,7 +1135,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.32",22,WHITE));
+        root.addView(text("VintLens · Version 0.33",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1400,8 +1400,8 @@ public final class MainActivity extends Activity {
             root.addView(picture,new LinearLayout.LayoutParams(-1,dp(180)));
             button("Load event snapshot",()->loadEventSnapshot(event,picture));
         }
-        if(EventClip.trusted(event.clip)!=null)button("Play recorded event (experimental)",()->loadEventClip(event));
-        else root.addView(text("No explicit authorized video link supplied. The event snapshot is not the recording.",14,MUTED));
+        if(EventClip.trusted(event.clip)!=null||HistoryClipApi.validId(event.historyId))button("Play recorded event (experimental)",()->loadEventClip(event));
+        else root.addView(text("No supported clip reference or event identifier.",14,MUTED));
         button("View live",()->{singleReturn="grid";showSingle(camera,true);});button("Back to activity",this::showActivity);
     }
     private void loadEventSnapshot(VivintClient.History event,ImageView picture){
@@ -1423,17 +1423,20 @@ public final class MainActivity extends Activity {
         });
     }
     private void loadEventClip(VivintClient.History event){
-        if(busy||!"event".equals(screen)||EventClip.trusted(event.clip)==null)return;
+        if(busy||!"event".equals(screen))return;
         busy=true;status.setText("Checking camera and retrieving recorded event…");final int request=++clipRequest,g=generation;
         worker.execute(()->{
             java.io.File file=null;
             try{
                 final String session=vault.sessionMarker();
-                if(session.isEmpty()||!vault.use(c->c.recordingCameraAllowed(event)))throw new java.io.IOException("Camera authorization or privacy check failed");
-                file=EventClip.download(event.clip,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request&&session.equals(vault.sessionMarker()));
+                if(session.isEmpty())throw new java.io.IOException("Vivint session unavailable");
+                String clipUrl=vault.use(c->c.resolveHistoryClip(event));
+                if(clipRequest!=request||!session.equals(vault.sessionMarker()))return;
+                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen))status.setText("Authorized video link received. Loading recording…");});
+                file=EventClip.download(clipUrl,new java.io.File(getCacheDir(),"event-clips"),()->clipRequest==request&&session.equals(vault.sessionMarker()));
                 final java.io.File ready=file;
                 ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){ready.delete();return;}busy=false;showRecordedClip(ready,true);});
-            }catch(Exception e){if(file!=null)file.delete();ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText("Recording unavailable. The link may require a separate authorized retrieval service.");}});}
+            }catch(Exception e){if(file!=null)file.delete();String raw=e.getMessage();String message=raw!=null&&(raw.matches("Clip gRPC: [A-Z_]+")||raw.matches("Clip HTTP [0-9]{3} \\(no redirect or credential forwarding\\)")||java.util.Arrays.asList("Camera authorization or privacy check failed","History identifier unavailable","Clip service returned no URL","Clip service returned unsupported URL","Legacy clip service returned no supported URL","Response is not MP4 media","Response is not a recognized MP4 file","Clip unavailable or too large","Vivint session unavailable").contains(raw))?raw:"Recording request failed ("+e.getClass().getSimpleName()+")";ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText(message);}});}
         });
     }
     private java.io.File recordingDirectory(){
