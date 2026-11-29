@@ -19,7 +19,35 @@ final class RecordingFields {
     private final Map<String,Set<String>> fieldsByKind=new TreeMap<>();
     private final Map<String,Integer> clipShapes=new TreeMap<>(),thumbnailShapes=new TreeMap<>(),providers=new TreeMap<>();
     private final Map<String,Integer> clipTypes=new TreeMap<>(),lengthRanges=new TreeMap<>(),nested=new TreeMap<>(),nestedReferences=new TreeMap<>();
+    private final Map<String,Integer> serviceDomains=new TreeMap<>(),providerLabels=new TreeMap<>(),typeLabels=new TreeMap<>(),hdReferenceShapes=new TreeMap<>(),thumbnailRelations=new TreeMap<>();
     private int events,unknownFields,emptyEventData,nonemptyEventData;
+    private static String shortLabel(String raw){
+        String s=raw.trim();
+        if(s.isEmpty())return "Empty";
+        if(s.length()>32||!s.matches("[A-Za-z][A-Za-z _-]{0,31}")||s.toLowerCase(Locale.ROOT).matches(".*(secret|token|password|credential|bearer|signature|session|authorization).*"))return "Non-enum value withheld";
+        return s;
+    }
+    private static String serviceDomain(String raw){
+        okhttp3.HttpUrl url=okhttp3.HttpUrl.parse(raw);
+        if(url==null||!url.isHttps())return "No HTTPS domain";
+        String domain=url.topPrivateDomain();
+        return domain==null?"Non-public or unavailable domain":domain;
+    }
+    private static String thumbnailRelation(String clip,String thumbnail){
+        if(clip.isEmpty())return "No clip reference";
+        okhttp3.HttpUrl url=okhttp3.HttpUrl.parse(thumbnail);
+        if(url==null||!url.isHttps())return "No HTTPS thumbnail";
+        if(!clip.matches("[A-Za-z0-9_.-]{1,240}"))return "Clip not a simple filename";
+        String file=clip.toLowerCase(Locale.ROOT);
+        String stem=file.endsWith(".mp4")?file.substring(0,file.length()-4):file;
+        if(stem.length()<8)return "Filename stem too short";
+        for(String segment:url.pathSegments()){
+            String s=segment.toLowerCase(Locale.ROOT);
+            if(s.equals(file))return "Exact clip filename in thumbnail path";
+            if(s.startsWith(stem+"." )||s.equals(stem))return "Matching filename stem";
+        }
+        return "No exact filename relationship";
+    }
     private static String clipType(String raw){
         String s=raw.toLowerCase(Locale.ROOT).trim();
         if(s.isEmpty())return "Empty";
@@ -78,6 +106,12 @@ final class RecordingFields {
         count(providers,EventClip.provider(EventClip.value(event,"storage_provider")));
         count(clipTypes,clipType(EventClip.value(event,"clpt")));
         count(lengthRanges,lengthRange(event.opt("clen")));
+        String thumbnail=EventClip.value(event,"thu"),clip=EventClip.value(event,"clu");
+        count(serviceDomains,serviceDomain(thumbnail));
+        count(providerLabels,shortLabel(EventClip.value(event,"storage_provider")));
+        count(typeLabels,shortLabel(EventClip.value(event,"clpt")));
+        count(hdReferenceShapes,EventClip.shape(EventClip.value(event,"hdt")));
+        count(thumbnailRelations,thumbnailRelation(clip,thumbnail));
         JSONObject edat=event.optJSONObject("edat");
         if(edat==null||edat.length()==0)emptyEventData++;
         else{nonemptyEventData++;inspectEventData(edat,"edat",0,new int[]{0});}
@@ -108,7 +142,12 @@ final class RecordingFields {
         }
     }
     String retrievalReport(){
-        StringBuilder b=new StringBuilder("Recording retrieval investigation (v0.30)\nEvents inspected: ").append(events).append("\nEvent types: ").append(kinds);
+        StringBuilder b=new StringBuilder("Recording retrieval investigation (v0.31)\nEvents inspected: ").append(events).append("\nEvent types: ").append(kinds);
+        appendCounts(b,"Thumbnail public service domain (no subdomain or path)",serviceDomains);
+        appendCounts(b,"Storage provider labels",providerLabels);
+        appendCounts(b,"Clip type labels",typeLabels);
+        appendCounts(b,"HD reference field shapes (hdt)",hdReferenceShapes);
+        appendCounts(b,"Thumbnail and clip filename relationship",thumbnailRelations);
         appendCounts(b,"Clip reference shapes",clipShapes);
         appendCounts(b,"Thumbnail reference shapes",thumbnailShapes);
         appendCounts(b,"Storage categories",providers);
@@ -117,7 +156,7 @@ final class RecordingFields {
         b.append("\nEvent data objects: nonempty ").append(nonemptyEventData).append(" · empty or absent ").append(emptyEventData).append("\n");
         appendCounts(b,"Nested event data field names and types",nested);
         appendCounts(b,"Nested media reference shapes",nestedReferences);
-        return b.append("\nRead-only metadata inspection. No raw field values, IDs, filenames, URLs, credentials or video are displayed. No guessed endpoints are contacted. A reference does not establish recording access.").toString();
+        return b.append("\nRead-only metadata inspection. Only short provider/type labels and registrable thumbnail domains are displayed; no full URLs, paths, queries, IDs, filenames, credentials or video. No guessed endpoints are contacted. A reference does not establish recording access.").toString();
     }
     String report(){
         StringBuilder b=new StringBuilder("Recognized camera events inspected: ").append(events).append("\nEvent types: ").append(kinds)
