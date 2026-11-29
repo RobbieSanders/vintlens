@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
     private TextView shiftStatus,shiftStartLabel,shiftEndLabel;
     private long shiftFirstFrameAt;
     private SeekBar eventTimeline;
-    private Button shiftRewind,shiftPause,shiftForward,shiftLive;
+    private Button shiftPause,shiftLive;
     private long pendingShiftBehind=-1;
     private boolean pendingShiftPause,shiftReplay,shiftUnavailable;
     private int liveEpoch;
@@ -803,16 +803,15 @@ public final class MainActivity extends Activity {
         tool(bar,"‹ Back",this::leaveSingle);
         Button prev=tool(bar,"‹ Previous",()->{singleFocus=1;stepCamera(-1);});prev.setEnabled(!notificationOnly);prev.setFocusable(!notificationOnly);
         Button next=tool(bar,"Next ›",()->{singleFocus=2;stepCamera(1);});next.setEnabled(!notificationOnly);next.setFocusable(!notificationOnly);
-        qualityButton=tool(bar,hd?"Quality: HD":"Quality: SD",()->{singleFocus=3;showSingle(camera,!activeHd,activeAudio);});
-        tool(bar,audio?"Mute":"Audio",()->{singleFocus=4;showSingle(camera,activeHd,!activeAudio);});
-        tool(bar,"Reconnect",()->{singleFocus=5;showSingle(camera,activeHd,activeAudio);});
-        tool(bar,"Hide controls",()->{singleFocus=6;hideControls.run();});
+        qualityButton=tool(bar,hd?"HD":"SD",()->{singleFocus=3;showSingle(camera,!activeHd,activeAudio);});
+        tool(bar,audio?"Mute":"Audio on",()->{singleFocus=4;showSingle(camera,activeHd,!activeAudio);});
+        tool(bar,"More",()->showLiveOptions(camera));
 
         audioStatus=status;
         FrameLayout frame=new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);frame.setFocusable(true);frame.setFocusableInTouchMode(true);frame.setId(View.generateViewId());
         frame.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
-        frame.setContentDescription(camera.name+" live video. Left and right switch cameras; Up or OK shows controls.");
+        frame.setContentDescription(camera.name+" live video. Left and right switch cameras; Down or OK opens controls.");
         VLCVideoLayout layout=new VLCVideoLayout(this);layout.setFocusable(false);layout.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         liveVideoFrame=new FrameLayout(this);frame.addView(liveVideoFrame,new FrameLayout.LayoutParams(-1,-1));liveVideoFrame.addView(layout,new FrameLayout.LayoutParams(-1,-1));
         boolean floating=securityPrefs().getBoolean("floatingControls",false);
@@ -838,17 +837,25 @@ public final class MainActivity extends Activity {
             child.setNextFocusRightId(bar.getChildAt(right).getId());
             child.setNextFocusUpId(shiftTimeline==null?frame.getId():shiftTimeline.getId());child.setNextFocusDownId(frame.getId());
         }
-        if(shiftTimeline!=null){for(Button control:new Button[]{shiftRewind,shiftPause,shiftForward,shiftLive})control.setNextFocusDownId(bar.getChildAt(0).getId());}
-        frame.setNextFocusUpId(bar.getChildAt(Math.min(singleFocus,bar.getChildCount()-1)).getId());
-        bar.getChildAt(Math.min(singleFocus,bar.getChildCount()-1)).requestFocus();
+        if(shiftTimeline!=null){for(Button control:new Button[]{shiftPause,shiftLive})control.setNextFocusDownId(bar.getChildAt(0).getId());}
+        frame.setNextFocusDownId(bar.getChildAt(Math.min(singleFocus,bar.getChildCount()-1)).getId());
+        frame.requestFocus();
         final int id=videoGeneration,epoch=liveEpoch;
         playback.post(()->{
             if(id==videoGeneration&&epoch==liveEpoch&&"single".equals(screen)&&!shiftReplay)start(camera,hd,layout,status,0,audio);
         });
     }
+    private void showLiveOptions(VivintClient.Camera camera){
+        if(!"single".equals(screen)||activeCamera!=camera)return;
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera options")
+            .setItems(new String[]{"Reconnect","Hide controls"},(d,i)->{
+                if(!"single".equals(screen)||activeCamera!=camera)return;
+                if(i==0)showSingle(camera,activeHd,activeAudio);else hideControls.run();
+            }).setNegativeButton("Cancel",null).show();
+    }
     private int bufferMinutes(){
-        int value=securityPrefs().getInt("liveBufferMinutes",5);
-        return value==0||value==5||value==10||value==15||value==30||value==60?value:5;
+        int value=securityPrefs().getInt("liveBufferMinutesOptIn",0);
+        return value==0||value==5||value==10||value==15||value==30||value==60?value:0;
     }
     private void chooseBufferDuration(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
@@ -856,7 +863,7 @@ public final class MainActivity extends Activity {
         int selected=0;for(int i=0;i<minutes.length;i++)if(minutes[i]==bufferMinutes())selected=i;
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Live rewind buffer")
             .setSingleChoiceItems(labels,selected,(d,i)->{
-                if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){securityPrefs().edit().putInt("liveBufferMinutes",minutes[i]).apply();d.dismiss();showSettings();}else d.dismiss();
+                if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){securityPrefs().edit().putInt("liveBufferMinutesOptIn",minutes[i]).apply();d.dismiss();showSettings();}else d.dismiss();
             }).setNegativeButton("Cancel",null).show();
     }
     private String wallClock(long time){return time>0?android.text.format.DateFormat.format("h:mm:ss a",time).toString():"--:--";}
@@ -864,7 +871,7 @@ public final class MainActivity extends Activity {
         android.graphics.drawable.Drawable drawable=getDrawable(icon);if(drawable!=null){drawable.setBounds(0,0,dp(20),dp(20));button.setCompoundDrawables(drawable,null,null,null);button.setCompoundDrawablePadding(dp(5));}
         button.setText(label);button.setGravity(Gravity.CENTER);button.setContentDescription(label);
     }
-    private void playIcon(Button button,boolean playing){String label=playing?"Pause":"Play";if(label.equals(button.getTag()))return;transportIcon(button,playing?R.drawable.ic_playback_pause:R.drawable.ic_playback_play,label);button.setTag(label);}
+    private void playIcon(Button button,boolean playing){String label=playing?"Pause":"Play";if(label.equals(button.getTag()))return;button.setCompoundDrawables(null,null,null,null);button.setText(playing?"Ⅱ":"▶");button.setTextSize(22);button.setGravity(Gravity.CENTER);button.setContentDescription(label);button.setTag(label);}
     private void attachTimeShiftControls(VivintClient.Camera camera,FrameLayout frame,LinearLayout mainBar,boolean floating){
         shiftControls=new LinearLayout(this);shiftControls.setOrientation(LinearLayout.VERTICAL);shiftControls.setPadding(dp(8),dp(4),dp(8),dp(5));shiftControls.setBackground(glass());
         LinearLayout labels=new LinearLayout(this);labels.setGravity(Gravity.CENTER_VERTICAL);
@@ -875,16 +882,14 @@ public final class MainActivity extends Activity {
         shiftControls.addView(shiftTimeline,new LinearLayout.LayoutParams(-1,dp(32)));
         LinearLayout times=new LinearLayout(this);times.setGravity(Gravity.CENTER_VERTICAL);shiftStartLabel=text("--:--",12,MUTED);times.addView(shiftStartLabel,new LinearLayout.LayoutParams(0,-2,1));shiftEndLabel=text("LIVE",12,WHITE);times.addView(shiftEndLabel);shiftControls.addView(times);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);shiftControls.addView(row,new LinearLayout.LayoutParams(-1,dp(39)));
-        shiftRewind=tool(row,"-30 sec",()->moveBehind(30000L));
         shiftPause=tool(row,"Pause",()->{
             if(!shiftReplay){requestReplay(1000L,true);return;}
             if(shiftPlayer!=null){if(shiftPlayer.getPlayWhenReady())shiftPlayer.pause();else shiftPlayer.play();}
         });
-        shiftForward=tool(row,"+30 sec",()->moveBehind(-30000L));
         shiftLive=tool(row,"Go live",this::returnToLive);
-        transportIcon(shiftRewind,R.drawable.ic_playback_rewind,"30s");shiftRewind.setContentDescription("Rewind 30 seconds");transportIcon(shiftForward,R.drawable.ic_playback_forward,"30s");shiftForward.setContentDescription("Forward 30 seconds");playIcon(shiftPause,true);
-        for(Button button:new Button[]{shiftRewind,shiftPause,shiftForward,shiftLive}){button.setId(View.generateViewId());button.setEnabled(false);button.setNextFocusUpId(shiftTimeline.getId());}
-        shiftTimeline.setNextFocusDownId(shiftRewind.getId());
+        playIcon(shiftPause,true);
+        for(Button button:new Button[]{shiftPause,shiftLive}){button.setId(View.generateViewId());button.setEnabled(false);button.setNextFocusUpId(shiftTimeline.getId());}
+        shiftTimeline.setNextFocusDownId(shiftPause.getId());
         shiftTimeline.setNextFocusUpId(frame.getId());
         for(int i=0;i<row.getChildCount();i++){View v=row.getChildAt(i);if(i>0)v.setNextFocusLeftId(row.getChildAt(i-1).getId());if(i+1<row.getChildCount())v.setNextFocusRightId(row.getChildAt(i+1).getId());}
         if(floating){
@@ -965,7 +970,7 @@ public final class MainActivity extends Activity {
         boolean ready=timeShift!=null&&timeShift.ready()&&available>0;
         int max=(int)Math.max(1,Math.min(Integer.MAX_VALUE,available));
         shiftTimeline.setMax(max);shiftTimeline.setProgress(shiftReplay?(int)Math.max(0,max-behind):max);shiftTimeline.setEnabled(ready);
-        shiftRewind.setEnabled(ready);shiftPause.setEnabled(ready);shiftForward.setEnabled(ready&&shiftReplay);shiftLive.setEnabled(shiftReplay);
+        shiftPause.setEnabled(ready);shiftLive.setEnabled(shiftReplay);
         playIcon(shiftPause,!(shiftReplay&&shiftPlayer!=null&&!shiftPlayer.getPlayWhenReady()));
         long start=shiftWindowStart(),end=start>0?start+available:0;
         shiftStartLabel.setText(wallClock(start));shiftEndLabel.setText("LIVE · "+wallClock(System.currentTimeMillis()));
@@ -1045,8 +1050,7 @@ public final class MainActivity extends Activity {
     private void revealControls(){
         if(singleBar==null)return;
         singleBar.setVisibility(View.VISIBLE);if(shiftControls!=null)shiftControls.setVisibility(View.VISIBLE);controlsHidden=false;
-        if(shiftTimeline!=null&&shiftTimeline.isEnabled())shiftTimeline.requestFocus();
-        else if(singleBar.getChildCount()>0)singleBar.getChildAt(Math.min(singleFocus,singleBar.getChildCount()-1)).requestFocus();
+        if(singleBar.getChildCount()>0)singleBar.getChildAt(Math.min(singleFocus,singleBar.getChildCount()-1)).requestFocus();
     }
     private void stepCamera(int delta){
         if(notificationOnly||!"single".equals(screen)||activeCamera==null||allCameras.isEmpty())return;
@@ -1104,12 +1108,23 @@ public final class MainActivity extends Activity {
             }
         }
         if("single".equals(screen)&&getCurrentFocus()==singleCanvas){
-            if(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT||code==KeyEvent.KEYCODE_DPAD_UP){
-                if(event.getAction()==KeyEvent.ACTION_UP){
-                    if(code==KeyEvent.KEYCODE_DPAD_UP)revealControls();
-                    else if(shiftTimeline!=null&&shiftTimeline.isEnabled()){revealControls();moveBehind(code==KeyEvent.KEYCODE_DPAD_LEFT?10000L:-10000L);}
+            if(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT||code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN){
+                if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()){
+                    if(code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN)revealControls();
                     else stepCamera(code==KeyEvent.KEYCODE_DPAD_LEFT?-1:1);
                 }
+                return true;
+            }
+        }
+        if("single".equals(screen)&&singleBar!=null&&getCurrentFocus()!=null&&getCurrentFocus().getParent()==singleBar&&code==KeyEvent.KEYCODE_DPAD_UP){
+            if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()){
+                if(shiftTimeline!=null&&shiftTimeline.isEnabled())shiftTimeline.requestFocus();else hideControls.run();
+            }
+            return true;
+        }
+        if("single".equals(screen)&&shiftTimeline!=null&&getCurrentFocus()==shiftTimeline){
+            if(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT){
+                if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled())moveBehind(code==KeyEvent.KEYCODE_DPAD_LEFT?10000L:-10000L);
                 return true;
             }
         }
@@ -1166,7 +1181,7 @@ public final class MainActivity extends Activity {
         if(container!=null){container.removeView(layout);container.addView(fresh,0,new FrameLayout.LayoutParams(-1,-1));}
         playback.postDelayed(()->{
             if(id==videoGeneration&&epoch==liveEpoch&&!shiftReplay&&!stopped&&unlockedScreen()){
-                if(single){activeHd=nextHd;if(qualityButton!=null)qualityButton.setText(nextHd?"Quality: HD":"Quality: SD");}
+                if(single){activeHd=nextHd;if(qualityButton!=null)qualityButton.setText(nextHd?"HD":"SD");}
                 start(camera,nextHd,container==null?layout:fresh,label,attempt+1,audio);
             }
         },single?350L:500L);
@@ -1294,7 +1309,7 @@ public final class MainActivity extends Activity {
         if(shiftView!=null)shiftView.setPlayer(null);shiftView=null;
         if(shiftPlayer!=null){try{shiftPlayer.release();}catch(RuntimeException ignored){}shiftPlayer=null;}
         if(timeShift!=null){timeShift.close();timeShift=null;}
-        liveVideoFrame=null;shiftControls=null;shiftTimeline=null;shiftStatus=null;shiftStartLabel=null;shiftEndLabel=null;eventTimeline=null;shiftRewind=null;shiftPause=null;shiftForward=null;shiftLive=null;
+        liveVideoFrame=null;shiftControls=null;shiftTimeline=null;shiftStatus=null;shiftStartLabel=null;shiftEndLabel=null;eventTimeline=null;shiftPause=null;shiftLive=null;
         if(streamPlayer!=null){try{streamPlayer.release();}catch(RuntimeException ignored){}streamPlayer=null;}
         recordedEventMode=false;
         if(recordedVideo!=null){try{recordedVideo.stopPlayback();}catch(RuntimeException ignored){}recordedVideo=null;}
@@ -1408,7 +1423,7 @@ public final class MainActivity extends Activity {
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 toggle("Activity event thumbnails","activityThumbnails",true,null);
                 button("Live rewind buffer: "+(bufferMinutes()==0?"Off":bufferMinutes()+" minutes"),this::chooseBufferDuration);
-                root.addView(text("While viewing one camera, VintLens automatically saves a temporary muted SD buffer. Rewind is available after completed video segments arrive. Buffering stops when you leave the camera, lock the app, or storage is low. Existing Vivint DVR history is not included.",14,MUTED));
+                root.addView(text("Optional local rewind is off by default for faster live viewing. Enabling it opens an extra muted SD stream and writes temporary segments to this TV. It stops when you leave the camera or lock the app. Existing Vivint DVR history is not included.",14,MUTED));
                 break;
             case "Diagnostics":
                 section("Notifications & playback");
@@ -1445,7 +1460,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.41",22,WHITE));
+        root.addView(text("VintLens · Version 0.42",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1809,11 +1824,18 @@ public final class MainActivity extends Activity {
         ProgressBar spinner=new ProgressBar(this);spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));stage.addView(spinner,new LinearLayout.LayoutParams(dp(36),dp(36)));
         TextView message=text("Opening recorded footage",18,WHITE);message.setGravity(Gravity.CENTER);message.setPadding(dp(16),dp(12),dp(16),0);stage.addView(message,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout bar=toolbar();
-        tool(bar,"Back",this::showActivity);tool(bar,"Retry",()->{if(!busy)showEventLoading(event,download);});tool(bar,"Go live",()->goLiveFromEvent(event));
-        if(EventClip.trusted(event.clip)==null&&!HistoryClipApi.validId(event.historyId)){spinner.setVisibility(View.GONE);status.setText("No recording reference for this event.");return;}
-        if(download)loadEventClip(event,spinner,message);else loadEventStream(event,spinner,message);
+        Button back=tool(bar,"Back",this::showActivity);Button retry=tool(bar,"Retry",()->{if(!busy)showEventLoading(event,download);});tool(bar,"Go live",()->goLiveFromEvent(event));back.requestFocus();
+        if(EventClip.trusted(event.clip)==null&&!HistoryClipApi.validId(event.historyId)){spinner.setVisibility(View.GONE);message.setText("No supported recording reference");status.setText("This event does not provide a usable recording reference.");retry.setVisibility(View.GONE);return;}
+        if(download)loadEventClip(event,spinner,message,retry,back);else loadEventStream(event,spinner,message,retry,back);
     }
-    private void loadEventStream(VivintClient.History event,ProgressBar spinner,TextView message){
+    private void showClipFailure(ProgressBar spinner,TextView message,Button retry,Button back,String error){
+        busy=false;spinner.setVisibility(View.GONE);
+        if("Clip gRPC: INVALID_ARGUMENT".equals(error)||"Clip gRPC: NOT_FOUND".equals(error)){
+            if(retry.hasFocus())back.requestFocus();retry.setVisibility(View.GONE);
+            message.setText("No compatible recording returned");status.setText("Vivint rejected this event recording request. Other events may still work.");
+        }else{message.setText("Recording unavailable");status.setText(error+". Select Retry.");}
+    }
+    private void loadEventStream(VivintClient.History event,ProgressBar spinner,TextView message,Button retry,Button back){
         if(busy||!"event".equals(screen))return;
         busy=true;final int request=++clipRequest,g=generation;
         final SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
@@ -1827,7 +1849,7 @@ public final class MainActivity extends Activity {
                 ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis())return;
                     busy=false;showStreamingRecording(event,url,began,timings.toString());});
             }catch(Exception e){String safe=RecordingLoader.safeError(e);d.edit().putString("clipRequestState",safe).apply();
-                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;spinner.setVisibility(View.GONE);message.setText("Recording unavailable");status.setText(safe+". Select Retry.");}});}
+                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){showClipFailure(spinner,message,retry,back,safe);}});}
         });
     }
     @androidx.media3.common.util.UnstableApi
@@ -1889,7 +1911,7 @@ public final class MainActivity extends Activity {
             }});
         }catch(RuntimeException|LinkageError e){showEventLoading(event,true);}
     }
-    private void loadEventClip(VivintClient.History event,ProgressBar spinner,TextView loadingLabel){
+    private void loadEventClip(VivintClient.History event,ProgressBar spinner,TextView loadingLabel,Button retry,Button back){
         if(busy||!"event".equals(screen))return;
         busy=true;status.setText("Requesting recording…");final int request=++clipRequest,g=generation;
         worker.execute(()->{
@@ -1907,7 +1929,7 @@ public final class MainActivity extends Activity {
                 ui.post(()->{if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){ready.delete();return;}busy=false;showRecordedClip(ready,true,event);});
             }catch(Exception e){if(file!=null)file.delete();String message=RecordingLoader.safeError(e);
                 diagnostics.edit().putString("clipRequestState",message).apply();
-                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;spinner.setVisibility(View.GONE);loadingLabel.setText("Recording unavailable");status.setText(message+". Select Retry to try again.");}});}
+                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){showClipFailure(spinner,loadingLabel,retry,back,message);}});}
         });
     }
     private java.io.File recordingDirectory(){

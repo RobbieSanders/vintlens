@@ -581,6 +581,7 @@ final class VivintClient {
         long start=android.os.SystemClock.elapsedRealtime();
         if(!recordingCameraAllowed(event))throw new java.io.IOException("Camera authorization or privacy check failed");
         timing.accept("Camera permission check: "+(android.os.SystemClock.elapsedRealtime()-start)+" ms");
+        timing.accept("Recording source: "+(EventClip.trusted(event.clip)!=null?"Supplied media URL":"Legacy history lookup")+" · History ID length: "+(event.historyId==null?0:event.historyId.length())+" · Thumbnail reference: "+(event.thumbnail!=null&&!event.thumbnail.isEmpty()?"present":"absent"));
         if(EventClip.trusted(event.clip)!=null)return event.clip;
         if(!HistoryClipApi.validId(event.historyId))throw new java.io.IOException("History identifier unavailable");
         long linkStart=android.os.SystemClock.elapsedRealtime();
