@@ -24,6 +24,25 @@ final class RecordingLoader {
         if(retryable(e))return "Temporary network or recording service error";
         return "Recording request failed ("+e.getClass().getSimpleName()+")";
     }
+    static String link(SessionVault vault,VivintClient.History event,BooleanSupplier allowed,Consumer<String> status,Consumer<String> timing)throws Exception{
+        String session=vault.sessionMarker();
+        if(session.isEmpty())throw new IOException("Vivint session unavailable");
+        for(int attempt=0;attempt<2;attempt++){
+            if(!allowed.getAsBoolean()||!session.equals(vault.sessionMarker())||Thread.currentThread().isInterrupted())throw new IOException("Playback canceled");
+            try{
+                long began=android.os.SystemClock.elapsedRealtime();
+                status.accept(attempt==0?"Connecting to recording…":"Retrying connection…");
+                String url=vault.use(c->c.resolveHistoryClip(event,timing));
+                timing.accept("Link total (including session queue): "+(android.os.SystemClock.elapsedRealtime()-began)+" ms");
+                if(!allowed.getAsBoolean()||!session.equals(vault.sessionMarker()))throw new IOException("Playback canceled");
+                return url;
+            }catch(Exception e){
+                if(attempt!=0||!retryable(e)||!allowed.getAsBoolean()||!session.equals(vault.sessionMarker()))throw e;
+                timing.accept("Retry: "+safeError(e));Thread.sleep(750);
+            }
+        }
+        throw new IOException("Recording request failed");
+    }
     static File load(SessionVault vault,VivintClient.History event,File directory,BooleanSupplier allowed,Consumer<String> status,Consumer<String> timing)throws Exception{
         String session=vault.sessionMarker();
         if(session.isEmpty())throw new IOException("Vivint session unavailable");

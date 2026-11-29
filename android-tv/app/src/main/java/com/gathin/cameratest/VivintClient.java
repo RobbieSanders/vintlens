@@ -575,6 +575,24 @@ final class VivintClient {
             throw new java.io.IOException("Legacy clip service returned no supported URL");
         }finally{timing.accept("Clip service: "+(android.os.SystemClock.elapsedRealtime()-linkStart)+" ms");}
     }
+    Set<String> recordingCamerasAllowed(List<History> events)throws Exception{
+        Set<String> requested=new HashSet<>(),allowed=new HashSet<>(),panels=new HashSet<>();
+        for(History e:events)if(e.panel.matches("[0-9]+")&&e.device.matches("[0-9]+")){requested.add(e.panel+":"+e.device);panels.add(e.panel);}
+        if(panels.isEmpty())return allowed;
+        JSONObject account=get(API+"/authuser",true).optJSONObject("u");JSONArray systems=account==null?null:account.optJSONArray("system");
+        if(systems==null)return allowed;
+        for(int i=0;i<systems.length();i++){
+            JSONObject s=systems.optJSONObject(i);if(s==null)continue;
+            String panel=s.optString("panid");if(!panels.remove(panel))continue;
+            JSONObject sys=get(API+"/systems/"+panel+"?includerules=false",true).optJSONObject("system");JSONArray parts=sys==null?null:sys.optJSONArray("par");
+            if(parts==null)continue;
+            for(int j=0;j<parts.length();j++){JSONObject part=parts.optJSONObject(j);JSONArray devices=part==null?null:part.optJSONArray("d");if(devices==null)continue;
+                for(int k=0;k<devices.length();k++){JSONObject d=devices.optJSONObject(k);if(d==null||d.optBoolean("cpri",false)||!(d.has("ciu")||d.has("cius")))continue;
+                    String key=panel+":"+d.optString("_id");if(requested.contains(key))allowed.add(key);}
+            }
+        }
+        return allowed;
+    }
     boolean recordingCameraAllowed(History event)throws Exception{
         if(!event.panel.matches("[0-9]+")||!event.device.matches("[0-9]+"))return false;
         JSONObject account=get(API+"/authuser",true).optJSONObject("u");JSONArray systems=account==null?null:account.optJSONArray("system");boolean permitted=false;
