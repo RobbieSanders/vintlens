@@ -857,7 +857,7 @@ public final class MainActivity extends Activity {
         android.graphics.drawable.Drawable drawable=getDrawable(icon);if(drawable!=null){drawable.setBounds(0,0,dp(20),dp(20));button.setCompoundDrawables(drawable,null,null,null);button.setCompoundDrawablePadding(dp(5));}
         button.setText(label);button.setGravity(Gravity.CENTER);button.setContentDescription(label);
     }
-    private void playIcon(Button button,boolean playing){transportIcon(button,playing?R.drawable.ic_playback_pause:R.drawable.ic_playback_play,playing?"Pause":"Play");}
+    private void playIcon(Button button,boolean playing){String label=playing?"Pause":"Play";if(label.equals(button.getTag()))return;transportIcon(button,playing?R.drawable.ic_playback_pause:R.drawable.ic_playback_play,label);button.setTag(label);}
     private void attachTimeShiftControls(VivintClient.Camera camera,FrameLayout frame,LinearLayout mainBar,boolean floating){
         shiftControls=new LinearLayout(this);shiftControls.setOrientation(LinearLayout.VERTICAL);shiftControls.setPadding(dp(8),dp(4),dp(8),dp(5));shiftControls.setBackground(glass());
         LinearLayout labels=new LinearLayout(this);labels.setGravity(Gravity.CENTER_VERTICAL);
@@ -915,6 +915,7 @@ public final class MainActivity extends Activity {
                 if(shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED){
                     returnToLive();
                 }else if(SystemClock.elapsedRealtime()-shiftStartedAt>20000L&&shiftFirstFrameAt==0){
+                    getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame timed out after 20 seconds").apply();
                     returnToLive();
                 }
             }
@@ -1040,6 +1041,12 @@ public final class MainActivity extends Activity {
                 else if(code==KeyEvent.KEYCODE_MEDIA_PLAY){if(shiftPlayer!=null)shiftPlayer.play();}
                 else if(code==KeyEvent.KEYCODE_MEDIA_PAUSE){if(!shiftReplay)requestReplay(1000L,true);else if(shiftPlayer!=null)shiftPlayer.pause();}
                 else if(shiftPause!=null&&shiftPause.isEnabled())shiftPause.performClick();
+            }return true;
+        }
+        if("recorded".equals(screen)&&eventTimeline!=null&&getCurrentFocus()==eventTimeline&&confirm){
+            if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()){
+                if(streamPlayer!=null){if(streamPlayer.getPlayWhenReady())streamPlayer.pause();else{if(streamPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED)streamPlayer.seekTo(0);streamPlayer.play();}}
+                else if(recordedVideo!=null&&recordedPlayer!=null){if(recordedVideo.isPlaying())recordedVideo.pause();else recordedVideo.start();}
             }return true;
         }
         if("recorded".equals(screen)&&(code==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||code==KeyEvent.KEYCODE_MEDIA_PLAY||code==KeyEvent.KEYCODE_MEDIA_PAUSE||code==KeyEvent.KEYCODE_MEDIA_REWIND||code==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)){
