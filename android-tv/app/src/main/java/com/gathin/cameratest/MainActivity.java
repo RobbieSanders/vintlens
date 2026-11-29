@@ -1135,7 +1135,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.31",22,WHITE));
+        root.addView(text("VintLens · Version 0.32",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1394,9 +1394,33 @@ public final class MainActivity extends Activity {
     private void showEventActions(VivintClient.History event,VivintClient.Camera camera){
         if(!unlocked("event","Camera event",event.kind+" · "+camera.name+" · "+EventTimestamp.display(event.time),true))return;
         root.addView(text("Recorded source: "+EventClip.shape(event.clip),14,MUTED));
+        root.addView(text("Thumbnail authorization: "+EventClip.signatureShape(event.thumbnail)+"\nClip authorization field: "+event.clipAuth+"\nHD authorization field: "+event.hdAuth,13,MUTED));
+        if(EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null){
+            ImageView picture=new ImageView(this);picture.setScaleType(ImageView.ScaleType.FIT_CENTER);picture.setVisibility(View.GONE);
+            root.addView(picture,new LinearLayout.LayoutParams(-1,dp(180)));
+            button("Load event snapshot",()->loadEventSnapshot(event,picture));
+        }
         if(EventClip.trusted(event.clip)!=null)button("Play recorded event (experimental)",()->loadEventClip(event));
-        else root.addView(text("This event has no supported direct Vivint HTTPS clip link. Automatic retrieval is not yet available for this reference.",14,MUTED));
+        else root.addView(text("No explicit authorized video link supplied. The event snapshot is not the recording.",14,MUTED));
         button("View live",()->{singleReturn="grid";showSingle(camera,true);});button("Back to activity",this::showActivity);
+    }
+    private void loadEventSnapshot(VivintClient.History event,ImageView picture){
+        if(busy||!"event".equals(screen))return;
+        busy=true;status.setText("Checking camera and retrieving event snapshot…");final int request=++clipRequest,g=generation;
+        worker.execute(()->{
+            try{
+                String session=vault.sessionMarker();
+                if(session.isEmpty()||!vault.use(c->c.recordingCameraAllowed(event)))throw new java.io.IOException("Camera authorization or privacy check failed");
+                android.graphics.Bitmap bitmap=EventClip.thumbnail(event.storageProvider,event.thumbnail,()->clipRequest==request&&session.equals(vault.sessionMarker()));
+                ui.post(()->{
+                    if(!current(g)||request!=clipRequest||!"event".equals(screen)||!session.equals(vault.sessionMarker())||viewUntil<=System.currentTimeMillis()){bitmap.recycle();return;}
+                    busy=false;picture.setImageBitmap(bitmap);picture.setVisibility(View.VISIBLE);status.setText("Recorded event snapshot loaded (still image, not video).");
+                });
+            }catch(Exception e){
+                String message=e.getMessage();String safe=message!=null&&message.matches("Thumbnail HTTP [0-9]{3}")?message:"Snapshot unavailable or authorization check failed";
+                ui.post(()->{if(current(g)&&request==clipRequest&&"event".equals(screen)){busy=false;status.setText(safe);}});
+            }
+        });
     }
     private void loadEventClip(VivintClient.History event){
         if(busy||!"event".equals(screen)||EventClip.trusted(event.clip)==null)return;

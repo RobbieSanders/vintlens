@@ -20,6 +20,7 @@ final class RecordingFields {
     private final Map<String,Integer> clipShapes=new TreeMap<>(),thumbnailShapes=new TreeMap<>(),providers=new TreeMap<>();
     private final Map<String,Integer> clipTypes=new TreeMap<>(),lengthRanges=new TreeMap<>(),nested=new TreeMap<>(),nestedReferences=new TreeMap<>();
     private final Map<String,Integer> serviceDomains=new TreeMap<>(),providerLabels=new TreeMap<>(),typeLabels=new TreeMap<>(),hdReferenceShapes=new TreeMap<>(),thumbnailRelations=new TreeMap<>();
+    private final Map<String,Integer> thumbnailAuth=new TreeMap<>(),clipAuth=new TreeMap<>(),hdAuth=new TreeMap<>(),directSources=new TreeMap<>();
     private int events,unknownFields,emptyEventData,nonemptyEventData;
     private static String shortLabel(String raw){
         String s=raw.trim();
@@ -112,6 +113,10 @@ final class RecordingFields {
         count(typeLabels,shortLabel(EventClip.value(event,"clpt")));
         count(hdReferenceShapes,EventClip.shape(EventClip.value(event,"hdt")));
         count(thumbnailRelations,thumbnailRelation(clip,thumbnail));
+        count(thumbnailAuth,EventClip.signatureShape(thumbnail));
+        count(clipAuth,EventClip.signatureShape(EventClip.value(event,"clpt")));
+        count(hdAuth,EventClip.signatureShape(EventClip.value(event,"hdt")));
+        count(directSources,EventClip.trusted(EventClip.suppliedClip(event))!=null?"Explicit compatible clip address":"No explicit compatible clip address");
         JSONObject edat=event.optJSONObject("edat");
         if(edat==null||edat.length()==0)emptyEventData++;
         else{nonemptyEventData++;inspectEventData(edat,"edat",0,new int[]{0});}
@@ -142,7 +147,11 @@ final class RecordingFields {
         }
     }
     String retrievalReport(){
-        StringBuilder b=new StringBuilder("Recording retrieval investigation (v0.31)\nEvents inspected: ").append(events).append("\nEvent types: ").append(kinds);
+        StringBuilder b=new StringBuilder("Recording retrieval investigation (v0.32)\nEvents inspected: ").append(events).append("\nEvent types: ").append(kinds);
+        appendCounts(b,"Thumbnail authorization format",thumbnailAuth);
+        appendCounts(b,"clpt authorization format",clipAuth);
+        appendCounts(b,"hdt authorization format",hdAuth);
+        appendCounts(b,"Direct clip sources",directSources);
         appendCounts(b,"Thumbnail public service domain (no subdomain or path)",serviceDomains);
         appendCounts(b,"Storage provider labels",providerLabels);
         appendCounts(b,"Clip type labels",typeLabels);

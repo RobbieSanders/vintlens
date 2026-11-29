@@ -432,8 +432,8 @@ final class VivintClient {
         return out.toString();
     }
     static final class History{
-        final String kind,camera,panel,device,clip;final long time;
-        History(String kind,String camera,long time,String panel,String device,String clip){this.kind=kind;this.camera=camera;this.time=time;this.panel=panel;this.device=device;this.clip=clip;}
+        final String kind,camera,panel,device,clip,thumbnail,storageProvider,clipAuth,hdAuth;final long time;
+        History(String kind,String camera,long time,String panel,String device,String clip,String thumbnail,String storageProvider,String clipAuth,String hdAuth){this.kind=kind;this.camera=camera;this.time=time;this.panel=panel;this.device=device;this.clip=clip;this.thumbnail=thumbnail;this.storageProvider=storageProvider;this.clipAuth=clipAuth;this.hdAuth=hdAuth;}
     }
     static final class EventStats {
         int received,recognized,unknown,invalidTime,unmatched,historyResponses,historyFailures;
@@ -544,7 +544,7 @@ final class VivintClient {
                 result.stats.recognized(kind,time);
                 if(!kind.startsWith("System "))result.stats.recordingFields.inspect(event,kind);
                 String camera=eventDevice(event);
-                result.events.add(new History(kind,camera,time,panel,event.optString("did",""),kind.startsWith("System ")?"":EventClip.value(event,"clu")));
+                result.events.add(new History(kind,camera,time,panel,event.optString("did",""),kind.startsWith("System ")?"":EventClip.suppliedClip(event),kind.startsWith("System ")?"":EventClip.value(event,"thu"),EventClip.value(event,"storage_provider"),EventClip.signatureShape(EventClip.value(event,"clpt")),EventClip.signatureShape(EventClip.value(event,"hdt"))));
             }
         }
         if(states.size()==1)result.arm=states.iterator().next();
