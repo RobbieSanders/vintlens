@@ -1076,6 +1076,9 @@ public final class MainActivity extends Activity {
                 toggle("Optional notification chime","chime",false,null);
                 toggle("Passive popup (no remote buttons; auto-dismiss only)","passivePopup",false,null);
                 button("Preview source: "+alerts.previewMode(),()->chooseAlertText("Notification preview source","previewMode",new String[]{AlertTiming.LIVE,AlertTiming.RECORDING,AlertTiming.TEXT}));
+                toggle("Software preview decoder (compatibility test)","softwarePreview",false,null);
+                toggle("Fast preview buffer (500 ms, experimental)","fastPreviewBuffer",false,null);
+                root.addView(text("Software decoding may avoid competition for hardware video decoders, but can increase CPU use. The smaller buffer may reduce latency or cause stutter. Both affect popup previews only.",13,MUTED));
                 root.addView(text("Recorded playback is not available yet. Prefer recording currently uses a clearly labeled live fallback. Text only opens the notification without video.",13,MUTED));
                 button("Event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Seconds between history checks","pollSeconds",new String[]{"15","30","60"}));
                 root.addView(text("15 seconds: faster experimental checks. 30 or 60 seconds reduce API traffic. Requests never overlap and failures back off. Vivint may publish events late.",13,MUTED));
@@ -1119,7 +1122,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.25",22,WHITE));
+        root.addView(text("VintLens · Version 0.26",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1275,6 +1278,8 @@ public final class MainActivity extends Activity {
             +"\nLast popup closed: "+d.getString("popupClosed","None")
             +"\nWindow visibility callback: "+d.getString("windowVisibility","None")
             +"\nPreview state: "+d.getString("previewState","None")
+            +"\nPreview lookup: "+d.getString("previewLookup","None")
+            +"\nPopup remote focus: "+d.getString("popupFocus","None")
             +"\nAuto-open state: "+d.getString("autoViewState","None")
             +"\nEvent-to-notification latency: "+d.getString("eventLatency","None")
             +"\n"+d.getString("eventTiming","No real event timing yet")

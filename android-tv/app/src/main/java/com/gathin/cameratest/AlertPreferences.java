@@ -24,6 +24,8 @@ final class AlertPreferences {
         try{int seconds=Integer.parseInt(prefs.getString("autoViewDelay","15"));return seconds==5||seconds==10||seconds==15||seconds==30?seconds:15;}
         catch(RuntimeException ignored){return 15;}
     }
+    boolean softwarePreview(){return get("softwarePreview",false);}
+    boolean fastPreviewBuffer(){return get("fastPreviewBuffer",false);}
     int pollSeconds(){return AlertTiming.pollSeconds(prefs.getString("pollSeconds",null));}
     String previewMode(){return AlertTiming.previewMode(prefs.getString("previewMode",null),get("livePreview",false));}
     boolean previewEnabled(){return AlertTiming.hasVideo(previewMode());}

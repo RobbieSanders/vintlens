@@ -156,6 +156,19 @@ final class SessionVault {
             return expires;
         }
     }
+    static final class PreviewInventory {
+        final java.util.List<VivintClient.Camera> cameras;
+        final boolean cached;
+        PreviewInventory(java.util.List<VivintClient.Camera> cameras,boolean cached){this.cameras=cameras;this.cached=cached;}
+    }
+    PreviewInventory previewInventory()throws Exception{
+        synchronized(STORAGE){
+            String id=current().getString("id");
+            if(inventory!=null&&id.equals(inventory.session)&&android.os.SystemClock.elapsedRealtime()<inventory.until)
+                return new PreviewInventory(new java.util.ArrayList<>(inventory.cameras),true);
+        }
+        return new PreviewInventory(cameraInventory(false),false);
+    }
     java.util.List<VivintClient.Camera> cameraInventory(boolean force)throws Exception{
         synchronized(NETWORK){
             final String id;

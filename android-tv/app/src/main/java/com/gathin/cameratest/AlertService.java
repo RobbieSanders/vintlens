@@ -57,6 +57,8 @@ public final class AlertService extends Service {
     private ProgressBar previewLoading;
     private long previewRequestedAt,previewPlayerAt;
     private boolean previewFallbackReported;
+    private boolean previewCacheHit;
+    private long previewLookupMs;
     private long previewReadySince,lastPreviewFrames,lastPreviewFrameAt;
     private boolean autoOpenRequested;
     private Runnable previewTimeout;
@@ -164,7 +166,7 @@ public final class AlertService extends Service {
     private void poll(){
         if(!running)return;
         if(!options.enabled()||!vault.usable()){ui.post(this::stopSelf);return;}
-        if(!awake())return;
+        if(!awake()){diagnostics().edit().putString("pollState","Paused: TV not interactive or keyguard locked").apply();return;}
         android.net.ConnectivityManager network=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
         if(network!=null&&network.getActiveNetwork()==null){diagnostics().edit().putString("pollState","Network unavailable; waiting to reconnect").apply();return;}
         try{
@@ -211,7 +213,9 @@ public final class AlertService extends Service {
         return separator>0?event.key.substring(0,separator):null;
     }
     private void deliverReal(VivintClient.Alert event,long requestedAt,long receivedAt,long requestMs,long previousSuccess){
-        if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists())return;
+        if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists()){
+            diagnostics().edit().putString("delivery","Event suppressed before popup: service, screen, preferences or session changed").apply();return;
+        }
         if(MainActivity.visible&&!MainActivity.foregroundAlertAllowed()){
             diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();extras.record(event.kind,"Withheld on locked screen");return;
         }
@@ -238,6 +242,7 @@ public final class AlertService extends Service {
     }
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
+        diagnostics().edit().putString("popupFocus","Not yet attached").putString("previewLookup","Not yet attempted").apply();
         if(!test)diagnostics().edit().putString("previewState","No preview started yet").putString("previewSource",options.previewMode()+(options.preferRecording()?" · recorded source unavailable; live fallback":"")).apply();
         long duration=options.durationFor(test)*1000L;
         closePopup("Replaced by a new popup");
@@ -302,7 +307,9 @@ public final class AlertService extends Service {
         diagnostics().edit().putString("previewState","Looking up camera connection").apply();
         previewWorker.execute(()->{
             try{
-                List<VivintClient.Camera> cameras=vault.cameraInventory(false);
+                SessionVault.PreviewInventory result=vault.previewInventory();
+                List<VivintClient.Camera> cameras=result.cameras;
+                final boolean cacheHit=result.cached;
                 VivintClient.Stream chosen=null;
                 int matches=0;
                 for(VivintClient.Camera camera:cameras){
@@ -316,14 +323,17 @@ public final class AlertService extends Service {
                 final VivintClient.Stream stream=matches==1?chosen:null;
                 ui.post(()->{
                     if(generation!=previewGeneration||overlay==null||!previewAuthorized())return;
+                    previewCacheHit=cacheHit;
+                    previewLookupMs=SystemClock.elapsedRealtime()-previewRequestedAt;
+                    diagnostics().edit().putString("previewLookup",(cacheHit?"Memory cache hit":"Camera lookup (cache miss or queued refresh)")+" · "+previewLookupMs+" ms").apply();
                     if(stream==null){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","No unique compatible stream").apply();return;}
                     try{
-                        ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching=1000","--no-video-title-show"));
+                        ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching="+(options.fastPreviewBuffer()?500:1000),"--no-video-title-show"));
                         previewVlc=new org.videolan.libvlc.LibVLC(this,args);
                         previewPlayer=new org.videolan.libvlc.MediaPlayer(previewVlc);
                         previewPlayer.attachViews(layout,null,false,true);
                         previewMedia=new org.videolan.libvlc.Media(previewVlc,android.net.Uri.parse(stream.address));
-                        previewMedia.setHWDecoderEnabled(true,false);
+                        previewMedia.setHWDecoderEnabled(!options.softwarePreview(),false);
                         previewMedia.addOption(":rtsp-tcp");previewMedia.addOption(":rtsp-user="+stream.username);
                         previewMedia.addOption(":rtsp-pwd="+stream.password);previewMedia.addOption(":no-audio");
                         previewPlayer.setMedia(previewMedia);previewPlayer.setVolume(0);
@@ -338,7 +348,7 @@ public final class AlertService extends Service {
                         });
                         previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;previewFallbackReported=false;
                         previewPlayerAt=SystemClock.elapsedRealtime();
-                        diagnostics().edit().putString("previewState","Connecting using TextureView · camera lookup "+(previewPlayerAt-previewRequestedAt)+" ms").apply();
+                        diagnostics().edit().putString("previewState","Connecting using TextureView · "+(options.softwarePreview()?"software":"hardware")+" decoder · "+(options.fastPreviewBuffer()?500:1000)+" ms buffer").apply();
                         previewPlayer.play();
                         previewTimeout=()->{
                             if(generation==previewGeneration&&!previewOutput){
@@ -424,13 +434,27 @@ public final class AlertService extends Service {
         hideOverlay();
         try{
             LinearLayout box=new LinearLayout(this){
+                private boolean backDown;
+                private long attachedAt;
+                @Override protected void onAttachedToWindow(){
+                    super.onAttachedToWindow();attachedAt=SystemClock.elapsedRealtime();
+                }
+                @Override public void onWindowFocusChanged(boolean hasFocus){
+                    super.onWindowFocusChanged(hasFocus);
+                    if(!hasFocus)backDown=false;
+                    diagnostics().edit().putString("popupFocus",(hasFocus?"Popup has remote focus":"Popup has no remote focus")+" · "+EventTimestamp.display(System.currentTimeMillis())).apply();
+                }
                 @Override protected void onWindowVisibilityChanged(int visibility){
                     super.onWindowVisibilityChanged(visibility);
                     if(overlay==this||overlay==null)diagnostics().edit().putString("windowVisibility",
                         (visibility==View.VISIBLE?"Window reports visible":visibility==View.INVISIBLE?"Window reports invisible":"Window reports gone")+" · "+EventTimestamp.display(System.currentTimeMillis())).apply();
                 }
                 @Override public boolean dispatchKeyEvent(KeyEvent e){
-                    if(e.getKeyCode()==KeyEvent.KEYCODE_BACK){if(e.getAction()==KeyEvent.ACTION_UP){dismissPopup("Remote Back button");}return true;}
+                    if(e.getKeyCode()==KeyEvent.KEYCODE_BACK){
+                        if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0)backDown=SystemClock.elapsedRealtime()-attachedAt>=500;
+                        if(e.getAction()==KeyEvent.ACTION_UP){boolean deliberate=backDown&&!e.isCanceled();backDown=false;if(deliberate)dismissPopup("Remote Back button");}
+                        return true;
+                    }
                     return super.dispatchKeyEvent(e);
                 }
             };
@@ -481,7 +505,7 @@ public final class AlertService extends Service {
             windows.addView(box,p);overlay=box;if(interactive)no.requestFocus();
             if(preview!=null)startPreview(a,preview,previewStatus);
             return true;
-        }catch(RuntimeException e){hideOverlay();return false;}
+        }catch(RuntimeException e){diagnostics().edit().putString("windowVisibility","Overlay creation failed: "+e.getClass().getSimpleName()).apply();hideOverlay();return false;}
     }
     private void dismissPopup(){dismissPopup("System notification dismiss");}
     private void dismissPopup(String reason){
