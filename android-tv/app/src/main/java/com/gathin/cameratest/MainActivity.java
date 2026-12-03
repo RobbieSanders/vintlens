@@ -116,7 +116,9 @@ public final class MainActivity extends Activity {
     private long shiftFirstFrameAt;
     private SeekBar eventTimeline;
     private Button shiftPause,shiftLive,dvrButton;
-    private boolean dvrEnabled;
+    private boolean dvrEnabled,followDvrLive;
+    private long dvrBufferingSince;
+    private String dvrFailure="";
     private long pendingShiftBehind=-1;
     private boolean pendingShiftPause,shiftReplay,shiftUnavailable;
     private int liveEpoch;
@@ -851,7 +853,7 @@ public final class MainActivity extends Activity {
         Button prev=tool(bar,"‹ Prev",()->stepCamera(-1));prev.setEnabled(!notificationOnly);prev.setFocusable(!notificationOnly);prev.setContentDescription("Previous camera");
         Button next=tool(bar,"Next ›",()->stepCamera(1));next.setEnabled(!notificationOnly);next.setFocusable(!notificationOnly);next.setContentDescription("Next camera");
         qualityButton=tool(bar,hd?"HD":"SD",()->{boolean nextHd=!activeHd;rememberQuality(camera,nextHd);showSingle(camera,nextHd,activeAudio,dvrEnabled);});
-        tool(bar,audio?"Mute":"Audio",()->showSingle(camera,activeHd,!activeAudio,dvrEnabled));
+        tool(bar,audio?"Mute":"Audio",()->{if(dvrEnabled){status.setText("DVR is muted. Turn DVR off to use live audio.");return;}showSingle(camera,activeHd,!activeAudio,false);});
         if(!notificationOnly)dvrButton=tool(bar,dvrEnabled?"DVR: On":"DVR: Off",this::toggleLocalDvr);
         tool(bar,"More",()->showLiveOptions(camera));
         audioStatus=status;
@@ -879,27 +881,28 @@ public final class MainActivity extends Activity {
         updateDvrUi();
         final int id=videoGeneration,epoch=liveEpoch;
         playback.post(()->{
-            if(id==videoGeneration&&epoch==liveEpoch&&"single".equals(screen)&&!shiftReplay)start(camera,hd,layout,status,0,audio);
+            if(id==videoGeneration&&epoch==liveEpoch&&"single".equals(screen)&&!shiftReplay){if(dvrEnabled)beginTimeShift(camera);else start(camera,hd,layout,status,0,audio);}
         });
     }
     private void toggleLocalDvr(){
         if(!"single".equals(screen)||notificationOnly||activeCamera==null)return;
-        if(dvrEnabled){
-            cancelShiftSeek();dvrEnabled=false;shiftUnavailable=false;shiftStartQueued=false;
-            if(shiftReplay)returnToLive();
-            if(timeShift!=null){TimeShiftRecorder old=timeShift;timeShift=null;old.close();}
-            updateDvrUi();return;
-        }
-        dvrEnabled=true;shiftUnavailable=false;updateDvrUi();
-        if(liveTimingReported)beginTimeShift(activeCamera);
+        if(dvrEnabled){leaveDvr("");return;}
+        dvrEnabled=true;dvrFailure="";shiftUnavailable=false;followDvrLive=true;
+        updateDvrUi();status.setText("Starting DVR · Waiting for recorded video…");
+        int id=videoGeneration;
+        playback.postDelayed(()->{if(id==videoGeneration&&dvrEnabled&&timeShift==null)beginTimeShift(activeCamera);},100L);
     }
     private void updateDvrUi(){
         if(dvrButton==null)return;
-        boolean ready=dvrEnabled&&timeShift!=null&&timeShift.ready()&&!shiftUnavailable;
+        boolean ready=dvrEnabled&&timeShift!=null&&timeShift.ready()&&shiftPlayer!=null&&shiftPlayer.isCurrentMediaItemSeekable()&&shiftPlayer.getDuration()>0;
         if(!ready&&shiftControls!=null&&shiftControls.hasFocus())dvrButton.requestFocus();
-        String label=!dvrEnabled?"DVR: Off":shiftUnavailable?"DVR: Error":ready?"DVR: On":"DVR: Starting";
+        String label=dvrEnabled?(ready?"DVR: On":"DVR: Starting"):dvrFailure.isEmpty()?"DVR: Off":"DVR: Retry";
         if(!label.contentEquals(dvrButton.getText()))dvrButton.setText(label);
-        if(shiftControls!=null&&shiftControls.getVisibility()!=(ready?View.VISIBLE:View.GONE))shiftControls.setVisibility(ready?View.VISIBLE:View.GONE);
+        if(shiftControls!=null){
+            int visibility=dvrEnabled||!dvrFailure.isEmpty()?View.VISIBLE:View.GONE;
+            if(shiftControls.getVisibility()!=visibility)shiftControls.setVisibility(visibility);
+            if(shiftTimeline!=null){shiftTimeline.setVisibility(ready?View.VISIBLE:View.GONE);((View)shiftStartLabel.getParent()).setVisibility(ready?View.VISIBLE:View.GONE);((View)shiftPause.getParent()).setVisibility(ready?View.VISIBLE:View.GONE);}
+        }
     }
     private void showLiveOptions(VivintClient.Camera camera){
         if(!"single".equals(screen)||activeCamera!=camera)return;
@@ -938,8 +941,7 @@ public final class MainActivity extends Activity {
         LinearLayout times=new LinearLayout(this);times.setGravity(Gravity.CENTER_VERTICAL);shiftStartLabel=text("--:--",12,MUTED);times.addView(shiftStartLabel,new LinearLayout.LayoutParams(0,-2,1));shiftEndLabel=text("LIVE",12,WHITE);times.addView(shiftEndLabel);shiftControls.addView(times);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);shiftControls.addView(row,new LinearLayout.LayoutParams(-1,dp(39)));
         shiftPause=tool(row,"Pause",()->{
-            if(!shiftReplay){requestReplay(1000L,true);return;}
-            if(shiftPlayer!=null){if(shiftPlayer.getPlayWhenReady())shiftPlayer.pause();else shiftPlayer.play();}
+            if(shiftPlayer!=null){if(shiftPlayer.getPlayWhenReady()){followDvrLive=false;shiftPlayer.pause();}else shiftPlayer.play();updateShiftControls();}
         });
         shiftLive=tool(row,"Go live",this::returnToLive);
         playIcon(shiftPause,true);
@@ -979,21 +981,17 @@ public final class MainActivity extends Activity {
                 ": "+Math.max(0,now-liveOpenedAt)+" ms · Current connection: "+Math.max(0,now-liveAttemptAt)+" ms · "+
                 (hd?"HD":"SD")+" · Attempt "+(attempt+1)+" · Network cache "+(attempt==0?500:1000)+" ms").apply();
         }
-        if(!dvrEnabled||shiftControls==null||timeShift!=null||shiftUnavailable||shiftStartQueued||notificationOnly)return;
-        shiftStartQueued=true;
-        final int id=videoGeneration,epoch=liveEpoch;
-        playback.postDelayed(()->{
-            if(id!=videoGeneration)return;
-            shiftStartQueued=false;
-            if(dvrEnabled&&epoch==liveEpoch&&"single".equals(screen)&&!shiftReplay&&timeShift==null&&!shiftUnavailable)beginTimeShift(camera);
-        },500);
     }
     private void beginTimeShift(VivintClient.Camera camera){
-        if(!dvrEnabled||shiftControls==null||notificationOnly||timeShift!=null||shiftUnavailable)return;
-        VivintClient.Stream source=selectStream(camera,false);
-        if(source==null){shiftUnavailable=true;updateDvrUi();return;}
+        if(!dvrEnabled||shiftControls==null||notificationOnly||timeShift!=null||camera==null)return;
+        VivintClient.Stream source=selectStream(camera,activeHd);
+        if(source==null){leaveDvr("No compatible camera stream");return;}
+        stopLiveVideo();
+        shiftReplay=true;followDvrLive=true;shiftStartedAt=SystemClock.elapsedRealtime();shiftFirstFrameAt=0;dvrBufferingSince=0;
+        status.setText("Starting DVR · Waiting for recorded video…");
+        showShiftSpinner(true);
         try{timeShift=new TimeShiftRecorder(this,source,bufferMinutes());}
-        catch(Exception|LinkageError e){shiftUnavailable=true;updateDvrUi();return;}
+        catch(Exception|LinkageError e){leaveDvr("Could not start local recorder");return;}
         final TimeShiftRecorder recorder=timeShift;final int id=videoGeneration;
         shiftReportAt=0;playback.post(()->pollShift(recorder,id));
     }
@@ -1012,62 +1010,73 @@ public final class MainActivity extends Activity {
                     long playerDuration=shiftPlayer==null?0:Math.max(0,shiftPlayer.getDuration());
                     getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftBuffer",recorder.report()+" · Player window: "+playbackClock((int)Math.min(Integer.MAX_VALUE,playerDuration))+" · "+(ok?"Active":"Stopped")).apply();
                 }
-                if(!ok){
-                    cancelShiftSeek();shiftUnavailable=true;timeShift=null;recorder.close();returnToLive();updateShiftControls();return;
-                }
-                if(shiftReplay&&shiftPlayer!=null){
+                if(!ok){leaveDvr(recorder.failureReason());return;}
+                if(shiftPlayer==null&&recorder.ready())openContinuousDvr();
+                if(timeShift!=recorder)return;
+                if(shiftFirstFrameAt==0&&now-shiftStartedAt>35000L){leaveDvr("DVR startup timed out");return;}
+                if(shiftPlayer!=null){
                     if(pendingShiftBehind>=0)applyPendingShift();
-                    if(shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED)returnToLive();
-                    else if(SystemClock.elapsedRealtime()-shiftStartedAt>20000L&&shiftFirstFrameAt==0){
-                        getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame timed out after 20 seconds").apply();
-                        returnToLive();
-                    }
+                    if(shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED){leaveDvr("DVR stream ended");return;}
+                    if(dvrBufferingSince>0&&now-dvrBufferingSince>25000L){leaveDvr("DVR playback stalled");return;}
                 }
                 updateShiftControls();playback.postDelayed(()->pollShift(recorder,id),1000L);
             });
         });
     }
     private long availableShift(){
-        if(timeShift==null)return 0;
-        if(shiftReplay&&shiftPlayer!=null&&shiftPlayer.getDuration()>0)return shiftPlayer.getDuration();
-        return timeShift.availableMs();
+        if(timeShift==null||shiftPlayer==null||!shiftPlayer.isCurrentMediaItemSeekable())return 0;
+        return Math.max(0,shiftPlayer.getDuration());
     }
     private long behindShift(){
-        if(!shiftReplay)return 0;
+        if(shiftPlayer==null)return 0;
         if(pendingShiftBehind>=0)return pendingShiftBehind;
-        if(shiftPlayer==null||shiftPlayer.getDuration()<=0)return 0;
-        return Math.max(0,shiftPlayer.getDuration()-shiftPlayer.getCurrentPosition());
+        return Math.max(0,availableShift()-shiftPlayer.getCurrentPosition());
+    }
+    private long dvrLivePosition(){
+        if(shiftPlayer==null)return 0;
+        androidx.media3.common.Timeline timeline=shiftPlayer.getCurrentTimeline();
+        if(!timeline.isEmpty()){
+            long position=timeline.getWindow(0,new androidx.media3.common.Timeline.Window()).getDefaultPositionMs();
+            if(position>=0)return Math.min(availableShift(),position);
+        }
+        return Math.max(0,availableShift()-6000L);
     }
     private void updateShiftControls(){
         if(shiftTimeline==null||shiftStatus==null)return;
         updateDvrUi();
-        long available=availableShift(),behind=Math.min(available,behindShift());
-        boolean ready=timeShift!=null&&timeShift.ready()&&available>0;
+        long available=availableShift();
+        long recorded=timeShift==null?0:timeShift.availableMs();
+        boolean ready=dvrEnabled&&available>0&&timeShift!=null&&timeShift.ready();
+        if(!dvrEnabled){shiftStatus.setText(dvrFailure.isEmpty()?"":dvrFailure+" · Live restored · Select DVR to retry");return;}
+        String amount=playbackClock((int)Math.min(Integer.MAX_VALUE,available));
+        String stored=playbackClock((int)Math.min(Integer.MAX_VALUE,recorded));
         int max=(int)Math.max(1,Math.min(Integer.MAX_VALUE,available));
-        if(!shiftTouch&&queuedShiftBehind<0){if(shiftTimeline.getMax()!=max)shiftTimeline.setMax(max);int progress=shiftReplay?(int)Math.max(0,max-behind):max;if(shiftTimeline.getProgress()!=progress)shiftTimeline.setProgress(progress);}
+        if(!shiftTouch&&queuedShiftBehind<0){
+            if(shiftTimeline.getMax()!=max)shiftTimeline.setMax(max);
+            int progress=followDvrLive?max:(int)Math.max(0,max-Math.min(available,behindShift()));
+            if(shiftTimeline.getProgress()!=progress)shiftTimeline.setProgress(progress);
+        }
         shiftTimeline.setKeyProgressIncrement(10000);shiftTimeline.setEnabled(ready);
         shiftPause.setEnabled(ready);shiftLive.setEnabled(ready);
-        playIcon(shiftPause,!(shiftReplay&&shiftPlayer!=null&&!shiftPlayer.getPlayWhenReady()));
+        playIcon(shiftPause,shiftPlayer==null||shiftPlayer.getPlayWhenReady());
         long start=shiftWindowStart(),end=start>0?start+available:0;
         shiftStartLabel.setText(wallClock(start));shiftEndLabel.setText("LIVE · "+wallClock(end));
         if(shiftTouch||queuedShiftBehind>=0)return;
-        String recorded=timeShift==null?"0:00":playbackClock((int)Math.min(Integer.MAX_VALUE,timeShift.availableMs()));
-        if(shiftUnavailable)shiftStatus.setText("LIVE · Rewind unavailable");
-        else if(shiftReplay){
-            String state=pendingShiftBehind>=0?"Loading replay":shiftPlayer!=null&&!shiftPlayer.getPlayWhenReady()?"PAUSED":"REPLAY";
-            if(shiftPlayer!=null&&shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_BUFFERING)state="Loading replay";
-            shiftStatus.setText(state+" · "+wallClock(end>0?end-behind:0)+" · "+recorded+" recorded");
-        }else if(!ready)shiftStatus.setText("Preparing rewind");
-        else shiftStatus.setText("LIVE · "+recorded+" available");
+        if(!ready){shiftStatus.setText("Preparing DVR · "+stored+" recorded / "+bufferMinutes()+" min");return;}
+        boolean loading=shiftFirstFrameAt==0||shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_BUFFERING||pendingShiftBehind>=0;
+        String state=loading?"Loading":!shiftPlayer.getPlayWhenReady()?"PAUSED":followDvrLive?"LIVE (buffered)":"REPLAY";
+        String pos=followDvrLive?"":" · "+wallClock(start+Math.max(0,shiftPlayer.getCurrentPosition()));
+        shiftStatus.setText(state+pos+" · "+amount+" available to rewind / "+bufferMinutes()+" min");
     }
     private long shiftWindowStart(){
-        if(shiftReplay&&shiftPlayer!=null){androidx.media3.common.Timeline timeline=shiftPlayer.getCurrentTimeline();if(!timeline.isEmpty()){
+        if(shiftPlayer!=null){androidx.media3.common.Timeline timeline=shiftPlayer.getCurrentTimeline();if(!timeline.isEmpty()){
             androidx.media3.common.Timeline.Window window=timeline.getWindow(0,new androidx.media3.common.Timeline.Window());if(window.windowStartTimeMs>0)return window.windowStartTimeMs;
         }}
         return timeShift==null?0:timeShift.windowStart();
     }
     private void moveBehind(long delta){
-        long behind=Math.max(0,Math.min(availableShift(),behindShift()+delta));
+        if(shiftPlayer==null)return;
+        long behind=Math.max(0,Math.min(availableShift(),(followDvrLive?0:behindShift())+delta));
         if(behind<=500L)returnToLive();else requestReplay(behind,false);
     }
     private void stopLiveVideo(){
@@ -1075,58 +1084,79 @@ public final class MainActivity extends Activity {
         for(Slot slot:players)slot.close();players.clear();
         if(vlc!=null){try{vlc.release();}catch(RuntimeException ignored){}vlc=null;}
         if(liveVideoFrame!=null)liveVideoFrame.removeAllViews();
+        shiftLoading=null;
+    }
+    private void showShiftSpinner(boolean show){
+        if(liveVideoFrame==null)return;
+        if(shiftLoading==null&&show){
+            shiftLoading=new ProgressBar(this);shiftLoading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));shiftLoading.setFocusable(false);
+            liveVideoFrame.addView(shiftLoading,new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.CENTER));
+        }
+        if(shiftLoading!=null)shiftLoading.setVisibility(show?View.VISIBLE:View.GONE);
     }
     @androidx.media3.common.util.UnstableApi
-    private void requestReplay(long behind,boolean pause){
-        if(timeShift==null||!timeShift.ready()||liveVideoFrame==null||notificationOnly)return;
-        pendingShiftBehind=Math.max(500L,Math.min(behind,availableShift()));pendingShiftPause=pause;
-        if(shiftPlayer!=null){applyPendingShift();updateShiftControls();return;}
-        shiftReplay=true;shiftStartedAt=SystemClock.elapsedRealtime();shiftFirstFrameAt=0;status.setText("Loading replay…");stopLiveVideo();
+    private void openContinuousDvr(){
+        if(!dvrEnabled||timeShift==null||shiftPlayer!=null||liveVideoFrame==null)return;
         try{
             androidx.media3.exoplayer.ExoPlayer player=new androidx.media3.exoplayer.ExoPlayer.Builder(this)
-                .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(2000,8000,250,500).build()).build();
+                .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(4000,15000,500,1000).build()).build();
             shiftPlayer=player;shiftView=new androidx.media3.ui.PlayerView(this);shiftView.setUseController(false);shiftView.setFocusable(false);shiftView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);shiftView.setPlayer(player);
-            liveVideoFrame.addView(shiftView,new FrameLayout.LayoutParams(-1,-1));
-            shiftLoading=new ProgressBar(this);shiftLoading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));shiftLoading.setFocusable(false);liveVideoFrame.addView(shiftLoading,new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.CENTER));
+            liveVideoFrame.removeAllViews();shiftLoading=null;liveVideoFrame.addView(shiftView,new FrameLayout.LayoutParams(-1,-1));showShiftSpinner(true);
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO,true).build());player.setVolume(0);
             player.addListener(new androidx.media3.common.Player.Listener(){
-                @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline,int reason){if(shiftPlayer==player)applyPendingShift();}
-                @Override public void onPlaybackStateChanged(int state){if(shiftPlayer==player){if(shiftLoading!=null)shiftLoading.setVisibility(state==androidx.media3.common.Player.STATE_BUFFERING||shiftFirstFrameAt==0?View.VISIBLE:View.GONE);status.setText(state==androidx.media3.common.Player.STATE_BUFFERING||shiftFirstFrameAt==0?"Loading replay…":"Buffered replay · Muted");}}
-                @Override public void onRenderedFirstFrame(){if(shiftPlayer==player&&shiftFirstFrameAt==0){shiftFirstFrameAt=SystemClock.elapsedRealtime();if(shiftLoading!=null)shiftLoading.setVisibility(View.GONE);status.setText("Buffered replay · Muted");getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame: "+(shiftFirstFrameAt-shiftStartedAt)+" ms").apply();}}
+                @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline,int reason){if(shiftPlayer==player){applyPendingShift();updateShiftControls();}}
+                @Override public void onPlaybackStateChanged(int state){
+                    if(shiftPlayer!=player)return;
+                    boolean buffering=state==androidx.media3.common.Player.STATE_BUFFERING;
+                    if(buffering&&dvrBufferingSince==0)dvrBufferingSince=SystemClock.elapsedRealtime();else if(!buffering)dvrBufferingSince=0;
+                    showShiftSpinner(buffering||shiftFirstFrameAt==0);
+                    status.setText(buffering||shiftFirstFrameAt==0?"Loading DVR…":"DVR playback · Muted");
+                    updateShiftControls();
+                }
+                @Override public void onRenderedFirstFrame(){
+                    if(shiftPlayer!=player)return;
+                    if(shiftFirstFrameAt==0){shiftFirstFrameAt=SystemClock.elapsedRealtime();getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Continuous DVR first frame: "+(shiftFirstFrameAt-shiftStartedAt)+" ms").apply();}
+                    showShiftSpinner(false);status.setText("DVR playback · Muted");
+                }
                 @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
-                    if(shiftPlayer==player)ui.post(()->{if(shiftPlayer==player){returnToLive();status.setText("Replay interrupted · Returned to live");}});
+                    if(shiftPlayer==player)ui.post(()->{if(shiftPlayer==player)leaveDvr("DVR playback failed ("+error.getErrorCodeName()+")");});
                 }
             });
             androidx.media3.common.MediaItem item=new androidx.media3.common.MediaItem.Builder()
                 .setUri(Uri.fromFile(timeShift.playlist())).setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
-                .setLiveConfiguration(new androidx.media3.common.MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(10000L).build()).build();
-            player.setMediaItem(item);player.prepare();status.setText("Opening buffered replay…");
-        }catch(RuntimeException|LinkageError e){returnToLive();status.setText("Replay unavailable · Returned to live");}
-        updateShiftControls();
+                .setLiveConfiguration(new androidx.media3.common.MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(8000L).build()).build();
+            player.setMediaItem(item);player.prepare();player.play();
+        }catch(RuntimeException|LinkageError e){leaveDvr("Could not initialize DVR playback");}
+    }
+    private void requestReplay(long behind,boolean pause){
+        if(!dvrEnabled||shiftPlayer==null||timeShift==null)return;
+        followDvrLive=false;pendingShiftBehind=Math.max(0,behind);pendingShiftPause=pause;
+        applyPendingShift();updateShiftControls();
     }
     private void applyPendingShift(){
-        if(shiftPlayer==null||pendingShiftBehind<0||shiftPlayer.getDuration()<=0||!shiftPlayer.isCurrentMediaItemSeekable())return;
-        long duration=shiftPlayer.getDuration(),target=Math.max(0,duration-pendingShiftBehind);
-        // Seek near the last completed segment rather than the unpublished live edge.
-        target=Math.min(target,Math.max(0,duration-1000L));
+        if(shiftPlayer==null||pendingShiftBehind<0||availableShift()<=0)return;
+        long target=Math.max(0,Math.min(dvrLivePosition(),availableShift()-pendingShiftBehind));
         boolean pause=pendingShiftPause;pendingShiftBehind=-1;
         shiftPlayer.seekTo(target);
         if(pause)shiftPlayer.pause();else shiftPlayer.play();
-        status.setText(shiftFirstFrameAt==0?"Loading replay…":"Buffered replay · Muted");
     }
     private void returnToLive(){
-        cancelShiftSeek();shiftLoading=null;
-        boolean wasReplay=shiftReplay;shiftReplay=false;pendingShiftBehind=-1;
+        cancelShiftSeek();
+        if(!dvrEnabled||shiftPlayer==null)return;
+        pendingShiftBehind=-1;followDvrLive=true;shiftPlayer.seekToDefaultPosition();shiftPlayer.play();updateShiftControls();
+    }
+    private void leaveDvr(String reason){
+        if(!"single".equals(screen)||activeCamera==null)return;
+        cancelShiftSeek();dvrEnabled=false;followDvrLive=false;shiftReplay=false;pendingShiftBehind=-1;shiftStartQueued=false;shiftUnavailable=false;dvrFailure=reason==null?"":reason;
         if(shiftPlayer!=null){androidx.media3.exoplayer.ExoPlayer old=shiftPlayer;shiftPlayer=null;if(shiftView!=null)shiftView.setPlayer(null);try{old.release();}catch(RuntimeException ignored){}}
-        shiftView=null;
-        if(wasReplay&&liveVideoFrame!=null&&activeCamera!=null&&"single".equals(screen)){
-            stopLiveVideo();VLCVideoLayout layout=new VLCVideoLayout(this);layout.setFocusable(false);layout.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-            liveVideoFrame.addView(layout,new FrameLayout.LayoutParams(-1,-1));status.setText("Returning to live…");
-            liveOpenedAt=SystemClock.elapsedRealtime();liveTimingReported=false;
-            getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("liveTiming","Returning to live").apply();
-            start(activeCamera,activeHd,layout,status,0,activeAudio);
-        }
-        updateShiftControls();
+        shiftView=null;shiftLoading=null;
+        if(timeShift!=null){TimeShiftRecorder old=timeShift;timeShift=null;old.close();}
+        stopLiveVideo();
+        if(!dvrFailure.isEmpty())getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming",dvrFailure+" · Falling back to direct live").apply();
+        VLCVideoLayout layout=new VLCVideoLayout(this);layout.setFocusable(false);layout.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        liveVideoFrame.addView(layout,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));status.setText("Returning to direct live…");
+        liveOpenedAt=SystemClock.elapsedRealtime();liveTimingReported=false;
+        updateShiftControls();start(activeCamera,activeHd,layout,status,0,activeAudio);
     }
     private void revealControls(){
         if(singleBar==null)return;
@@ -1152,7 +1182,7 @@ public final class MainActivity extends Activity {
             if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()){
                 if(code==KeyEvent.KEYCODE_MEDIA_REWIND)moveBehind(30000L);else if(code==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)moveBehind(-30000L);
                 else if(code==KeyEvent.KEYCODE_MEDIA_PLAY){if(shiftPlayer!=null)shiftPlayer.play();}
-                else if(code==KeyEvent.KEYCODE_MEDIA_PAUSE){if(!shiftReplay)requestReplay(1000L,true);else if(shiftPlayer!=null)shiftPlayer.pause();}
+                else if(code==KeyEvent.KEYCODE_MEDIA_PAUSE){if(shiftPlayer!=null){followDvrLive=false;shiftPlayer.pause();}}
                 else if(shiftPause!=null&&shiftPause.isEnabled())shiftPause.performClick();
             }return true;
         }
@@ -1365,7 +1395,7 @@ public final class MainActivity extends Activity {
     private void releaseAll(){
         videoGeneration++;playback.removeCallbacksAndMessages(null);ui.removeCallbacks(hideControls);
         clipRequest++;thumbnailGeneration++;activeThumbnailRows.clear();liveEpoch++;
-        cancelShiftSeek();shiftLoading=null;dvrEnabled=false;shiftReplay=false;shiftUnavailable=false;shiftStartQueued=false;liveTimingReported=false;pendingShiftBehind=-1;
+        cancelShiftSeek();shiftLoading=null;dvrEnabled=false;followDvrLive=false;dvrFailure="";dvrBufferingSince=0;shiftReplay=false;shiftUnavailable=false;shiftStartQueued=false;liveTimingReported=false;pendingShiftBehind=-1;
         if(shiftView!=null)shiftView.setPlayer(null);shiftView=null;
         if(shiftPlayer!=null){try{shiftPlayer.release();}catch(RuntimeException ignored){}shiftPlayer=null;}
         if(timeShift!=null){timeShift.close();timeShift=null;}
@@ -1483,7 +1513,7 @@ public final class MainActivity extends Activity {
                 button("Camera recording & storage health",this::showRecordingDiagnostics);
                 toggle("Activity event thumbnails","activityThumbnails",true,null);
                 button("Local DVR retention: "+bufferMinutes()+" minutes",this::chooseBufferDuration);
-                root.addView(text("Use the DVR On/Off button on the camera page to enable temporary local rewind. It opens an additional muted SD stream, stops when you leave the camera, and is off when opening a different camera. Existing Vivint DVR history is not included.",14,MUTED));
+                root.addView(text("Use the DVR On/Off button for one continuous muted buffered stream. Live viewing is delayed in DVR mode; turn DVR off for direct live video and audio. The local buffer is deleted when leaving the camera. Native Vivint DVR history is not included.",14,MUTED));
                 break;
             case "Diagnostics":
                 section("Notifications & playback");
@@ -1520,7 +1550,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.45",22,WHITE));
+        root.addView(text("VintLens · Version 0.46",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

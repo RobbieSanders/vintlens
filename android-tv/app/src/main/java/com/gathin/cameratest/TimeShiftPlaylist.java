@@ -42,6 +42,12 @@ final class TimeShiftPlaylist {
         if(entries.size()>maxSegments)entries=new ArrayList<>(entries.subList(entries.size()-maxSegments,entries.size()));
         return new TimeShiftPlaylist(entries);
     }
+    static long sequenceOf(String name){Matcher m=NAME.matcher(name);return m.matches()?Long.parseLong(m.group(1)):-1;}
+    TimeShiftPlaylist retainSuffix(long maxDuration,long maxBytes,java.util.function.ToLongFunction<String> size){
+        long duration=0,bytes=0;int first=segments.size();
+        for(int i=segments.size()-1;i>=0;i--){Segment seg=segments.get(i);long length=size.applyAsLong(seg.name);if(length<=0||length>maxBytes-bytes||seg.durationMs>maxDuration-duration)break;bytes+=length;duration+=seg.durationMs;first=i;}
+        return new TimeShiftPlaylist(segments.subList(first,segments.size()));
+    }
     String manifest(){return manifest(0);}
     String manifest(long startWallTime){
         if(segments.isEmpty())return "";

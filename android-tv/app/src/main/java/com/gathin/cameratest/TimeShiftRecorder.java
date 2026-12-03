@@ -15,6 +15,7 @@ final class TimeShiftRecorder implements AutoCloseable {
     static final long MIN_FREE=256L*1024*1024;
     private final File dir,index,playbackIndex;
     private final int maxSegments;
+    private final long retentionMs;
     private final long maxBytes;
     private LibVLC vlc;
     private MediaPlayer player;
@@ -29,7 +30,7 @@ final class TimeShiftRecorder implements AutoCloseable {
     private String published="";
     TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes)throws IOException{
         int retention=minutes==10||minutes==15||minutes==30||minutes==60?minutes:5;
-        maxSegments=retention*12;
+        maxSegments=retention*20;retentionMs=retention*60000L;
         maxBytes=Math.max(128L,retention*25L)*1024L*1024L;
         File parent=new File(context.getCacheDir(),"timeshift");
         if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Private buffer unavailable");
@@ -46,7 +47,7 @@ final class TimeShiftRecorder implements AutoCloseable {
             media=new Media(vlc,Uri.parse(stream.address));
             media.addOption(":rtsp-tcp");media.addOption(":rtsp-user="+stream.username);media.addOption(":rtsp-pwd="+stream.password);
             media.addOption(":no-audio");media.addOption(":sout-no-audio");
-            media.addOption(":sout=#std{access=livehttp{seglen=5,delsegs=true,numsegs="+maxSegments+",index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}");
+            media.addOption(":sout=#std{access=livehttp{seglen=3,delsegs=true,numsegs="+maxSegments+",index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}");
             player.setEventListener(e->{if(e.type==MediaPlayer.Event.EncounteredError||e.type==MediaPlayer.Event.EndReached)failed=true;});
             player.setMedia(media);player.setVolume(0);player.play();
         }catch(IOException|RuntimeException|LinkageError e){close();throw e;}
@@ -57,6 +58,7 @@ final class TimeShiftRecorder implements AutoCloseable {
     long windowEnd(){return windowStart>0?windowStart+availableMs:0;}
     long availableMs(){return availableMs;}
     long megabytes(){return (bytes+1048575L)/1048576L;}
+    String failureReason(){return healthNote;}
     String report(){return "Recorder: "+(availableMs/1000L)+"s · Segments: "+manifestSegments+"/"+maxSegments+" · Files: "+fileSegments+" · Storage: "+megabytes()+" MB / "+(maxBytes/1048576L)+" MB · Elapsed: "+((SystemClock.elapsedRealtime()-createdAt)/1000L)+"s · "+healthNote;}
     synchronized boolean healthy(){
         if(closed||failed){healthNote="Recorder stopped";return false;}
@@ -64,12 +66,13 @@ final class TimeShiftRecorder implements AutoCloseable {
         long total=0;int count=0;
         for(File file:files){total+=file.length();if(file.getName().endsWith(".ts"))count++;}
         bytes=total;fileSegments=count;
-        if(bytes>maxBytes){healthNote="Storage limit reached";return false;}
+        if(bytes>maxBytes+64L*1024*1024){healthNote="Local DVR storage safety limit reached";return false;}
         if(dir.getUsableSpace()<MIN_FREE){healthNote="Low free storage";return false;}
         if(index.isFile()&&index.length()>0&&index.length()<=65536L){
             try{
                 byte[] data=Files.readAllBytes(index.toPath());
                 TimeShiftPlaylist view=TimeShiftPlaylist.parse(new String(data,StandardCharsets.UTF_8),maxSegments);
+                view=view.retainSuffix(retentionMs,maxBytes-16L*1024*1024,name->{File f=new File(dir,name);return f.isFile()?f.length():0;});
                 manifestSegments=view.segments.size();
                 if(!view.segments.isEmpty()&&view.lastSequence>=lastSequence){
                     boolean complete=true;
@@ -94,7 +97,9 @@ final class TimeShiftRecorder implements AutoCloseable {
                         catch(AtomicMoveNotSupportedException e){Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.REPLACE_EXISTING);}
                         published=manifest;availableMs=view.durationMs;windowStart=first;
                         long timestamp=first;for(TimeShiftPlaylist.Segment segment:view.segments){segmentTimes.put(segment.sequence,timestamp);timestamp+=segment.durationMs;}
-                        segmentTimes.keySet().removeIf(sequence->sequence<view.firstSequence);
+                        final long firstSequence=view.firstSequence;
+                        segmentTimes.keySet().removeIf(sequence->sequence<firstSequence);
+                        for(File f:files){long seq=TimeShiftPlaylist.sequenceOf(f.getName());if(seq>=0&&seq<firstSequence&&System.currentTimeMillis()-f.lastModified()>15000L)f.delete();}
                         if(view.lastSequence>lastSequence){lastSequence=view.lastSequence;lastProgress=SystemClock.elapsedRealtime();healthNote="Recording";}
                     }
                 }
