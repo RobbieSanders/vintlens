@@ -20,7 +20,11 @@ final class TimeShiftRecorder implements AutoCloseable {
     private MediaPlayer player;
     private Media media;
     private volatile boolean failed,closed;
-    private long lastProgress=SystemClock.elapsedRealtime(),lastSequence=-1,availableMs,bytes,windowStart;
+    private final long createdAt=SystemClock.elapsedRealtime();
+    private long lastProgress=createdAt,lastSequence=-1;
+    private volatile long availableMs,bytes,windowStart;
+    private volatile int manifestSegments,fileSegments;
+    private volatile String healthNote="Waiting for first segment";
     private final Map<Long,Long> segmentTimes=new HashMap<>();
     private String published="";
     TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes)throws IOException{
@@ -48,21 +52,25 @@ final class TimeShiftRecorder implements AutoCloseable {
         }catch(IOException|RuntimeException|LinkageError e){close();throw e;}
     }
     File playlist(){return playbackIndex;}
-    boolean ready(){return availableMs>=10000L&&playbackIndex.isFile();}
+    boolean ready(){return !closed&&availableMs>=10000L;}
     long windowStart(){return windowStart;}
     long windowEnd(){return windowStart>0?windowStart+availableMs:0;}
     long availableMs(){return availableMs;}
     long megabytes(){return (bytes+1048575L)/1048576L;}
-    boolean healthy(){
-        if(closed||failed)return false;
-        File[] files=dir.listFiles();if(files==null)return false;
-        bytes=0;
-        for(File file:files){bytes+=file.length();if(bytes>maxBytes)return false;}
-        if(dir.getUsableSpace()<MIN_FREE)return false;
+    String report(){return "Recorder: "+(availableMs/1000L)+"s · Segments: "+manifestSegments+"/"+maxSegments+" · Files: "+fileSegments+" · Storage: "+megabytes()+" MB / "+(maxBytes/1048576L)+" MB · Elapsed: "+((SystemClock.elapsedRealtime()-createdAt)/1000L)+"s · "+healthNote;}
+    synchronized boolean healthy(){
+        if(closed||failed){healthNote="Recorder stopped";return false;}
+        File[] files=dir.listFiles();if(files==null){healthNote="Buffer directory unavailable";return false;}
+        long total=0;int count=0;
+        for(File file:files){total+=file.length();if(file.getName().endsWith(".ts"))count++;}
+        bytes=total;fileSegments=count;
+        if(bytes>maxBytes){healthNote="Storage limit reached";return false;}
+        if(dir.getUsableSpace()<MIN_FREE){healthNote="Low free storage";return false;}
         if(index.isFile()&&index.length()>0&&index.length()<=65536L){
             try{
                 byte[] data=Files.readAllBytes(index.toPath());
                 TimeShiftPlaylist view=TimeShiftPlaylist.parse(new String(data,StandardCharsets.UTF_8),maxSegments);
+                manifestSegments=view.segments.size();
                 if(!view.segments.isEmpty()&&view.lastSequence>=lastSequence){
                     boolean complete=true;
                     for(TimeShiftPlaylist.Segment segment:view.segments){
@@ -87,14 +95,15 @@ final class TimeShiftRecorder implements AutoCloseable {
                         published=manifest;availableMs=view.durationMs;windowStart=first;
                         long timestamp=first;for(TimeShiftPlaylist.Segment segment:view.segments){segmentTimes.put(segment.sequence,timestamp);timestamp+=segment.durationMs;}
                         segmentTimes.keySet().removeIf(sequence->sequence<view.firstSequence);
-                        if(view.lastSequence>lastSequence){lastSequence=view.lastSequence;lastProgress=SystemClock.elapsedRealtime();}
+                        if(view.lastSequence>lastSequence){lastSequence=view.lastSequence;lastProgress=SystemClock.elapsedRealtime();healthNote="Recording";}
                     }
                 }
             }catch(IOException|RuntimeException ignored){}
         }
-        return SystemClock.elapsedRealtime()-lastProgress<45000L;
+        if(SystemClock.elapsedRealtime()-lastProgress>=45000L){healthNote="No completed segment for 45 seconds";return false;}
+        return true;
     }
-    @Override public void close(){
+    @Override public synchronized void close(){
         if(closed)return;closed=true;
         if(player!=null){try{player.setEventListener(null);player.stop();}catch(RuntimeException ignored){}try{player.release();}catch(RuntimeException ignored){}player=null;}
         if(media!=null){try{media.release();}catch(RuntimeException ignored){}media=null;}

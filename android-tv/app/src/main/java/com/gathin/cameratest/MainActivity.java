@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
         if(authPrimary!=null){
             authPrimary.setText(working?message:authPrimaryLabel);
             authPrimary.setContentDescription(working?message:authPrimaryLabel);
+            if("enroll".equals(screen)||"changePin".equals(screen))updateNumericEntry();
         }
     }
     private void resetAuthFeedback(){
@@ -63,6 +64,8 @@ public final class MainActivity extends Activity {
     }
     private final List<EditText> numericFields=new ArrayList<>();
     private EditText numericTarget;
+    private TextView numericEntryLabel;
+    private final List<Button> numericKeys=new ArrayList<>();
     private boolean keypadAdded=false;
     private int singleFocus=0;
     private boolean confirmDown=false;
@@ -99,6 +102,11 @@ public final class MainActivity extends Activity {
     private final Map<String,Long> thumbTimes=new HashMap<>();
     private androidx.media3.exoplayer.ExoPlayer streamPlayer;
     private TimeShiftRecorder timeShift;
+    private final ExecutorService shiftWorker=Executors.newSingleThreadExecutor();
+    private long shiftReportAt,queuedShiftBehind=-1;
+    private boolean shiftTouch;
+    private ProgressBar shiftLoading;
+    private final Runnable commitShiftSeek=this::commitQueuedShift;
     private androidx.media3.exoplayer.ExoPlayer shiftPlayer;
     private FrameLayout liveVideoFrame;
     private androidx.media3.ui.PlayerView shiftView;
@@ -226,7 +234,7 @@ public final class MainActivity extends Activity {
         if(requestCode==100&&alerts.enabled()&&vault.exists())AlertService.start(this);
     }
     @Override protected void onDestroy(){
-        invalidate();worker.shutdownNow();thumbnailWorker.shutdownNow();ui.removeCallbacksAndMessages(null);
+        invalidate();worker.shutdownNow();thumbnailWorker.shutdownNow();shiftWorker.shutdownNow();ui.removeCallbacksAndMessages(null);
         if(screenOff!=null)try{unregisterReceiver(screenOff);}catch(RuntimeException ignored){}
         super.onDestroy();
     }
@@ -300,7 +308,7 @@ public final class MainActivity extends Activity {
         return d;
     }
     private void page(String title,String detail,boolean scroll){
-        resetAuthFeedback();authForm=false;primaryAdded=false;numericFields.clear();numericTarget=null;keypadAdded=false;
+        resetAuthFeedback();authForm=false;primaryAdded=false;numericFields.clear();numericTarget=null;numericKeys.clear();numericEntryLabel=null;keypadAdded=false;
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff142333,BG,0xff080e16}));
         root.setPadding(dp(22),dp(12),dp(22),dp(12));
@@ -324,7 +332,7 @@ public final class MainActivity extends Activity {
         if("pin".equals(screen)||"settingsPin".equals(screen)||"changePin".equals(screen)||"enroll".equals(screen)||"mfa".equals(screen)){
             numericAuthPage(title,detail,stage);return;
         }
-        resetAuthFeedback();authForm=true;primaryAdded=false;numericFields.clear();numericTarget=null;keypadAdded=false;
+        resetAuthFeedback();authForm=true;primaryAdded=false;numericFields.clear();numericTarget=null;numericKeys.clear();numericEntryLabel=null;keypadAdded=false;
         LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.HORIZONTAL);shell.setGravity(Gravity.CENTER_VERTICAL);
         shell.setPadding(dp(30),dp(10),dp(30),dp(10));
         shell.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff213648,0xff101c2a,0xff090f18}));
@@ -337,9 +345,9 @@ public final class MainActivity extends Activity {
         TextView tagline=text("YOUR HOME. ALWAYS IN VIEW.",11,ACCENT);tagline.setLetterSpacing(.13f);tagline.setPadding(0,dp(9),0,dp(12));brand.addView(tagline);
         brand.addView(text("Private live cameras.\nProtected access.",15,MUTED));
         TextView footer=text("●  Encrypted session  ·  Read-only access",11,ACCENT);footer.setPadding(0,dp(20),0,0);brand.addView(footer);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
-        scroll.setVerticalScrollBarEnabled(false);shell.addView(scroll,new LinearLayout.LayoutParams(0,-2,1.14f));
-        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(23),dp(17),dp(23),dp(17));
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);shell.addView(scroll,new LinearLayout.LayoutParams(0,-1,1.14f));
+        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setGravity(Gravity.CENTER_VERTICAL);root.setPadding(dp(23),dp(12),dp(23),dp(12));
         root.setBackground(glass());scroll.addView(root,new ScrollView.LayoutParams(-1,-2));
         TextView step=text(stage.toUpperCase(Locale.ROOT),10,ACCENT);step.setLetterSpacing(.13f);root.addView(step);
         TextView heading=text(title,27,WHITE);heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));heading.setPadding(0,dp(3),0,0);root.addView(heading);
@@ -348,7 +356,7 @@ public final class MainActivity extends Activity {
     }
     private void numericAuthPage(String title,String detail,String stage){
         page(title,stage,false);
-        authForm=true;primaryAdded=false;numericFields.clear();numericTarget=null;keypadAdded=false;
+        authForm=true;primaryAdded=false;numericFields.clear();numericTarget=null;numericKeys.clear();numericEntryLabel=null;keypadAdded=false;
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);scroll.setVerticalScrollBarEnabled(false);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout center=new LinearLayout(this);center.setOrientation(LinearLayout.VERTICAL);center.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -362,11 +370,13 @@ public final class MainActivity extends Activity {
         StateListDrawable d=new StateListDrawable();
         GradientDrawable focused=shape(0xff122233,ACCENT);focused.setStroke(dp(2),ACCENT);
         d.addState(new int[]{android.R.attr.state_focused},focused);
+        d.addState(new int[]{android.R.attr.state_selected},shape(0xff203b50,ACCENT));
         d.addState(new int[]{},shape(0xff142435,0xff526a80));return d;
     }
     private StateListDrawable primaryBackground(){
         StateListDrawable d=new StateListDrawable();
         GradientDrawable focused=shape(0xffd8f3ff,0xffffffff);focused.setStroke(dp(2),0xffffffff);
+        d.addState(new int[]{-android.R.attr.state_enabled},shape(0xff253646,0xff405468));
         d.addState(new int[]{android.R.attr.state_focused},focused);
         d.addState(new int[]{android.R.attr.state_pressed},shape(0xff8cc5e9,ACCENT));
         d.addState(new int[]{},shape(0xffb0ddf7,0xffb0ddf7));return d;
@@ -377,7 +387,7 @@ public final class MainActivity extends Activity {
     }
     private EditText field(String hint,int type){
         EditText e=new EditText(this);e.setTextColor(WHITE);e.setHintTextColor(MUTED);e.setHint(hint);
-        e.setSingleLine(true);e.setInputType(type);
+        e.setId(View.generateViewId());e.setSingleLine(true);e.setInputType(type);
         e.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         e.setSaveEnabled(false);e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         e.setTextSize(16);e.setBackground(inputBackground());e.setPadding(dp(13),0,dp(13),0);
@@ -386,9 +396,11 @@ public final class MainActivity extends Activity {
             e.setShowSoftInputOnFocus(false);
             e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(hint.toLowerCase(Locale.ROOT).contains("verification")?10:6)});
             e.setLetterSpacing(.2f);numericFields.add(e);
-            if(numericTarget==null)numericTarget=e;
-            e.setOnFocusChangeListener((view,hasFocus)->{if(hasFocus)numericTarget=e;});
-            e.setOnClickListener(view->{numericTarget=e;});
+            if(numericTarget==null)selectNumericField(e);
+            e.setOnFocusChangeListener((view,hasFocus)->{if(hasFocus)selectNumericField(e);});
+            e.setOnClickListener(view->selectNumericField(e));
+            e.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence x,int a,int n,int z){}public void onTextChanged(CharSequence x,int a,int before,int count){updateNumericEntry();}public void afterTextChanged(android.text.Editable x){}});
+            e.setOnKeyListener((v,key,event)->{if(key!=KeyEvent.KEYCODE_DPAD_UP&&key!=KeyEvent.KEYCODE_DPAD_DOWN)return false;if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()){int i=numericFields.indexOf(e);if(key==KeyEvent.KEYCODE_DPAD_UP){if(i>0)numericFields.get(i-1).requestFocus();}else if(i+1<numericFields.size())numericFields.get(i+1).requestFocus();else if(!numericKeys.isEmpty())numericKeys.get(0).requestFocus();}return true;});
         }
         LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-1,dp(46));ep.topMargin=dp(7);
         root.addView(e,ep);return e;
@@ -398,33 +410,56 @@ public final class MainActivity extends Activity {
         b.setBackground(focusBackground());b.setFocusable(true);b.setPadding(dp(10),dp(4),dp(10),dp(4));
         b.setOnClickListener(v->action.run());return b;
     }
+    private void selectNumericField(EditText field){
+        numericTarget=field;
+        for(EditText item:numericFields)item.setSelected(item==field);
+        updateNumericEntry();
+    }
+    private int numericLimit(EditText field){
+        return "mfa".equals(screen)?10:6;
+    }
+    private void updateNumericEntry(){
+        if(numericEntryLabel!=null&&numericTarget!=null)numericEntryLabel.setText(numericTarget.getHint()+" · "+numericTarget.length()+"/"+numericLimit(numericTarget));
+        if(authPrimary!=null&&("enroll".equals(screen)||"changePin".equals(screen))&&numericFields.size()>=2){
+            int n=numericFields.size();boolean valid=!busy;
+            for(EditText item:numericFields)valid=valid&&item.getText().toString().matches("[0-9]{6}");
+            valid=valid&&numericFields.get(n-2).getText().toString().equals(numericFields.get(n-1).getText().toString());
+            authPrimary.setEnabled(valid);
+            if(numericKeys.size()==12){View down=valid?authPrimary:authPrimary.focusSearch(View.FOCUS_DOWN);for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(down==null||down.getId()==View.NO_ID?View.NO_ID:down.getId());}
+        }
+    }
     private void appendDigit(String digit){
         EditText e=numericTarget;
-        if(e==null)return;
+        if(e==null||busy)return;
         if("Clear".equals(digit)){e.setText("");return;}
         if("⌫".equals(digit)){int n=e.length();if(n>0)e.getText().delete(n-1,n);return;}
-        if("Next".equals(digit)){
-            int i=numericFields.indexOf(e);
-            if(i+1<numericFields.size()){numericTarget=numericFields.get(i+1);numericTarget.requestFocus();}
-            return;
-        }
-        e.append(digit);
-        if(e.length()==6&&numericFields.size()>1){
-            int i=numericFields.indexOf(e);if(i+1<numericFields.size())numericTarget=numericFields.get(i+1);
-        }
+        if(digit.matches("[0-9]")&&e.length()<numericLimit(e))e.append(digit);
     }
     private void addKeypad(){
         if(keypadAdded||numericFields.isEmpty())return;
         keypadAdded=true;
+        numericEntryLabel=text("",12,ACCENT);numericEntryLabel.setPadding(dp(3),dp(4),0,0);root.addView(numericEntryLabel);
         String[][] keys={{"1","2","3"},{"4","5","6"},{"7","8","9"},{"Clear","0","⌫"}};
         for(String[] line:keys){
             LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,dp(32));rp.topMargin=dp(4);root.addView(row,rp);
             for(String key:line){
-                Button k=makeButton(key,()->appendDigit(key));k.setTextSize(16);k.setMinHeight(0);k.setMinimumHeight(0);
+                Button k=makeButton(key,()->appendDigit(key));k.setId(View.generateViewId());k.setTextSize(16);k.setMinHeight(0);k.setMinimumHeight(0);numericKeys.add(k);
                 LinearLayout.LayoutParams kp=new LinearLayout.LayoutParams(0,-1,1);kp.setMargins(dp(2),0,dp(2),0);row.addView(k,kp);
             }
         }
+        for(int i=0;i<numericKeys.size();i++){
+            Button k=numericKeys.get(i);int col=i%3;
+            k.setNextFocusLeftId(numericKeys.get(col==0?i:i-1).getId());
+            k.setNextFocusRightId(numericKeys.get(col==2?i:i+1).getId());
+            k.setNextFocusUpId(i<3?numericFields.get(numericFields.size()-1).getId():numericKeys.get(i-3).getId());
+            if(i+3<numericKeys.size())k.setNextFocusDownId(numericKeys.get(i+3).getId());
+        }
+        for(int i=0;i<numericFields.size();i++){
+            EditText e=numericFields.get(i);e.setNextFocusUpId(numericFields.get(Math.max(0,i-1)).getId());
+            e.setNextFocusDownId(i+1<numericFields.size()?numericFields.get(i+1).getId():numericKeys.get(0).getId());
+        }
+        updateNumericEntry();
     }
     private void hideKeyboard(){
         View focus=getCurrentFocus();
@@ -435,9 +470,13 @@ public final class MainActivity extends Activity {
         if(authForm&&!primaryAdded)addKeypad();
         Button b=makeButton(label,()->{hideKeyboard();action.run();});
         if(authForm&&!primaryAdded){
-            primaryAdded=true;b.setBackground(primaryBackground());b.setTextColor(0xff102031);b.setTextSize(16);
+            primaryAdded=true;b.setId(View.generateViewId());b.setBackground(primaryBackground());b.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{MUTED,0xff102031}));b.setTextSize(16);
             authPrimary=b;authPrimaryLabel=label;
+            if(!numericKeys.isEmpty()){for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(b.getId());b.setNextFocusUpId(numericKeys.get(10).getId());}
+            updateNumericEntry();
         }
+        if(b.getId()==View.NO_ID)b.setId(View.generateViewId());
+        if(authForm&&b!=authPrimary&&authPrimary!=null&&!numericKeys.isEmpty()){authPrimary.setNextFocusDownId(b.getId());b.setNextFocusUpId(authPrimary.getId());for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(authPrimary.isEnabled()?authPrimary.getId():b.getId());}
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(authForm?43:46));p.topMargin=dp(8);root.addView(b,p);return b;
     }
     private LinearLayout toolbar(){
@@ -451,7 +490,7 @@ public final class MainActivity extends Activity {
         authPage("Welcome home.",message.isEmpty()?"Sign in to your Vivint account.":"Sign-in · "+message,"Account access");
         EditText user=field("Vivint email",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         EditText pass=field("Vivint password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        button("Secure sign in  ›",()->{
+        Button signIn=button("Secure sign in  ›",()->{
             if(busy)return;
             String u=user.getText().toString().trim(),p=pass.getText().toString();
             if(u.isEmpty()||p.isEmpty()){status.setText("Enter your email and password.");return;}
@@ -459,6 +498,11 @@ public final class MainActivity extends Activity {
             pending=new VivintClient();VivintClient client=pending;
             runAuth(client,()->client.login(u,p));
         });
+        user.setImeOptions(EditorInfo.IME_ACTION_NEXT|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        pass.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        user.setNextFocusDownId(pass.getId());pass.setNextFocusUpId(user.getId());pass.setNextFocusDownId(signIn.getId());signIn.setNextFocusUpId(pass.getId());
+        user.setOnEditorActionListener((v,action,event)->{if(action==EditorInfo.IME_ACTION_NEXT){pass.requestFocus();return true;}return false;});
+        pass.setOnEditorActionListener((v,action,event)->{if(action==EditorInfo.IME_ACTION_DONE){hideKeyboard();signIn.requestFocus();return true;}return false;});
         button("Exit",this::finish);user.requestFocus();
     }
     private interface AuthAction{boolean run()throws Exception;}
@@ -841,7 +885,7 @@ public final class MainActivity extends Activity {
     private void toggleLocalDvr(){
         if(!"single".equals(screen)||notificationOnly||activeCamera==null)return;
         if(dvrEnabled){
-            dvrEnabled=false;shiftUnavailable=false;shiftStartQueued=false;
+            cancelShiftSeek();dvrEnabled=false;shiftUnavailable=false;shiftStartQueued=false;
             if(shiftReplay)returnToLive();
             if(timeShift!=null){TimeShiftRecorder old=timeShift;timeShift=null;old.close();}
             updateDvrUi();return;
@@ -853,8 +897,9 @@ public final class MainActivity extends Activity {
         if(dvrButton==null)return;
         boolean ready=dvrEnabled&&timeShift!=null&&timeShift.ready()&&!shiftUnavailable;
         if(!ready&&shiftControls!=null&&shiftControls.hasFocus())dvrButton.requestFocus();
-        dvrButton.setText(!dvrEnabled?"DVR: Off":shiftUnavailable?"DVR: Error":ready?"DVR: On":"DVR: Starting");
-        if(shiftControls!=null)shiftControls.setVisibility(ready?View.VISIBLE:View.GONE);
+        String label=!dvrEnabled?"DVR: Off":shiftUnavailable?"DVR: Error":ready?"DVR: On":"DVR: Starting";
+        if(!label.contentEquals(dvrButton.getText()))dvrButton.setText(label);
+        if(shiftControls!=null&&shiftControls.getVisibility()!=(ready?View.VISIBLE:View.GONE))shiftControls.setVisibility(ready?View.VISIBLE:View.GONE);
     }
     private void showLiveOptions(VivintClient.Camera camera){
         if(!"single".equals(screen)||activeCamera!=camera)return;
@@ -909,13 +954,20 @@ public final class MainActivity extends Activity {
         shiftTimeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar b,int value,boolean user){
                 if(!user||timeShift==null||!timeShift.ready())return;
-                long behind=(long)b.getMax()-value;
-                if(behind<=500L){returnToLive();return;}
-                requestReplay(behind,false);
+                queuedShiftBehind=Math.max(0L,(long)b.getMax()-value);
+                shiftStatus.setText("Seeking · "+wallClock(shiftWindowStart()+value));
+                playback.removeCallbacks(commitShiftSeek);
+                if(!shiftTouch)playback.postDelayed(commitShiftSeek,180L);
             }
-            public void onStartTrackingTouch(SeekBar b){}
-            public void onStopTrackingTouch(SeekBar b){}
+            public void onStartTrackingTouch(SeekBar b){shiftTouch=true;playback.removeCallbacks(commitShiftSeek);}
+            public void onStopTrackingTouch(SeekBar b){shiftTouch=false;commitQueuedShift();}
         });
+    }
+    private void cancelShiftSeek(){playback.removeCallbacks(commitShiftSeek);queuedShiftBehind=-1;shiftTouch=false;}
+    private void commitQueuedShift(){
+        long behind=queuedShiftBehind;queuedShiftBehind=-1;
+        if(behind<0||!dvrEnabled||timeShift==null||!timeShift.ready()||!"single".equals(screen))return;
+        if(behind<=500L)returnToLive();else requestReplay(behind,false);
     }
     private void liveConnected(VivintClient.Camera camera,boolean hd,int attempt,boolean frameConfirmed){
         if(!"single".equals(screen)||shiftReplay)return;
@@ -943,23 +995,37 @@ public final class MainActivity extends Activity {
         try{timeShift=new TimeShiftRecorder(this,source,bufferMinutes());}
         catch(Exception|LinkageError e){shiftUnavailable=true;updateDvrUi();return;}
         final TimeShiftRecorder recorder=timeShift;final int id=videoGeneration;
-        playback.post(new Runnable(){public void run(){
-            if(id!=videoGeneration||timeShift!=recorder||!"single".equals(screen))return;
-            if(viewUntil<=System.currentTimeMillis()||sessionUntil<=System.currentTimeMillis()||!vault.exists()){expireView();return;}
-            if(!recorder.healthy()){
-                shiftUnavailable=true;timeShift=null;recorder.close();returnToLive();updateShiftControls();return;
-            }
-            if(shiftReplay&&shiftPlayer!=null){
-                if(pendingShiftBehind>=0)applyPendingShift();
-                if(shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED){
-                    returnToLive();
-                }else if(SystemClock.elapsedRealtime()-shiftStartedAt>20000L&&shiftFirstFrameAt==0){
-                    getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame timed out after 20 seconds").apply();
-                    returnToLive();
+        shiftReportAt=0;playback.post(()->pollShift(recorder,id));
+    }
+    private void pollShift(TimeShiftRecorder recorder,int id){
+        if(id!=videoGeneration||timeShift!=recorder||!"single".equals(screen)||shiftWorker.isShutdown())return;
+        shiftWorker.execute(()->{
+            boolean healthy;
+            try{healthy=recorder.healthy();}catch(RuntimeException error){healthy=false;}
+            final boolean ok=healthy;
+            ui.post(()->{
+                if(id!=videoGeneration||timeShift!=recorder||!"single".equals(screen))return;
+                if(viewUntil<=System.currentTimeMillis()||sessionUntil<=System.currentTimeMillis()||!vault.exists()){expireView();return;}
+                long now=SystemClock.elapsedRealtime();
+                if(!ok||now-shiftReportAt>=5000L||shiftReportAt==0){
+                    shiftReportAt=now;
+                    long playerDuration=shiftPlayer==null?0:Math.max(0,shiftPlayer.getDuration());
+                    getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftBuffer",recorder.report()+" · Player window: "+playbackClock((int)Math.min(Integer.MAX_VALUE,playerDuration))+" · "+(ok?"Active":"Stopped")).apply();
                 }
-            }
-            updateShiftControls();playback.postDelayed(this,1000L);
-        }});
+                if(!ok){
+                    cancelShiftSeek();shiftUnavailable=true;timeShift=null;recorder.close();returnToLive();updateShiftControls();return;
+                }
+                if(shiftReplay&&shiftPlayer!=null){
+                    if(pendingShiftBehind>=0)applyPendingShift();
+                    if(shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED)returnToLive();
+                    else if(SystemClock.elapsedRealtime()-shiftStartedAt>20000L&&shiftFirstFrameAt==0){
+                        getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame timed out after 20 seconds").apply();
+                        returnToLive();
+                    }
+                }
+                updateShiftControls();playback.postDelayed(()->pollShift(recorder,id),1000L);
+            });
+        });
     }
     private long availableShift(){
         if(timeShift==null)return 0;
@@ -978,18 +1044,21 @@ public final class MainActivity extends Activity {
         long available=availableShift(),behind=Math.min(available,behindShift());
         boolean ready=timeShift!=null&&timeShift.ready()&&available>0;
         int max=(int)Math.max(1,Math.min(Integer.MAX_VALUE,available));
-        shiftTimeline.setMax(max);shiftTimeline.setProgress(shiftReplay?(int)Math.max(0,max-behind):max);shiftTimeline.setEnabled(ready);
+        if(!shiftTouch&&queuedShiftBehind<0){if(shiftTimeline.getMax()!=max)shiftTimeline.setMax(max);int progress=shiftReplay?(int)Math.max(0,max-behind):max;if(shiftTimeline.getProgress()!=progress)shiftTimeline.setProgress(progress);}
+        shiftTimeline.setKeyProgressIncrement(10000);shiftTimeline.setEnabled(ready);
         shiftPause.setEnabled(ready);shiftLive.setEnabled(ready);
         playIcon(shiftPause,!(shiftReplay&&shiftPlayer!=null&&!shiftPlayer.getPlayWhenReady()));
         long start=shiftWindowStart(),end=start>0?start+available:0;
-        shiftStartLabel.setText(wallClock(start));shiftEndLabel.setText("LIVE · "+wallClock(System.currentTimeMillis()));
+        shiftStartLabel.setText(wallClock(start));shiftEndLabel.setText("LIVE · "+wallClock(end));
+        if(shiftTouch||queuedShiftBehind>=0)return;
+        String recorded=timeShift==null?"0:00":playbackClock((int)Math.min(Integer.MAX_VALUE,timeShift.availableMs()));
         if(shiftUnavailable)shiftStatus.setText("LIVE · Rewind unavailable");
         else if(shiftReplay){
             String state=pendingShiftBehind>=0?"Loading replay":shiftPlayer!=null&&!shiftPlayer.getPlayWhenReady()?"PAUSED":"REPLAY";
             if(shiftPlayer!=null&&shiftPlayer.getPlaybackState()==androidx.media3.common.Player.STATE_BUFFERING)state="Loading replay";
-            shiftStatus.setText(state+" · "+wallClock(end>0?end-behind:0));
-        }else if(!ready)shiftStatus.setText("LIVE · Building rewind buffer · "+playbackClock((int)available)+" available");
-        else shiftStatus.setText("LIVE");
+            shiftStatus.setText(state+" · "+wallClock(end>0?end-behind:0)+" · "+recorded+" recorded");
+        }else if(!ready)shiftStatus.setText("Preparing rewind");
+        else shiftStatus.setText("LIVE · "+recorded+" available");
     }
     private long shiftWindowStart(){
         if(shiftReplay&&shiftPlayer!=null){androidx.media3.common.Timeline timeline=shiftPlayer.getCurrentTimeline();if(!timeline.isEmpty()){
@@ -1012,16 +1081,18 @@ public final class MainActivity extends Activity {
         if(timeShift==null||!timeShift.ready()||liveVideoFrame==null||notificationOnly)return;
         pendingShiftBehind=Math.max(500L,Math.min(behind,availableShift()));pendingShiftPause=pause;
         if(shiftPlayer!=null){applyPendingShift();updateShiftControls();return;}
-        shiftReplay=true;shiftStartedAt=SystemClock.elapsedRealtime();shiftFirstFrameAt=0;stopLiveVideo();
+        shiftReplay=true;shiftStartedAt=SystemClock.elapsedRealtime();shiftFirstFrameAt=0;status.setText("Loading replay…");stopLiveVideo();
         try{
             androidx.media3.exoplayer.ExoPlayer player=new androidx.media3.exoplayer.ExoPlayer.Builder(this)
-                .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(3000,10000,500,1000).build()).build();
-            shiftPlayer=player;shiftView=new androidx.media3.ui.PlayerView(this);shiftView.setUseController(false);shiftView.setFocusable(false);shiftView.setPlayer(player);
+                .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(2000,8000,250,500).build()).build();
+            shiftPlayer=player;shiftView=new androidx.media3.ui.PlayerView(this);shiftView.setUseController(false);shiftView.setFocusable(false);shiftView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);shiftView.setPlayer(player);
             liveVideoFrame.addView(shiftView,new FrameLayout.LayoutParams(-1,-1));
+            shiftLoading=new ProgressBar(this);shiftLoading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));shiftLoading.setFocusable(false);liveVideoFrame.addView(shiftLoading,new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.CENTER));
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO,true).build());player.setVolume(0);
             player.addListener(new androidx.media3.common.Player.Listener(){
                 @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline,int reason){if(shiftPlayer==player)applyPendingShift();}
-                @Override public void onRenderedFirstFrame(){if(shiftPlayer==player&&shiftFirstFrameAt==0){shiftFirstFrameAt=SystemClock.elapsedRealtime();getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame: "+(shiftFirstFrameAt-shiftStartedAt)+" ms").apply();}}
+                @Override public void onPlaybackStateChanged(int state){if(shiftPlayer==player){if(shiftLoading!=null)shiftLoading.setVisibility(state==androidx.media3.common.Player.STATE_BUFFERING||shiftFirstFrameAt==0?View.VISIBLE:View.GONE);status.setText(state==androidx.media3.common.Player.STATE_BUFFERING||shiftFirstFrameAt==0?"Loading replay…":"Buffered replay · Muted");}}
+                @Override public void onRenderedFirstFrame(){if(shiftPlayer==player&&shiftFirstFrameAt==0){shiftFirstFrameAt=SystemClock.elapsedRealtime();if(shiftLoading!=null)shiftLoading.setVisibility(View.GONE);status.setText("Buffered replay · Muted");getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("shiftTiming","Replay first frame: "+(shiftFirstFrameAt-shiftStartedAt)+" ms").apply();}}
                 @Override public void onPlayerError(androidx.media3.common.PlaybackException error){
                     if(shiftPlayer==player)ui.post(()->{if(shiftPlayer==player){returnToLive();status.setText("Replay interrupted · Returned to live");}});
                 }
@@ -1041,9 +1112,10 @@ public final class MainActivity extends Activity {
         boolean pause=pendingShiftPause;pendingShiftBehind=-1;
         shiftPlayer.seekTo(target);
         if(pause)shiftPlayer.pause();else shiftPlayer.play();
-        status.setText("Buffered replay · Muted");
+        status.setText(shiftFirstFrameAt==0?"Loading replay…":"Buffered replay · Muted");
     }
     private void returnToLive(){
+        cancelShiftSeek();shiftLoading=null;
         boolean wasReplay=shiftReplay;shiftReplay=false;pendingShiftBehind=-1;
         if(shiftPlayer!=null){androidx.media3.exoplayer.ExoPlayer old=shiftPlayer;shiftPlayer=null;if(shiftView!=null)shiftView.setPlayer(null);try{old.release();}catch(RuntimeException ignored){}}
         shiftView=null;
@@ -1293,7 +1365,7 @@ public final class MainActivity extends Activity {
     private void releaseAll(){
         videoGeneration++;playback.removeCallbacksAndMessages(null);ui.removeCallbacks(hideControls);
         clipRequest++;thumbnailGeneration++;activeThumbnailRows.clear();liveEpoch++;
-        dvrEnabled=false;shiftReplay=false;shiftUnavailable=false;shiftStartQueued=false;liveTimingReported=false;pendingShiftBehind=-1;
+        cancelShiftSeek();shiftLoading=null;dvrEnabled=false;shiftReplay=false;shiftUnavailable=false;shiftStartQueued=false;liveTimingReported=false;pendingShiftBehind=-1;
         if(shiftView!=null)shiftView.setPlayer(null);shiftView=null;
         if(shiftPlayer!=null){try{shiftPlayer.release();}catch(RuntimeException ignored){}shiftPlayer=null;}
         if(timeShift!=null){timeShift.close();timeShift=null;}
@@ -1448,7 +1520,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.44",22,WHITE));
+        root.addView(text("VintLens · Version 0.45",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1604,7 +1676,7 @@ public final class MainActivity extends Activity {
     private void showClipDiagnostics(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recording request diagnostics").setMessage(d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")+"\n\nLocal rewind: "+d.getString("shiftTiming","Not tested")+"\n\nLive camera: "+d.getString("liveTiming","Not tested")+"\n\nDashboard cameras:\n"+d.getString("gridTiming","Not tested")).setPositiveButton("Close",null).show();
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recording request diagnostics").setMessage(d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")+"\n\nLocal rewind: "+d.getString("shiftTiming","Not tested")+"\nBuffer: "+d.getString("shiftBuffer","Not tested")+"\n\nLive camera: "+d.getString("liveTiming","Not tested")+"\n\nDashboard cameras:\n"+d.getString("gridTiming","Not tested")).setPositiveButton("Close",null).show();
     }
     private void showNotificationDiagnostics(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
