@@ -366,7 +366,7 @@ public final class AlertService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                 PendingIntent view=open(a.camera,duration);
                 Notification n=new Notification.Builder(this,ALERT_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?"Local motion detected":a.kind))
+                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?("Person seen".equals(a.kind)?"Local person detected":"Local motion detected"):a.kind))
                     .setContentText(a.camera+" · "+a.arm).setContentIntent(view)
                     .addAction(new Notification.Action.Builder(null,"View",view).build())
                     .addAction(new Notification.Action.Builder(null,"Dismiss",dismiss).build())
@@ -695,7 +695,7 @@ public final class AlertService extends Service {
             LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(13);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
             popupCountdown=new TextView(this);popupCountdown.setTextColor(0xffa8bdd0);popupCountdown.setTextSize(11);header.addView(popupCountdown);box.addView(header);
-            TextView detail=new TextView(this);detail.setText((AlertPreferences.isLocalMotion(a)?"Local motion detected":a.kind)+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
+            TextView detail=new TextView(this);detail.setText((AlertPreferences.isLocalMotion(a)?("Person seen".equals(a.kind)?"Local person detected":"Local motion detected"):a.kind)+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
             boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;

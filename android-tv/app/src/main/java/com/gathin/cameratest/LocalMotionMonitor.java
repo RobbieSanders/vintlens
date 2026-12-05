@@ -14,17 +14,24 @@ final class LocalMotionMonitor implements AutoCloseable {
     private final SessionVault vault;
     private final AlertPreferences options;
     private final SharedPreferences diagnostics;
+    static final int WIDTH=320,HEIGHT=180;
     private final LocalMotionDetector detector=new LocalMotionDetector();
+    private final PersonPresence presence=new PersonPresence();
+    private PersonDetector ai;
+    private int[] previousFrame;
+    private String previousMode="",presenceKey="";
+    private boolean previousTest;
+    private long aiRetryAt;
     private TimeShiftRecorder recorder;
     private VivintClient.Camera camera;
     private String session="",lastSegment="",lastReport="";
     private long retryAt,lastAlert;
     private static volatile Sample preview;
     private static final class Sample{
-        final String session;final byte[] data;final long at;
-        Sample(String session,byte[] data){this.session=session;this.data=data.clone();at=SystemClock.elapsedRealtime();}
+        final String session;final int[] data;final long at;
+        Sample(String session,int[] data){this.session=session;this.data=data.clone();at=SystemClock.elapsedRealtime();}
     }
-    static byte[] testSample(String session){Sample p=preview;return p!=null&&p.session.equals(session)&&SystemClock.elapsedRealtime()-p.at<15000&&MainActivity.motionTestActive()?p.data.clone():null;}
+    static int[] testSample(String session){Sample p=preview;return p!=null&&p.session.equals(session)&&SystemClock.elapsedRealtime()-p.at<15000&&MainActivity.motionTestActive()?p.data.clone():null;}
     static void clearTestSample(){preview=null;}
     LocalMotionMonitor(Context context,SessionVault vault,AlertPreferences options){
         this.context=context.getApplicationContext();this.vault=vault;this.options=options;
@@ -41,11 +48,19 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(!test)clearTestSample();
         if(key.isEmpty()){pause("Off · No camera selected");return null;}
         if(!blocked.isEmpty()){pause("Paused · "+blocked);return null;}
+        String mode=options.localDetectionMode();boolean personMode="AI person".equals(mode);
+        String identity=marker+":"+key;
+        if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest){presence.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;lastAlert=0;}
+        if(!personMode&&ai!=null){ai.close();ai=null;}
         String arm=arms.get(key);
-        boolean eligibleArm=arm!=null&&now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L)&&SecurityPolicy.permitted("Motion detected",arm,options.get("stay",true),options.get("away",true),options.get("disarmed",false),false,false,true,false);
+        boolean eligibleArm=arm!=null&&now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L)&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",arm,options.get("stay",true),options.get("away",true),options.get("disarmed",false),false,false,true,true);
         String suppression=options.get("dnd",false)?"Do not disturb enabled":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
         if(!test&&!suppression.isEmpty()){pause("Paused · "+suppression);return null;}
         if(camera!=null&&(!key.equals(camera.key)||!marker.equals(session)))pause("Camera selection changed");
+        if(personMode&&ai==null){
+            if(now<aiRetryAt){report("AI model unavailable · Retrying shortly");return null;}
+            try{ai=new PersonDetector(context);error("None");}catch(Exception|LinkageError e){error("AI initialization failed ("+e.getClass().getSimpleName()+")");aiRetryAt=now+30000L;pause("AI model unavailable · Basic motion can be selected in Settings");return null;}
+        }
         if(recorder==null){
             if(now<retryAt){report("Retrying camera in "+((retryAt-now+999)/1000)+"s");return null;}
             try{
@@ -66,30 +81,52 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(latest==null){report("Waiting for first complete segment · "+recorder.report());return null;}
         if(latest.getName().equals(lastSegment))return null;
         lastSegment=latest.getName();
-        List<byte[]> frames=sample(latest);
+        if(System.currentTimeMillis()-latest.lastModified()>30000L){error("Completed segment is more than 30 seconds old");pause("Stale recording · Reconnecting");retryAt=now+1000L;return null;}
+        List<int[]> frames=sample(latest);
         if(frames.isEmpty()){
             diagnostics.edit().putLong("motionDecodeFailures",diagnostics.getLong("motionDecodeFailures",0)+1).apply();
             error("Both Android video decoding methods returned no frame");report("Segment received · Frame decoding failed");return null;
         }
         if(!current(marker,key)){pause("Session or camera changed during decoding");return null;}
-        int threshold="High".equals(options.prefs.getString("localMotionSensitivity","Normal"))?4:"Low".equals(options.prefs.getString("localMotionSensitivity","Normal"))?15:8;
-        boolean motion=false;int peak=0;
-        for(byte[] frame:frames){motion|=detector.update(frame,threshold);peak=Math.max(peak,detector.score());}
+        String sensitivity=options.prefs.getString("localMotionSensitivity","Normal");
+        int threshold=personMode?("High".equals(sensitivity)?40:"Low".equals(sensitivity)?70:55):("High".equals(sensitivity)?4:"Low".equals(sensitivity)?15:8);
+        boolean detected=false;int peak=0,people=0,unique=0,repeated=0;long inference=0;
+        int[] display=frames.get(frames.size()-1);PersonDetector.Result best=null;
+        try{
+            for(int[] frame:frames){
+                if(!current(marker,key)){pause("Session or camera changed during analysis");return null;}
+                if(Arrays.equals(previousFrame,frame)){repeated++;continue;}
+                previousFrame=frame.clone();unique++;
+                if(personMode){
+                    PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f);
+                    inference=result.elapsedMs;
+                    if(best==null||result.confidence>=best.confidence){best=result;display=frame;people=result.boxes.size();}
+                    peak=Math.max(peak,result.confidence);
+                    boolean entered=presence.observe(!result.boxes.isEmpty(),SystemClock.elapsedRealtime());
+                    detected|=entered;
+                }else{
+                    byte[] luminance=new byte[frame.length];for(int i=0;i<frame.length;i++){int p=frame[i];luminance[i]=(byte)((77*((p>>16)&255)+150*((p>>8)&255)+29*(p&255))>>8);}
+                    detected|=detector.update(luminance,threshold);peak=Math.max(peak,detector.score());
+                }
+            }
+        }catch(Exception|LinkageError e){error("AI inference failed ("+e.getClass().getSimpleName()+")");if(ai!=null){ai.close();ai=null;}aiRetryAt=now+30000L;pause("AI inference unavailable · Try basic motion");return null;}
+        if(unique==0){peak=diagnostics.getInt("motionScore",0);people=diagnostics.getInt("personCount",0);}
         long wall=System.currentTimeMillis();
-        SharedPreferences.Editor info=diagnostics.edit().putLong("motionFrames",diagnostics.getLong("motionFrames",0)+frames.size()).putLong("motionLastFrame",wall).putInt("motionScore",peak).putInt("motionThreshold",threshold);
-        if(motion)info.putLong("motionLastMovement",wall).putLong("motionDetections",diagnostics.getLong("motionDetections",0)+1);
+        SharedPreferences.Editor info=diagnostics.edit().putLong("motionFrames",diagnostics.getLong("motionFrames",0)+frames.size()).putLong("motionUniqueFrames",diagnostics.getLong("motionUniqueFrames",0)+unique).putLong("motionDuplicateFrames",diagnostics.getLong("motionDuplicateFrames",0)+repeated).putLong("motionLastFrame",wall).putInt("motionScore",peak).putInt("motionThreshold",threshold).putInt("personCount",personMode?people:0);
+        if(unique>0&&personMode)info.putLong("personInferenceMs",inference);
+        if(detected)info.putLong("motionLastMovement",wall).putLong("motionDetections",diagnostics.getLong("motionDetections",0)+1);
         info.apply();
-        if(test&&MainActivity.motionTestActive())preview=new Sample(marker,frames.get(frames.size()-1));
-        report("Monitoring "+camera.name+" · "+frames.size()+" frame(s) per latest segment");
-        if(test){if(motion)decision("Test movement detected"+(suppression.isEmpty()?" · Test mode, no popup":" · Normal alerts blocked: "+suppression));return null;}
-        if(!motion)return null;
-        if(lastAlert!=0&&now-lastAlert<60000L){decision("Movement detected · 60-second cooldown");return null;}
-        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,"Motion detected",arm,wall);
-        if(!options.localMotionMatches(event,marker)){decision("Movement detected · Notification preferences blocked alert");return null;}
-        lastAlert=now;decision("Movement detected · Submitting local notification");return event;
+        if(test&&MainActivity.motionTestActive()&&(unique>0||preview==null)){if(personMode&&best!=null)display=best.annotate(display,WIDTH,HEIGHT);preview=new Sample(marker,display);}
+        report(unique==0?"Repeated image content · Waiting for a changed frame":"Monitoring "+camera.name+" · "+mode+" · "+unique+" unique frame(s)");
+        if(test){if(detected)decision((personMode?"Test person detected":"Test movement detected")+(suppression.isEmpty()?" · Test mode, no popup":" · Normal alerts blocked: "+suppression));return null;}
+        if(!detected)return null;
+        if(!personMode&&lastAlert!=0&&now-lastAlert<60000L){decision("Movement detected · 60-second cooldown");return null;}
+        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?"Person seen":"Motion detected",arm,wall);
+        if(!options.localMotionMatches(event,marker)){decision("Detection · Notification preferences blocked alert");return null;}
+        lastAlert=now;decision((personMode?"Person detected":"Movement detected")+" · Submitting local notification");return event;
     }
-    private List<byte[]> sample(File file){
-        List<byte[]> frames=decodeSegment(file);
+    private List<int[]> sample(File file){
+        List<int[]> frames=decodeSegment(file);
         if(!frames.isEmpty())return frames;
         MediaMetadataRetriever r=new MediaMetadataRetriever();
         try{
@@ -97,20 +134,18 @@ final class LocalMotionMonitor implements AutoCloseable {
             for(long at:new long[]{0,1000000,2000000}){
                 Bitmap bitmap=null,scaled=null;
                 try{
-                    bitmap=Build.VERSION.SDK_INT>=27?r.getScaledFrameAtTime(at,MediaMetadataRetriever.OPTION_CLOSEST,64,36):r.getFrameAtTime(at,MediaMetadataRetriever.OPTION_CLOSEST);
+                    bitmap=Build.VERSION.SDK_INT>=27?r.getScaledFrameAtTime(at,MediaMetadataRetriever.OPTION_CLOSEST,WIDTH,HEIGHT):r.getFrameAtTime(at,MediaMetadataRetriever.OPTION_CLOSEST);
                     if(bitmap==null)continue;
-                    scaled=Bitmap.createScaledBitmap(bitmap,64,36,true);
-                    int[] pixels=new int[64*36];scaled.getPixels(pixels,0,64,0,0,64,36);
-                    byte[] y=new byte[pixels.length];
-                    for(int i=0;i<pixels.length;i++){int p=pixels[i];y[i]=(byte)((77*((p>>16)&255)+150*((p>>8)&255)+29*(p&255))>>8);}
-                    frames.add(y);
+                    scaled=Bitmap.createScaledBitmap(bitmap,WIDTH,HEIGHT,true);
+                    int[] pixels=new int[WIDTH*HEIGHT];scaled.getPixels(pixels,0,WIDTH,0,0,WIDTH,HEIGHT);
+                    frames.add(pixels);
                 }finally{if(scaled!=null&&scaled!=bitmap)scaled.recycle();if(bitmap!=null)bitmap.recycle();}
             }
         }catch(Exception|LinkageError ignored){}finally{try{r.release();}catch(Exception ignored){}}
         return frames;
     }
-    private List<byte[]> decodeSegment(File file){
-        ArrayList<byte[]> frames=new ArrayList<>();
+    private List<int[]> decodeSegment(File file){
+        ArrayList<int[]> frames=new ArrayList<>();
         MediaExtractor extractor=new MediaExtractor();MediaCodec codec=null;
         try{
             extractor.setDataSource(file.getAbsolutePath());
@@ -125,7 +160,7 @@ final class LocalMotionMonitor implements AutoCloseable {
             codec=MediaCodec.createDecoderByType(mime);codec.configure(format,null,null,0);codec.start();
             MediaCodec.BufferInfo out=new MediaCodec.BufferInfo();
             boolean inputDone=false,outputDone=false;long deadline=SystemClock.elapsedRealtime()+2200L,last=Long.MIN_VALUE;
-            while(!outputDone&&frames.size()<5&&SystemClock.elapsedRealtime()<deadline&&!Thread.currentThread().isInterrupted()){
+            while(!outputDone&&frames.size()<3&&SystemClock.elapsedRealtime()<deadline&&!Thread.currentThread().isInterrupted()){
                 if(!inputDone){
                     int index=codec.dequeueInputBuffer(5000);
                     if(index>=0){ByteBuffer input=codec.getInputBuffer(index);if(input==null)break;input.clear();int size=extractor.readSampleData(input,0);
@@ -135,17 +170,20 @@ final class LocalMotionMonitor implements AutoCloseable {
                 int index=codec.dequeueOutputBuffer(out,5000);
                 if(index>=0){
                     try{
-                        if(out.size>0&&(last==Long.MIN_VALUE||out.presentationTimeUs-last>=500000L)){
+                        if(out.size>0&&(last==Long.MIN_VALUE||out.presentationTimeUs-last>=1000000L)){
                             android.media.Image image=codec.getOutputImage(index);
                             if(image!=null)try{
-                                android.media.Image.Plane plane=image.getPlanes()[0];ByteBuffer buffer=plane.getBuffer();android.graphics.Rect crop=image.getCropRect();
-                                byte[] luminance=new byte[64*36];int base=buffer.position();
-                                for(int y=0;y<36;y++)for(int x=0;x<64;x++){
-                                    int offset=base+(crop.top+y*crop.height()/36)*plane.getRowStride()+(crop.left+x*crop.width()/64)*plane.getPixelStride();
-                                    if(offset<base||offset>=buffer.limit())throw new IllegalStateException("Invalid decoder plane");
-                                    luminance[y*64+x]=buffer.get(offset);
+                                android.media.Image.Plane[] planes=image.getPlanes();android.graphics.Rect crop=image.getCropRect();
+                                if(planes.length<3)throw new IllegalStateException("Missing YUV planes");
+                                ByteBuffer yb=planes[0].getBuffer(),ub=planes[1].getBuffer(),vb=planes[2].getBuffer();
+                                int[] pixels=new int[WIDTH*HEIGHT];
+                                for(int y=0;y<HEIGHT;y++)for(int x=0;x<WIDTH;x++){
+                                    int sx=crop.left+x*crop.width()/WIDTH,sy=crop.top+y*crop.height()/HEIGHT;
+                                    int l=readPlane(planes[0],yb,sx,sy),u=readPlane(planes[1],ub,sx/2,sy/2)-128,v=readPlane(planes[2],vb,sx/2,sy/2)-128;
+                                    int yy=Math.max(0,l-16)*298;
+                                    pixels[y*WIDTH+x]=0xff000000|(clamp((yy+409*v+128)>>8)<<16)|(clamp((yy-100*u-208*v+128)>>8)<<8)|clamp((yy+516*u+128)>>8);
                                 }
-                                frames.add(luminance);last=out.presentationTimeUs;
+                                frames.add(pixels);last=out.presentationTimeUs;
                             }finally{image.close();}
                         }
                         outputDone=(out.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
@@ -158,9 +196,11 @@ final class LocalMotionMonitor implements AutoCloseable {
         }
         return frames;
     }
+    private static int readPlane(android.media.Image.Plane plane,ByteBuffer buffer,int x,int y){int i=buffer.position()+y*plane.getRowStride()+x*plane.getPixelStride();if(i<buffer.position()||i>=buffer.limit())throw new IllegalStateException("Invalid decoder plane");return buffer.get(i)&255;}
+    private static int clamp(int value){return Math.max(0,Math.min(255,value));}
     void pause(String reason){
         if(recorder!=null){recorder.close();recorder=null;}
-        camera=null;session="";lastSegment="";detector.reset();clearTestSample();report(reason);
+        camera=null;session="";lastSegment="";detector.reset();previousFrame=null;presence.pause();clearTestSample();report(reason);
     }
-    @Override public void close(){pause("Stopped");}
+    @Override public void close(){pause("Stopped");presence.reset();if(ai!=null){ai.close();ai=null;}}
 }
