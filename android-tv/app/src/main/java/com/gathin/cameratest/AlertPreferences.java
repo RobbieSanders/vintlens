@@ -49,6 +49,14 @@ final class AlertPreferences {
         java.util.Calendar c=java.util.Calendar.getInstance();
         return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
     }
+    boolean localDetectionEnabled(){return get("localDetectionEnabled51",true);}
+    int localQuietStart(){return prefs.getInt("localQuietStart51",22*60);}
+    int localQuietEnd(){return prefs.getInt("localQuietEnd51",7*60);}
+    boolean localQuietNow(){
+        java.util.Calendar now=java.util.Calendar.getInstance();
+        return get("localQuiet51",false)&&AlertExtras.quiet(now.get(java.util.Calendar.HOUR_OF_DAY)*60+now.get(java.util.Calendar.MINUTE),localQuietStart(),localQuietEnd());
+    }
+    String localPreviewMode(){String p=prefs.getString("localPreview51","Snapshot");return "Recorded video".equals(p)||"Text only".equals(p)?p:"Snapshot";}
     String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode50","Basic motion"))?"AI person":"Basic motion";}
     static boolean isLocalMotion(VivintClient.Alert a){return a!=null&&a.key.contains(":local-motion:");}
     String localMotionCamera(String session){
@@ -57,7 +65,7 @@ final class AlertPreferences {
     void setLocalMotionCamera(String key,String session){prefs.edit().putString("localMotionCamera",key).putString("localMotionSession",AlertExtras.hash(session)).apply();}
     boolean localMotionMatches(VivintClient.Alert a,String session){
         String selected=localMotionCamera(session);
-        return isLocalMotion(a)&&!selected.isEmpty()&&a.key.startsWith(selected+":local-motion:")&&matches(a);
+        return localDetectionEnabled()&&!localQuietNow()&&isLocalMotion(a)&&!selected.isEmpty()&&a.key.startsWith(selected+":local-motion:")&&matches(a);
     }
     boolean matches(VivintClient.Alert a){
         if(get("dnd",false)||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;

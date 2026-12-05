@@ -1451,7 +1451,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);shell.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(12),dp(5),dp(12),dp(8));content.setBackground(glass());scroll.addView(content);
         Button chosen=null;
-        for(String category:new String[]{"Cameras","Appearance","Security","Notifications","Storage","Diagnostics","Account","About"}){
+        for(String category:new String[]{"Cameras","Playback","Security","Notifications","Local detection","Popups","Diagnostics","Account"}){
             Button b=makeButton((settingsCategory.equals(category)?"●  ":"")+category,()->{settingsCategory=category;showSettings();});
             b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(37));bp.bottomMargin=dp(3);nav.addView(b,bp);
             if(settingsCategory.equals(category))chosen=b;
@@ -1462,13 +1462,18 @@ public final class MainActivity extends Activity {
             case "Cameras":
                 button("Refresh cameras ("+allCameras.size()+" found)",this::refreshCameras);
                 button("Organize cameras / layout",this::showManage);
-                root.addView(text("Single-camera quality is remembered when video frames are confirmed.",14,MUTED));
+                toggle("Activity event thumbnails","activityThumbnails",true,null);
+                root.addView(text("Single-camera quality choices are remembered. SD is the default.",14,MUTED));
                 break;
-            case "Appearance":
+            case "Playback":
+                section("Live viewing");
                 toggleSecurity("Keep screen awake on live cameras","keepAwake",true);
                 toggleSecurity("Float controls over video","floatingControls",false);
                 toggle("Low-memory mode (single camera dashboard)","lowMemory",false,()->{gridPage=0;});
-                root.addView(text("Off keeps controls below the footage. On overlays them on the picture. Hide controls expands the video.",14,MUTED));
+                root.addView(text("Float controls places controls over the video instead of below it.",14,MUTED));
+                section("Local DVR");
+                button("Rewind retention: "+bufferMinutes()+" minutes",this::chooseBufferDuration);
+                root.addView(text("Enable DVR from a camera page. Buffered live viewing is muted and delayed. Local footage clears when leaving the camera.",13,MUTED));
                 break;
             case "Security":
                 String mode=pinMode();
@@ -1504,26 +1509,10 @@ public final class MainActivity extends Activity {
                 toggle("People detected","person",alerts.get("motion",false),null);
                 toggle("People lingering","linger",true,null);
                 toggle("Other motion","motion",false,null);
-                section("Local indoor detection · Experimental");
-                button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Local detection mode","localDetectionMode50",new String[]{"Basic motion","AI person"}));
-                root.addView(text("AI is optional. Uses the same offline person model in a separate process. If it fails, basic motion is restored; select AI again to retry.",13,MUTED));
-                button("Local motion camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
-                button("Local motion sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Local motion sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High"}));
-                button("Local motion status / Live test",this::showLocalMotionTest);
-                root.addView(text("Choose one indoor camera to opt in. Uses a temporary muted SD buffer and on-device AI person detection or basic motion analysis while the TV is awake, another app is open or settings are displayed. Pauses during camera playback. Test mode analyzes frames without sending alerts. Normal alerts respect PIN authorization, quiet hours and alarm mode settings. No clips are uploaded. Select Off to disable.",13,MUTED));
                 section("When to notify");
                 toggle("Home / Armed Stay","stay",true,null);
                 toggle("Away / Armed Away","away",true,null);
                 toggle("Disarmed","disarmed",false,null);
-                section("On-screen alerts");
-                toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
-                button("Preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
-                root.addView(text("Recorded video shows what happened; live video shows what is happening now. If a recording is unavailable, a snapshot or live video may be shown. A valid remembered PIN is required for camera imagery.",13,MUTED));
-                toggle("Hands-free popup","passivePopup",false,null);
-                root.addView(text("Off: Dismiss and View live buttons. On: closes automatically without taking remote focus.",13,MUTED));
-                button("Position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
-                button("Size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
-                button("Display for: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
                 section("Quiet hours");
                 Switch quiet=new Switch(this);quiet.setText("Schedule quiet hours");quiet.setTextSize(16);quiet.setTextColor(WHITE);quiet.setPadding(dp(10),dp(4),dp(10),dp(4));quiet.setBackground(focusBackground());quiet.setChecked(alerts.get("quietEnabled",false));quiet.setFocusable(true);
                 LinearLayout.LayoutParams quietParams=new LinearLayout.LayoutParams(-1,dp(46));quietParams.topMargin=dp(6);root.addView(quiet,quietParams);
@@ -1536,21 +1525,46 @@ public final class MainActivity extends Activity {
                 quiet.setOnCheckedChangeListener((v,on)->{alerts.put("quietEnabled",on);schedule.setVisibility(on?View.VISIBLE:View.GONE);});
                 section("Manage alerts");
                 button("Notification history",this::showAlertHistory);
+                button("Popup appearance & tests",()->{settingsCategory="Popups";showSettings();});
+                break;
+            case "Local detection":
+                section("Monitoring");
+                toggle("Enable local detection","localDetectionEnabled51",true,this::showSettings);
+                button("Camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
+                if(alerts.localDetectionEnabled()){
+                    button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Detection mode","localDetectionMode50",new String[]{"Basic motion","AI person"}));
+                    button("Sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High","Very high"}));
+                    button("Live detection test",this::showLocalMotionTest);
+                    section("Local event preview");
+                    button("Preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview51",new String[]{"Snapshot","Recorded video","Text only"}));
+                    root.addView(text("Snapshot shows the actual detection frame. Recorded video plays the completed segment containing it, then shows the snapshot. No extra camera connection.",13,MUTED));
+                }
+                section("Pause schedule");
+                toggle("Pause local detection during scheduled hours","localQuiet51",false,this::showSettings);
+                if(alerts.get("localQuiet51",false)){
+                    button("Pause at "+minuteLabel(alerts.localQuietStart()),()->chooseLocalQuietTime(true));
+                    button("Resume at "+minuteLabel(alerts.localQuietEnd()),()->chooseLocalQuietTime(false));
+                }
+                root.addView(text("Turning detection off or scheduling a pause stops local camera analysis without changing Vivint alerts. Your camera selection is saved. Normal alerts still follow notification and PIN settings.",13,MUTED));
+                break;
+            case "Popups":
+                section("Appearance & controls");
+                toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
+                button("Vivint event preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
+                root.addView(text("Recorded video shows what happened; live video shows what is happening now. If a recording is unavailable, a snapshot or live video may be shown. A valid remembered PIN is required for camera imagery.",13,MUTED));
+                toggle("Hands-free popup","passivePopup",false,null);
+                root.addView(text("Off: Dismiss and View live buttons. On: closes automatically without taking remote focus.",13,MUTED));
+                button("Position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
+                button("Size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
+                button("Display for: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
+                section("Test & permissions");
                 button("Test notification",this::testNotification);
                 if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))button("Allow popups over other apps",this::openOverlaySettings);
-                button("Troubleshooting",()->{settingsCategory="Diagnostics";showSettings();});
-                break;
-            case "Storage":
-                button("Camera recording & storage health",this::showRecordingDiagnostics);
-                toggle("Activity event thumbnails","activityThumbnails",true,null);
-                button("Local DVR retention: "+bufferMinutes()+" minutes",this::chooseBufferDuration);
-                root.addView(text("Use the DVR On/Off button for one continuous muted buffered stream. Live viewing is delayed in DVR mode; turn DVR off for direct live video and audio. The local buffer is deleted when leaving the camera. Native Vivint DVR history is not included.",14,MUTED));
                 break;
             case "Diagnostics":
                 section("Notifications & playback");
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 button("Recording request diagnostics",this::showClipDiagnostics);
-                button("Notification history",this::showAlertHistory);
                 section("Notification troubleshooting");
                 toggle("Use software decoder for live previews","softwarePreview",false,null);
                 toggle("Reduce live preview buffering","fastPreviewBuffer",false,null);
@@ -1574,14 +1588,15 @@ public final class MainActivity extends Activity {
             case "Account":
                 long days=Math.max(1,(sessionUntil-System.currentTimeMillis()+86399999L)/86400000L);
                 root.addView(text("Full Vivint sign-in expires in "+days+" day(s).",16,ACCENT));
-                button("Forget session / Sign out",this::confirmSignOut);break;
+                button("Forget session / Sign out",this::confirmSignOut);
+                section("About");renderAbout();break;
             default:renderAbout();
 
         }
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.50",22,WHITE));
+        root.addView(text("VintLens · Version 0.51",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1669,7 +1684,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():"localPreview51".equals(key)?alerts.localPreviewMode():alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1697,10 +1712,12 @@ public final class MainActivity extends Activity {
             SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
             String state=d.getString("localMotion","Starting");
             long frames=d.getLong("motionFrames",0),last=d.getLong("motionLastFrame",0),movement=d.getLong("motionLastMovement",0);
-            int score=d.getInt("motionScore",0),threshold=d.getInt("motionThreshold",0);
             boolean ai="AI person".equals(alerts.localDetectionMode());
+            String prefix=ai?"ai51":"basic51";
+            int score=d.getInt(prefix+"Score",0),threshold=d.getInt(prefix+"Threshold",0);
+            movement=d.getLong(prefix+"Last",0);
             meter.setProgress(score);
-            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\nPeople: "+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\nDetections: "+d.getLong("motionDetections",0)+" · Notifications: "+d.getLong("motionDelivered",0)+"\nLast result: "+d.getString("motionDecision","None")+"\nLast error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started"));
+            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\nPeople: "+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest person confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nLast error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started"));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
             if(frame!=null){
                 android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);
@@ -1741,6 +1758,14 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).show();
     }
     private String minuteLabel(int minute){return String.format(java.util.Locale.US,"%02d:%02d",minute/60,minute%60);}
+    private void chooseLocalQuietTime(boolean start){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        int value=start?alerts.localQuietStart():alerts.localQuietEnd();
+        protectedDialog=new android.app.TimePickerDialog(this,(view,h,m)->{
+            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.setMinute(start?"localQuietStart51":"localQuietEnd51",h*60+m);showSettings();}
+        },value/60,value%60,true);
+        protectedDialog.show();
+    }
     private void chooseQuietTime(boolean start){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         int value=start?alerts.quietStart():alerts.quietEnd();

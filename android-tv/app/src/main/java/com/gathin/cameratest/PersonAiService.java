@@ -54,8 +54,17 @@ public final class PersonAiService extends Service {
             initialize();
             long started=SystemClock.elapsedRealtime();
             input.clear();
-            for(int y=0;y<inputHeight;y++)for(int x=0;x<inputWidth;x++){
-                int p=pixels[(y*height/inputHeight)*width+x*width/inputWidth];input.put((byte)(p>>16));input.put((byte)(p>>8));input.put((byte)p);
+            for(int y=0;y<inputHeight;y++){
+                float sy=y*(height-1f)/(inputHeight-1f);int y0=(int)sy,y1=Math.min(height-1,y0+1);float fy=sy-y0;
+                for(int x=0;x<inputWidth;x++){
+                    float sx=x*(width-1f)/(inputWidth-1f);int x0=(int)sx,x1=Math.min(width-1,x0+1);float fx=sx-x0;
+                    int p00=pixels[y0*width+x0],p01=pixels[y0*width+x1],p10=pixels[y1*width+x0],p11=pixels[y1*width+x1];
+                    for(int shift=16;shift>=0;shift-=8){
+                        float top=((p00>>shift)&255)*(1-fx)+((p01>>shift)&255)*fx;
+                        float bottom=((p10>>shift)&255)*(1-fx)+((p11>>shift)&255)*fx;
+                        input.put((byte)Math.round(top*(1-fy)+bottom*fy));
+                    }
+                }
             }
             input.rewind();
             float[][][] boxes=new float[1][maxResults][4];float[][] category=new float[1][maxResults],confidence=new float[1][maxResults];float[] number=new float[1];
