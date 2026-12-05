@@ -23,7 +23,13 @@ import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
     static volatile boolean visible=false;
-    private static java.lang.ref.WeakReference<MainActivity> foreground=new java.lang.ref.WeakReference<>(null);
+    private static volatile java.lang.ref.WeakReference<MainActivity> foreground=new java.lang.ref.WeakReference<>(null);
+    static boolean motionSettingsAllowed(){
+        MainActivity a=foreground.get();
+        return visible&&a!=null&&!a.stopped&&"settings".equals(a.screen)&&a.sessionUntil>System.currentTimeMillis()&&a.viewUntil>System.currentTimeMillis()&&a.settingsUntil>SystemClock.elapsedRealtime();
+    }
+    static boolean motionTestActive(){MainActivity a=foreground.get();return motionSettingsAllowed()&&a!=null&&a.motionTestOpen;}
+    static boolean motionForegroundAllowed(){return !visible||motionSettingsAllowed();}
     static boolean foregroundAlertAllowed(){
         MainActivity a=foreground.get();
         if(a==null||!visible||a.stopped||a.isFinishing()||a.isDestroyed()||!a.unlockedScreen()
@@ -148,17 +154,21 @@ public final class MainActivity extends Activity {
     private VivintClient pending;
     private LinearLayout root;
     private TextView status;
-    private String screen="entry", targetCamera;
+    private volatile String screen="entry";
+    private String targetCamera;
+    private volatile boolean motionTestOpen;
     private volatile int generation=0;
     private int videoGeneration=0;
-    private boolean busy=false, stopped=false;
-    private long sessionUntil=0,viewUntil=0,settingsUntil=0;
+    private boolean busy=false;
+    private volatile boolean stopped=false;
+    private volatile long sessionUntil=0,viewUntil=0,settingsUntil=0;
     private boolean notificationEntry=false,notificationOnly=false;
     private String settingsCategory="Cameras";
     private BroadcastReceiver screenOff;
     private final Runnable idle=()->{if(alerts.get("idleLock",false)&&!notificationOnly)lock("Camera access locked.");else expireView();};
     private android.app.AlertDialog protectedDialog;
     private void closeProtectedDialog(){
+        motionTestOpen=false;
         if(protectedDialog!=null){protectedDialog.dismiss();protectedDialog=null;}
     }
     private final Runnable settingsExpiry=()->{
@@ -1497,8 +1507,8 @@ public final class MainActivity extends Activity {
                 section("Local indoor motion · Experimental");
                 button("Local motion camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
                 button("Local motion sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Local motion sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High"}));
-                button("Local motion status",()->new android.app.AlertDialog.Builder(this).setTitle("Local motion status").setMessage(getSharedPreferences("alert_diagnostics",MODE_PRIVATE).getString("localMotion","Not started")).setPositiveButton("Close",null).show());
-                root.addView(text("Choose one indoor camera to opt in. Uses a temporary muted SD buffer and local frame analysis while the TV is awake and another app is open. Respects PIN authorization, quiet hours and alarm mode settings. No clips are uploaded. Select Off to disable.",13,MUTED));
+                button("Local motion status / Live test",this::showLocalMotionTest);
+                root.addView(text("Choose one indoor camera to opt in. Uses a temporary muted SD buffer and local frame analysis while the TV is awake, another app is open or settings are displayed. Pauses during camera playback. Test mode analyzes frames without sending alerts. Normal alerts respect PIN authorization, quiet hours and alarm mode settings. No clips are uploaded. Select Off to disable.",13,MUTED));
                 section("When to notify");
                 toggle("Home / Armed Stay","stay",true,null);
                 toggle("Away / Armed Away","away",true,null);
@@ -1569,7 +1579,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.47",22,WHITE));
+        root.addView(text("VintLens · Version 0.48",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1657,7 +1667,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1665,6 +1675,38 @@ public final class MainActivity extends Activity {
                 d.dismiss();showSettings();
             }else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
+    }
+    private void showLocalMotionTest(){
+        if(!motionSettingsAllowed())return;
+        if(!alerts.enabled()||alerts.localMotionCamera(vault.sessionMarker()).isEmpty()){
+            status.setText("Enable camera notifications and select a local motion camera first.");return;
+        }
+        closeProtectedDialog();motionTestOpen=true;AlertService.start(this);
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(12),dp(20),dp(12));
+        ImageView sample=new ImageView(this);sample.setScaleType(ImageView.ScaleType.FIT_CENTER);sample.setContentDescription("Latest locally analyzed low-resolution sample");panel.addView(sample,new LinearLayout.LayoutParams(-1,dp(112)));
+        TextView details=text("Starting frame analysis…",15,WHITE);panel.addView(details,new LinearLayout.LayoutParams(-1,-2));
+        ProgressBar meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);meter.setMax(100);meter.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));panel.addView(meter,new LinearLayout.LayoutParams(-1,dp(12)));
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Local motion test · "+localMotionLabel()).setView(scroll).setPositiveButton("Close",null).create();
+        protectedDialog=dialog;
+        final Runnable[] ticker=new Runnable[1];
+        ticker[0]=()->{
+            if(!dialog.isShowing()||!motionTestActive()){if(dialog.isShowing())dialog.dismiss();return;}
+            SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
+            String state=d.getString("localMotion","Starting");
+            long frames=d.getLong("motionFrames",0),last=d.getLong("motionLastFrame",0),movement=d.getLong("motionLastMovement",0);
+            int score=d.getInt("motionScore",0),threshold=d.getInt("motionThreshold",0);
+            meter.setProgress(score);
+            details.setText(state+"\nFrames analyzed: "+frames+" · Decode failures: "+d.getLong("motionDecodeFailures",0)+"\nMovement: "+score+"% · Threshold: "+threshold+"%\nLast frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast movement: "+(movement==0?"None":EventTimestamp.display(movement))+"\nDetections: "+d.getLong("motionDetections",0)+" · Notifications submitted: "+d.getLong("motionDelivered",0)+"\nLast result: "+d.getString("motionDecision","None")+"\nLast error: "+d.getString("motionLastError","None"));
+            byte[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
+            if(frame!=null){
+                int[] pixels=new int[frame.length];for(int i=0;i<pixels.length;i++){int v=frame[i]&255;pixels[i]=Color.rgb(v,v,v);}
+                android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(pixels,64,36,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);
+            }else sample.setImageDrawable(null);
+            ui.postDelayed(ticker[0],1000L);
+        };
+        dialog.setOnDismissListener(d->{motionTestOpen=false;LocalMotionMonitor.clearTestSample();ui.removeCallbacks(ticker[0]);sample.setImageDrawable(null);if(protectedDialog==dialog)protectedDialog=null;});
+        dialog.show();ui.post(ticker[0]);
     }
     private String localMotionLabel(){
         String selected=alerts.localMotionCamera(vault.sessionMarker());

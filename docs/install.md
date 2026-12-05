@@ -5,7 +5,7 @@ The Android build requires Android 8.0+ and compatible local Vivint RTSP streams
 On a supported Android TV, transfer the extracted APK and permit installation from your chosen installer if prompted. Or use ADB from a trusted device:
 
 ```sh
-adb install -r VintLens-v0.47.apk
+adb install -r VintLens-v0.48.apk
 adb shell am start -n com.gathin.cameratest/.MainActivity
 ```
 

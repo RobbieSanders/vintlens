@@ -33,6 +33,7 @@ public final class AlertService extends Service {
     private volatile LocalMotionMonitor localMotion;
     private volatile Map<String,String> localArms=Collections.emptyMap();
     private volatile long localArmsAt;
+    private volatile String localArmsSession="";
     private AlertExtras extras;
     private int failedPolls;
     private volatile RealtimeSubscriber realtime;
@@ -171,17 +172,29 @@ public final class AlertService extends Service {
         }
         return options.enabled()?START_STICKY:START_NOT_STICKY;
     }
+    private String motionBlock(){
+        if(!running||!options.enabled())return "Notifications disabled";
+        if(!awake())return "TV asleep or locked";
+        if(!vault.usable())return "Vivint session expired";
+        if(!MainActivity.motionForegroundAllowed())return "Camera playback or protected screen open";
+        if(!previewAuthorized())return "Camera PIN authorization required";
+        if(options.get("lowMemory",false)&&!MainActivity.motionTestActive())return "Low-memory mode enabled";
+        if(activeAlert!=null&&!MainActivity.motionTestActive())return "Another notification is active";
+        return "";
+    }
     private void checkLocalMotion(){
         LocalMotionMonitor monitor=localMotion;if(monitor==null)return;
         try{
-            boolean allowed=running&&options.enabled()&&awake()&&!MainActivity.visible&&activeAlert==null&&previewAuthorized()&&!options.get("lowMemory",false);
-            VivintClient.Alert event=monitor.tick(allowed,localArms,localArmsAt);
+            boolean test=MainActivity.motionTestActive();
+            String marker=vault.sessionMarker();
+            String block=motionBlock();
+            VivintClient.Alert event=monitor.tick(block,test,marker.equals(localArmsSession)?localArms:Collections.emptyMap(),localArmsAt);
             if(event!=null)ui.post(()->{
-                if(running&&!MainActivity.visible&&previewAuthorized()&&options.localMotionMatches(event,vault.sessionMarker())){
+                if(!MainActivity.motionTestActive()&&motionBlock().isEmpty()&&marker.equals(vault.sessionMarker())&&options.localMotionMatches(event,marker)){
                     long now=System.currentTimeMillis();deliverReal(event,now,now,0,0,"VintLens local motion");
-                }
+                }else diagnostics().edit().putString("motionDecision","Alert suppressed: settings or authorization changed").apply();
             });
-        }catch(RuntimeException|LinkageError e){monitor.pause("Motion analysis unavailable on this device");}
+        }catch(RuntimeException|LinkageError e){monitor.pause("Motion analysis failed ("+e.getClass().getSimpleName()+")");}
     }
     private void runTest(String camera){
         if(camera==null)diagnostic("No test camera supplied.");
@@ -265,9 +278,10 @@ public final class AlertService extends Service {
             long requestedAt=System.currentTimeMillis(),requestStart=SystemClock.elapsedRealtime();
             long previousSuccess=diagnostics().getLong("lastSuccess",0);
             diagnostics().edit().putLong("lastAttempt",requestedAt).putString("pollState",pushHint?"Checking history after PubNub camera update":"Checking history").apply();
+            String motionSession=vault.sessionMarker();
             VivintClient.AlertBatch batch=vault.use(client->client.alerts(options.get("historyLocalTime",false)));
             long receivedAt=System.currentTimeMillis(),requestMs=SystemClock.elapsedRealtime()-requestStart;
-            localArms=Collections.unmodifiableMap(new HashMap<>(batch.cameraArms));localArmsAt=SystemClock.elapsedRealtime();
+            localArms=Collections.unmodifiableMap(new HashMap<>(batch.cameraArms));localArmsSession=motionSession;localArmsAt=SystemClock.elapsedRealtime();
             if(!running||!vault.exists())return;
             SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report()).putLong("lastRequestMs",requestMs);
             if(batch.stats.historyResponses>0)info.putLong("lastSuccess",receivedAt);
@@ -317,10 +331,11 @@ public final class AlertService extends Service {
         String panel=alertPanel(event);
         if(!alertWindow.allows(event.kind,event.arm,panel,now)){
             diagnostics().edit().putString("priorityDecision","Suppressed equal/lower-priority "+event.kind+" ("+event.arm+") · "+((alertWindow.remaining(now)+999)/1000)+"s remaining").apply();
-            extras.record(event.kind,"Suppressed during active priority window");return;
+            extras.record(event.kind,"Suppressed during active priority window");if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","Suppressed by active notification priority").apply();return;
         }
         boolean replacing=activeAlert!=null;
         if(showEvent(event)){
+            if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putLong("motionDelivered",diagnostics().getLong("motionDelivered",0)+1).putString("motionDecision","Notification submitted").apply();
             extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted");
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
@@ -332,7 +347,7 @@ public final class AlertService extends Service {
                     +" · "+requestMs+" ms request\nEvent age on receipt: "+Math.max(0,(receivedAt-event.time)/1000)+" seconds"
                     +"\nReceipt to popup submission: "+Math.max(0,deliveryTime-receivedAt)+" ms").apply();
             diagnostics().edit().putString("autoViewState","Manual viewing only; camera opens when View live is selected").apply();
-        }else extras.record(event.kind,"No notification surface available");
+        }else{extras.record(event.kind,"No notification surface available");if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","No notification surface available").apply();}
     }
     private boolean showEvent(VivintClient.Alert a){
         boolean test="test".equals(a.key);
