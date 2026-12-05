@@ -18,7 +18,7 @@ public final class AlertService extends Service {
     private static final String STATUS_CHANNEL="security_status",ALERT_CHANNEL="security_events";
     private static final String DISMISS="com.gathin.cameratest.DISMISS",TEST="com.gathin.cameratest.TEST";
     private final AlertWindow alertWindow=new AlertWindow();
-    private VivintClient.Alert activeAlert;
+    private volatile VivintClient.Alert activeAlert;
     private SharedPreferences.OnSharedPreferenceChangeListener preferenceListener;
     static boolean test(Context c,String camera){return test(c,camera,false);}
     static boolean test(Context c,String camera,boolean delayed){
@@ -29,7 +29,10 @@ public final class AlertService extends Service {
         getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("test",result).apply();
     }
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private ScheduledExecutorService worker;
+    private ScheduledExecutorService worker,motionWorker;
+    private volatile LocalMotionMonitor localMotion;
+    private volatile Map<String,String> localArms=Collections.emptyMap();
+    private volatile long localArmsAt;
     private AlertExtras extras;
     private int failedPolls;
     private volatile RealtimeSubscriber realtime;
@@ -151,6 +154,11 @@ public final class AlertService extends Service {
             worker=Executors.newSingleThreadScheduledExecutor();
             worker.scheduleWithFixedDelay(this::pollIfDue,0,1,TimeUnit.SECONDS);
         }
+        if(options.enabled()&&motionWorker==null){
+            localMotion=new LocalMotionMonitor(this,vault,options);
+            motionWorker=Executors.newSingleThreadScheduledExecutor();
+            motionWorker.scheduleWithFixedDelay(this::checkLocalMotion,0,1,TimeUnit.SECONDS);
+        }
         refreshRealtime();
         if(test){
             String camera=i.getStringExtra("camera");
@@ -162,6 +170,18 @@ public final class AlertService extends Service {
             }else runTest(camera);
         }
         return options.enabled()?START_STICKY:START_NOT_STICKY;
+    }
+    private void checkLocalMotion(){
+        LocalMotionMonitor monitor=localMotion;if(monitor==null)return;
+        try{
+            boolean allowed=running&&options.enabled()&&awake()&&!MainActivity.visible&&activeAlert==null&&previewAuthorized()&&!options.get("lowMemory",false);
+            VivintClient.Alert event=monitor.tick(allowed,localArms,localArmsAt);
+            if(event!=null)ui.post(()->{
+                if(running&&!MainActivity.visible&&previewAuthorized()&&options.localMotionMatches(event,vault.sessionMarker())){
+                    long now=System.currentTimeMillis();deliverReal(event,now,now,0,0,"VintLens local motion");
+                }
+            });
+        }catch(RuntimeException|LinkageError e){monitor.pause("Motion analysis unavailable on this device");}
     }
     private void runTest(String camera){
         if(camera==null)diagnostic("No test camera supplied.");
@@ -247,6 +267,7 @@ public final class AlertService extends Service {
             diagnostics().edit().putLong("lastAttempt",requestedAt).putString("pollState",pushHint?"Checking history after PubNub camera update":"Checking history").apply();
             VivintClient.AlertBatch batch=vault.use(client->client.alerts(options.get("historyLocalTime",false)));
             long receivedAt=System.currentTimeMillis(),requestMs=SystemClock.elapsedRealtime()-requestStart;
+            localArms=Collections.unmodifiableMap(new HashMap<>(batch.cameraArms));localArmsAt=SystemClock.elapsedRealtime();
             if(!running||!vault.exists())return;
             SharedPreferences.Editor info=diagnostics().edit().putString("pollReport",batch.stats.report()).putLong("lastRequestMs",requestMs);
             if(batch.stats.historyResponses>0)info.putLong("lastSuccess",receivedAt);
@@ -286,7 +307,7 @@ public final class AlertService extends Service {
         return separator>0?event.key.substring(0,separator):null;
     }
     private void deliverReal(VivintClient.Alert event,long requestedAt,long receivedAt,long requestMs,long previousSuccess,String source){
-        if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists()){
+        if(!running||!awake()||!options.enabled()||!options.matches(event)||!vault.exists()||(AlertPreferences.isLocalMotion(event)&&!options.localMotionMatches(event,vault.sessionMarker()))){
             diagnostics().edit().putString("delivery","Event suppressed before popup: service, screen, preferences or session changed").apply();return;
         }
         if(MainActivity.visible&&!MainActivity.foregroundAlertAllowed()){
@@ -330,7 +351,7 @@ public final class AlertService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                 PendingIntent view=open(a.camera,duration);
                 Notification n=new Notification.Builder(this,ALERT_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+a.kind)
+                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?"Local motion detected":a.kind))
                     .setContentText(a.camera+" · "+a.arm).setContentIntent(view)
                     .addAction(new Notification.Action.Builder(null,"View",view).build())
                     .addAction(new Notification.Action.Builder(null,"Dismiss",dismiss).build())
@@ -659,11 +680,11 @@ public final class AlertService extends Service {
             LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(13);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
             popupCountdown=new TextView(this);popupCountdown.setTextColor(0xffa8bdd0);popupCountdown.setTextSize(11);header.addView(popupCountdown);box.addView(header);
-            TextView detail=new TextView(this);detail.setText(a.kind+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
+            TextView detail=new TextView(this);detail.setText((AlertPreferences.isLocalMotion(a)?"Local motion detected":a.kind)+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
             boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
-            if(options.previewEnabled()&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
+            if(!AlertPreferences.isLocalMotion(a)&&options.previewEnabled()&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
                 preview=new org.videolan.libvlc.util.VLCVideoLayout(this);
                 preview.setFocusable(false);
                 int previewHeight=Math.min((width-dp(20))*9/16,Math.round(getResources().getDisplayMetrics().heightPixels*0.23f));
@@ -726,6 +747,7 @@ public final class AlertService extends Service {
     @Override public void onDestroy(){
         running=false;monitoring=false;stopRealtime();
         if(worker!=null){worker.shutdownNow();worker=null;}
+        if(motionWorker!=null){LocalMotionMonitor old=localMotion;localMotion=null;motionWorker.execute(()->{if(old!=null)old.close();});motionWorker.shutdown();motionWorker=null;}
         closePopup("Monitoring service stopped");pendingTest=null;previewWorker.shutdownNow();if(tone!=null){try{tone.release();}catch(RuntimeException ignored){}tone=null;}ui.removeCallbacksAndMessages(null);
         if(preferenceListener!=null)options.prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         if(screenReceiver!=null)try{unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}

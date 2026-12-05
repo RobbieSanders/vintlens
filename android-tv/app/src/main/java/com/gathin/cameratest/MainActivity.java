@@ -41,7 +41,10 @@ public final class MainActivity extends Activity {
     private static final int OVERLAY_PERMISSION=201;
     private int gridPage=0, selectedIndex=0;
     private boolean authForm=false, primaryAdded=false, controlsHidden=false;
-    private Button authPrimary;
+    private Button authPrimary,authSecondary;
+    private Runnable pinBack;
+    private boolean loginEditor;
+    private String loginEmail="",loginPassword="";
     private CharSequence authPrimaryLabel;
     private ProgressBar authProgress;
     private void authFeedback(String message,boolean working){
@@ -50,11 +53,11 @@ public final class MainActivity extends Activity {
         if(authPrimary!=null){
             authPrimary.setText(working?message:authPrimaryLabel);
             authPrimary.setContentDescription(working?message:authPrimaryLabel);
-            if("enroll".equals(screen)||"changePin".equals(screen))updateNumericEntry();
+            updateNumericEntry();
         }
     }
     private void resetAuthFeedback(){
-        authPrimary=null;authPrimaryLabel=null;authProgress=null;
+        authPrimary=null;authSecondary=null;authPrimaryLabel=null;authProgress=null;pinBack=null;
     }
     private void addAuthProgress(){
         authProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
@@ -254,7 +257,7 @@ public final class MainActivity extends Activity {
         ui.postDelayed(idle,alerts.get("idleLock",false)?Math.min(left,SecurityPolicy.IDLE_MS):left);
     }
     private void invalidate(){
-        generation++;busy=false;ui.removeCallbacks(idle);ui.removeCallbacks(settingsExpiry);ui.removeCallbacks(activityRefresh);closeProtectedDialog();releaseAll();
+        loginEmail="";loginPassword="";loginEditor=false;pinBack=null;generation++;busy=false;ui.removeCallbacks(idle);ui.removeCallbacks(settingsExpiry);ui.removeCallbacks(activityRefresh);closeProtectedDialog();releaseAll();
         cameras.clear();allCameras.clear();overview=null;overviewAt=0;thumbCache.evictAll();thumbTimes.clear();
         if(pending!=null){pending.clear();pending=null;}
     }
@@ -422,12 +425,14 @@ public final class MainActivity extends Activity {
     }
     private void updateNumericEntry(){
         if(numericEntryLabel!=null&&numericTarget!=null)numericEntryLabel.setText(numericTarget.getHint()+" · "+numericTarget.length()+"/"+numericLimit(numericTarget));
-        if(authPrimary!=null&&("enroll".equals(screen)||"changePin".equals(screen))&&numericFields.size()>=2){
-            int n=numericFields.size();boolean valid=!busy;
-            for(EditText item:numericFields)valid=valid&&item.getText().toString().matches("[0-9]{6}");
-            valid=valid&&numericFields.get(n-2).getText().toString().equals(numericFields.get(n-1).getText().toString());
+        if(authPrimary!=null&&numericTarget!=null&&!"mfa".equals(screen)){
+            boolean valid=!busy&&numericTarget.getText().toString().matches("[0-9]{6}");
             authPrimary.setEnabled(valid);
-            if(numericKeys.size()==12){View down=valid?authPrimary:authPrimary.focusSearch(View.FOCUS_DOWN);for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(down==null||down.getId()==View.NO_ID?View.NO_ID:down.getId());}
+            if(numericKeys.size()==12){
+                View down=valid?authPrimary:authSecondary;
+                for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(down==null?View.NO_ID:down.getId());
+                if(authSecondary!=null)authSecondary.setNextFocusUpId(valid?authPrimary.getId():numericKeys.get(10).getId());
+            }
         }
     }
     private void appendDigit(String digit){
@@ -454,7 +459,7 @@ public final class MainActivity extends Activity {
             Button k=numericKeys.get(i);int col=i%3;
             k.setNextFocusLeftId(numericKeys.get(col==0?i:i-1).getId());
             k.setNextFocusRightId(numericKeys.get(col==2?i:i+1).getId());
-            k.setNextFocusUpId(i<3?numericFields.get(numericFields.size()-1).getId():numericKeys.get(i-3).getId());
+            k.setNextFocusUpId(i<3?("mfa".equals(screen)?numericFields.get(0).getId():k.getId()):numericKeys.get(i-3).getId());
             if(i+3<numericKeys.size())k.setNextFocusDownId(numericKeys.get(i+3).getId());
         }
         for(int i=0;i<numericFields.size();i++){
@@ -478,7 +483,7 @@ public final class MainActivity extends Activity {
             updateNumericEntry();
         }
         if(b.getId()==View.NO_ID)b.setId(View.generateViewId());
-        if(authForm&&b!=authPrimary&&authPrimary!=null&&!numericKeys.isEmpty()){authPrimary.setNextFocusDownId(b.getId());b.setNextFocusUpId(authPrimary.getId());for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(authPrimary.isEnabled()?authPrimary.getId():b.getId());}
+        if(authForm&&b!=authPrimary&&authPrimary!=null&&!numericKeys.isEmpty()){authSecondary=b;authPrimary.setNextFocusDownId(b.getId());b.setNextFocusUpId(authPrimary.isEnabled()?authPrimary.getId():numericKeys.get(10).getId());for(int i=9;i<12;i++)numericKeys.get(i).setNextFocusDownId(authPrimary.isEnabled()?authPrimary.getId():b.getId());}
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(authForm?43:46));p.topMargin=dp(8);root.addView(b,p);return b;
     }
     private LinearLayout toolbar(){
@@ -488,24 +493,36 @@ public final class MainActivity extends Activity {
         Button b=makeButton(label,action);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.setMargins(dp(3),0,dp(3),0);bar.addView(b,p);return b;
     }
     private void showLogin(String message){
-        screen="login";busy=false;sessionUntil=0;
-        authPage("Welcome home.",message.isEmpty()?"Sign in to your Vivint account.":"Sign-in · "+message,"Account access");
-        EditText user=field("Vivint email",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        EditText pass=field("Vivint password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        Button signIn=button("Secure sign in  ›",()->{
+        loginEmail="";loginPassword="";loginEditor=false;showLoginForm(message);
+    }
+    private void showLoginForm(String message){
+        screen="login";busy=false;sessionUntil=0;loginEditor=false;
+        authPage("Welcome home.",message.isEmpty()?"Sign in to your Vivint account.":message,"Account access");
+        Button email=button(loginEmail.isEmpty()?"Enter Vivint email":loginEmail,()->editCredential(false));
+        Button password=button(loginPassword.isEmpty()?"Enter Vivint password":"Password entered · Edit",()->editCredential(true));
+        Button sign=button("Secure sign in  ›",()->{
             if(busy)return;
-            String u=user.getText().toString().trim(),p=pass.getText().toString();
+            String u=loginEmail.trim(),p=loginPassword;
             if(u.isEmpty()||p.isEmpty()){status.setText("Enter your email and password.");return;}
-            user.setText("");pass.setText("");
-            pending=new VivintClient();VivintClient client=pending;
+            loginEmail="";loginPassword="";pending=new VivintClient();VivintClient client=pending;
             runAuth(client,()->client.login(u,p));
         });
-        user.setImeOptions(EditorInfo.IME_ACTION_NEXT|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        pass.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        user.setNextFocusDownId(pass.getId());pass.setNextFocusUpId(user.getId());pass.setNextFocusDownId(signIn.getId());signIn.setNextFocusUpId(pass.getId());
-        user.setOnEditorActionListener((v,action,event)->{if(action==EditorInfo.IME_ACTION_NEXT){pass.requestFocus();return true;}return false;});
-        pass.setOnEditorActionListener((v,action,event)->{if(action==EditorInfo.IME_ACTION_DONE){hideKeyboard();signIn.requestFocus();return true;}return false;});
-        button("Exit",this::finish);user.requestFocus();
+        email.setBackground(focusBackground());email.setTextColor(WHITE);
+        authPrimary=sign;authPrimaryLabel=sign.getText();sign.setBackground(primaryBackground());sign.setTextColor(0xff102031);
+        button("Exit",()->{loginEmail="";loginPassword="";finish();});
+        if(loginEmail.isEmpty())email.requestFocus();else if(loginPassword.isEmpty())password.requestFocus();else sign.requestFocus();
+    }
+    private void editCredential(boolean password){
+        if(busy)return;
+        screen="login";loginEditor=true;
+        page(password?"Enter your Vivint password":"Enter your Vivint email","Press Done when finished.",true);
+        EditText entry=field(password?"Vivint password":"Vivint email",InputType.TYPE_CLASS_TEXT|(password?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS));
+        entry.setText(password?loginPassword:loginEmail);entry.setSelection(entry.length());
+        entry.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        Runnable done=()->{if(!loginEditor)return;String value=entry.getText().toString();if(password)loginPassword=value;else loginEmail=value.trim();entry.setText("");hideKeyboard();showLoginForm("");};
+        button("Done",done);button("Cancel",()->{entry.setText("");hideKeyboard();showLoginForm("");});
+        entry.setOnEditorActionListener((v,action,event)->{if(action==EditorInfo.IME_ACTION_DONE){done.run();return true;}return false;});
+        entry.requestFocus();entry.post(()->{if(loginEditor&&entry.hasFocus()){android.view.inputmethod.InputMethodManager im=getSystemService(android.view.inputmethod.InputMethodManager.class);if(im!=null)im.showSoftInput(entry,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}});
     }
     private interface AuthAction{boolean run()throws Exception;}
     private String safe(Exception e){
@@ -544,35 +561,31 @@ public final class MainActivity extends Activity {
         });
         button("Cancel",()->lock(""));code.requestFocus();
     }
+    private void pinStep(String title,String detail,String hint,String action,java.util.function.Consumer<String> submit,Runnable back){
+        authPage(title,detail,"Protected access");pinBack=back;
+        EditText entry=field(hint,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        entry.setFocusable(false);entry.setCursorVisible(false);entry.setClickable(false);
+        button(action,()->{if(busy)return;String value=entry.getText().toString();if(!value.matches("[0-9]{6}"))return;entry.setText("");submit.accept(value);});
+        button("Back",back);updateNumericEntry();numericKeys.get(0).requestFocus();
+    }
     private void showEnrollment(VivintClient client){
         screen="enroll";busy=false;
-        authPage("Make it yours.","Choose a six-digit PIN. Your Vivint password will not be saved.","Protect your cameras");
-        EditText pin=field("New six-digit PIN",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        EditText confirm=field("Confirm PIN",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        button("Activate 30-day session",()->{
-            if(busy)return;
-            String p=pin.getText().toString(),q=confirm.getText().toString();
-            if(!p.matches("[0-9]{6}")||!p.equals(q)){status.setText("Enter matching six-digit PINs.");return;}
-            pin.setText("");confirm.setText("");busy=true;authFeedback("Saving your PIN…",true);
-            int g=generation;
+        pinStep("Create your PIN","Step 1 of 2 · Choose a six-digit security PIN.","New PIN","Continue",
+            first->showEnrollmentConfirm(client,first,""),()->lock(""));
+    }
+    private void showEnrollmentConfirm(VivintClient client,String first,String message){
+        screen="enroll";busy=false;
+        pinStep("Confirm your PIN",message.isEmpty()?"Step 2 of 2 · Re-enter your six-digit PIN.":message,"Confirm PIN","Activate 30-day session",again->{
+            if(!first.equals(again)){showEnrollmentConfirm(client,first,"PINs do not match. Try again.");return;}
+            busy=true;pinBack=null;authFeedback("Saving your PIN…",true);int g=generation;
             worker.execute(()->{
                 try{
                     if(g!=generation)throw new Exception("Sign-in cancelled.");
-                    vault.enroll(client,p);client.clear();
-                    long until=vault.checkPin(p);
-                    ui.post(()->{
-                        if(!current(g))return;
-                        pending=null;busy=false;grantAfterPin(until);
-                        if(alerts.enabled())AlertService.start(this);
-                        openRequested();
-                    });
-                }catch(Exception e){
-                    client.clear();String error=safe(e);
-                    ui.post(()->{if(current(g)){pending=null;cameras.clear();entry(error);}});
-                }
+                    vault.enroll(client,first);client.clear();long until=vault.checkPin(first);
+                    ui.post(()->{if(!current(g))return;pending=null;busy=false;grantAfterPin(until);if(alerts.enabled())AlertService.start(this);openRequested();});
+                }catch(Exception e){client.clear();String error=safe(e);ui.post(()->{if(current(g)){pending=null;cameras.clear();entry(error);}});}
             });
-        });
-        button("Cancel",()->lock(""));pin.requestFocus();
+        },()->showEnrollment(client));
     }
     private void showPin(String message){
         screen="pin";busy=false;
@@ -606,7 +619,7 @@ public final class MainActivity extends Activity {
             });
         });
         button("Sign out / Forgot PIN",this::confirmSignOut);
-        button("Exit",this::finish);pin.requestFocus();
+        button("Exit",this::finish);pin.setFocusable(false);pin.setCursorVisible(false);if(!numericKeys.isEmpty())numericKeys.get(0).requestFocus();
     }
     private void confirmSignOut(){
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Forget this TV's session?")
@@ -1175,6 +1188,7 @@ public final class MainActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event){
         int code=event.getKeyCode();
         boolean confirm=code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER||code==KeyEvent.KEYCODE_NUMPAD_ENTER;
+        if(authForm&&numericTarget!=null&&!"mfa".equals(screen)&&!numericTarget.isFocusable()&&code>=KeyEvent.KEYCODE_0&&code<=KeyEvent.KEYCODE_9){if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled())appendDigit(String.valueOf(code-KeyEvent.KEYCODE_0));return true;}
         if("single".equals(screen)&&shiftTimeline!=null&&getCurrentFocus()==shiftTimeline&&confirm){
             if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()&&shiftPause!=null&&shiftPause.isEnabled())shiftPause.performClick();return true;
         }
@@ -1480,6 +1494,11 @@ public final class MainActivity extends Activity {
                 toggle("People detected","person",alerts.get("motion",false),null);
                 toggle("People lingering","linger",true,null);
                 toggle("Other motion","motion",false,null);
+                section("Local indoor motion · Experimental");
+                button("Local motion camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
+                button("Local motion sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Local motion sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High"}));
+                button("Local motion status",()->new android.app.AlertDialog.Builder(this).setTitle("Local motion status").setMessage(getSharedPreferences("alert_diagnostics",MODE_PRIVATE).getString("localMotion","Not started")).setPositiveButton("Close",null).show());
+                root.addView(text("Choose one indoor camera to opt in. Uses a temporary muted SD buffer and local frame analysis while the TV is awake and another app is open. Respects PIN authorization, quiet hours and alarm mode settings. No clips are uploaded. Select Off to disable.",13,MUTED));
                 section("When to notify");
                 toggle("Home / Armed Stay","stay",true,null);
                 toggle("Away / Armed Away","away",true,null);
@@ -1550,7 +1569,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.46",22,WHITE));
+        root.addView(text("VintLens · Version 0.47",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1594,7 +1613,7 @@ public final class MainActivity extends Activity {
                 });}catch(Exception e){ui.post(()->{if(current(gen)&&"settingsPin".equals(screen)){busy=false;authFeedback(safe(e),false);if(!vault.exists()||safe(e).contains("Locked")||safe(e).contains("PIN locked"))lock(safe(e));}});}
             });
         });
-        button("Cancel",this::showGrid);pin.requestFocus();resetIdle();
+        button("Cancel",this::showGrid);pin.setFocusable(false);pin.setCursorVisible(false);if(!numericKeys.isEmpty())numericKeys.get(0).requestFocus();resetIdle();
     }
     private void toggleSecurity(String title,String key,boolean def){
         Switch s=new Switch(this);s.setText(title);s.setTextColor(WHITE);s.setTextSize(15);s.setPadding(dp(10),dp(3),dp(4),dp(3));s.setBackground(focusBackground());
@@ -1646,6 +1665,25 @@ public final class MainActivity extends Activity {
                 d.dismiss();showSettings();
             }else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
+    }
+    private String localMotionLabel(){
+        String selected=alerts.localMotionCamera(vault.sessionMarker());
+        for(VivintClient.Camera camera:allCameras)if(camera.key.equals(selected))return camera.name;
+        return "Off";
+    }
+    private void chooseLocalMotionCamera(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        final ArrayList<VivintClient.Camera> list=new ArrayList<>(allCameras);
+        String[] names=new String[list.size()+1];names[0]="Off";int selected=0;
+        String key=alerts.localMotionCamera(vault.sessionMarker());
+        for(int i=0;i<list.size();i++){names[i+1]=list.get(i).name;if(list.get(i).key.equals(key))selected=i+1;}
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Local motion detection · Select an indoor camera")
+            .setSingleChoiceItems(names,selected,(d,i)->{
+                if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
+                    alerts.setLocalMotionCamera(i==0?"":list.get(i-1).key,vault.sessionMarker());
+                    d.dismiss();showSettings();
+                }else d.dismiss();
+            }).setNegativeButton("Cancel",null).show();
     }
     private void chooseAlertCameras(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
@@ -2197,39 +2235,34 @@ public final class MainActivity extends Activity {
     }
     private void showChangePin(){
         if(settingsUntil<=SystemClock.elapsedRealtime()){settingsCategory="Security";verifySettings();return;}
-        if(!unlocked("changePin","Change PIN","Verify your current PIN, then choose a new six-digit PIN. Your 30-day session stays unchanged.",true))return;
+        if(!unlocked("changePin","Change PIN","Verify your current PIN.",true))return;
         ui.removeCallbacks(settingsExpiry);ui.postDelayed(settingsExpiry,Math.max(1,settingsUntil-SystemClock.elapsedRealtime()));
-        authPage("Change your PIN.","Your 30-day Vivint session will stay unchanged.","Protected access");
-        EditText old=field("Current PIN",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        EditText next=field("New six-digit PIN",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        EditText confirm=field("Confirm new PIN",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        button("Save new PIN",()->{
-            if(busy)return;
-            String before=old.getText().toString(),after=next.getText().toString(),again=confirm.getText().toString();
-            if(!before.matches("[0-9]{6}")||!after.matches("[0-9]{6}")||!after.equals(again)){status.setText("Enter your current PIN and matching new six-digit PINs.");return;}
-            old.setText("");next.setText("");confirm.setText("");busy=true;
-            authFeedback("Updating PIN…",true);int g=generation;
+        pinStep("Current PIN","Step 1 of 3 · Enter your current PIN.","Current PIN","Continue",old->showNewPinStep(old),this::showSettings);
+    }
+    private void showNewPinStep(String old){
+        if(settingsUntil<=SystemClock.elapsedRealtime()){verifySettings();return;}
+        pinStep("New PIN","Step 2 of 3 · Choose a new six-digit PIN.","New PIN","Continue",next->showChangePinConfirm(old,next,""),this::showChangePin);
+    }
+    private void showChangePinConfirm(String old,String next,String message){
+        if(settingsUntil<=SystemClock.elapsedRealtime()){verifySettings();return;}
+        pinStep("Confirm new PIN",message.isEmpty()?"Step 3 of 3 · Re-enter your new PIN.":message,"Confirm PIN","Save new PIN",again->{
+            if(!next.equals(again)){showChangePinConfirm(old,next,"PINs do not match. Try again.");return;}
+            busy=true;pinBack=null;authFeedback("Updating PIN…",true);int g=generation;
             worker.execute(()->{
-                try{
-                    long until=vault.changePin(before,after);
-                    ui.post(()->{
-                        if(!current(g)||!"changePin".equals(screen))return;
-                        busy=false;grantAfterPin(until);settingsUntil=SystemClock.elapsedRealtime()+300000L;showSettings();status.setText("PIN changed successfully. Your session expiration is unchanged.");
-                    });
-                }catch(Exception e){
-                    String error=safe(e);
-                    ui.post(()->{
-                        if(!current(g)||!"changePin".equals(screen))return;
-                        busy=false;
-                        if(!vault.exists()||error.contains("Locked for five minutes")||error.contains("PIN locked"))lock(error);
-                        else authFeedback(error,false);
-                    });
-                }
+                try{long until=vault.changePin(old,next);ui.post(()->{
+                    if(!current(g)||!"changePin".equals(screen))return;
+                    busy=false;grantAfterPin(until);settingsUntil=SystemClock.elapsedRealtime()+300000L;showSettings();status.setText("PIN changed successfully. Your session expiration is unchanged.");
+                });}catch(Exception e){String error=safe(e);ui.post(()->{
+                    if(!current(g)||!"changePin".equals(screen))return;busy=false;
+                    if(!vault.exists()||error.contains("Locked for five minutes")||error.contains("PIN locked"))lock(error);
+                    else{showChangePin();status.setText(error);}
+                });}
             });
-        });
-        button("Cancel",()->{if(!busy)showSettings();});old.requestFocus();
+        },()->showNewPinStep(old));
     }
     @Override public void onBackPressed(){
+        if("login".equals(screen)&&loginEditor){hideKeyboard();showLoginForm("");return;}
+        if(("enroll".equals(screen)||"changePin".equals(screen))&&pinBack!=null&&!busy){pinBack.run();return;}
         if("single".equals(screen)){leaveSingle();return;}
         if("recorded".equals(screen)){if(recordedEventMode||privateEventClip!=null)showActivity();else showImportedRecordings();return;}
         if("event".equals(screen)){showActivity();return;}

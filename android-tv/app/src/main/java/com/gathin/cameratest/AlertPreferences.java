@@ -49,10 +49,19 @@ final class AlertPreferences {
         java.util.Calendar c=java.util.Calendar.getInstance();
         return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
     }
+    static boolean isLocalMotion(VivintClient.Alert a){return a!=null&&a.key.contains(":local-motion:");}
+    String localMotionCamera(String session){
+        return session!=null&&!session.isEmpty()&&AlertExtras.hash(session).equals(prefs.getString("localMotionSession",""))?prefs.getString("localMotionCamera",""):"";
+    }
+    void setLocalMotionCamera(String key,String session){prefs.edit().putString("localMotionCamera",key).putString("localMotionSession",AlertExtras.hash(session)).apply();}
+    boolean localMotionMatches(VivintClient.Alert a,String session){
+        String selected=localMotionCamera(session);
+        return isLocalMotion(a)&&!selected.isEmpty()&&a.key.startsWith(selected+":local-motion:")&&matches(a);
+    }
     boolean matches(VivintClient.Alert a){
         if(get("dnd",false)||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;
         if(quietNow()&&!(get("quietOverride",false)&&AlertWindow.priority(a.kind,a.arm)==4))return false;
         return SecurityPolicy.permitted(a.kind,a.arm,get("stay",true),get("away",true),get("disarmed",false),
-            get("linger",true),get("doorbell",true),get("motion",false),get("person",get("motion",false)));
+            get("linger",true),get("doorbell",true),isLocalMotion(a)||get("motion",false),get("person",get("motion",false)));
     }
 }

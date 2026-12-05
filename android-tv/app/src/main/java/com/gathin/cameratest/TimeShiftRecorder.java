@@ -28,11 +28,13 @@ final class TimeShiftRecorder implements AutoCloseable {
     private volatile String healthNote="Waiting for first segment";
     private final Map<Long,Long> segmentTimes=new HashMap<>();
     private String published="";
-    TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes)throws IOException{
+    private volatile File latestSegment;
+    TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes)throws IOException{this(context,stream,minutes,false);}
+    TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes,boolean motion)throws IOException{
         int retention=minutes==10||minutes==15||minutes==30||minutes==60?minutes:5;
-        maxSegments=retention*20;retentionMs=retention*60000L;
-        maxBytes=Math.max(128L,retention*25L)*1024L*1024L;
-        File parent=new File(context.getCacheDir(),"timeshift");
+        maxSegments=motion?8:retention*20;retentionMs=motion?24000L:retention*60000L;
+        maxBytes=(motion?32L:Math.max(128L,retention*25L))*1024L*1024L;
+        File parent=new File(context.getCacheDir(),motion?"motion-buffer":"timeshift");
         if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Private buffer unavailable");
         if(parent.getUsableSpace()<MIN_FREE+32L*1024*1024)throw new IOException("Not enough free storage");
         dir=new File(parent,UUID.randomUUID().toString());
@@ -53,6 +55,8 @@ final class TimeShiftRecorder implements AutoCloseable {
         }catch(IOException|RuntimeException|LinkageError e){close();throw e;}
     }
     File playlist(){return playbackIndex;}
+    File latestSegment(){return latestSegment;}
+    static void clearMotionStale(File cache){deleteTree(new File(cache,"motion-buffer"));}
     boolean ready(){return !closed&&availableMs>=10000L;}
     long windowStart(){return windowStart;}
     long windowEnd(){return windowStart>0?windowStart+availableMs:0;}
@@ -95,7 +99,7 @@ final class TimeShiftRecorder implements AutoCloseable {
                         Files.write(temp.toPath(),manifest.getBytes(StandardCharsets.UTF_8));
                         try{Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
                         catch(AtomicMoveNotSupportedException e){Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.REPLACE_EXISTING);}
-                        published=manifest;availableMs=view.durationMs;windowStart=first;
+                        published=manifest;availableMs=view.durationMs;windowStart=first;latestSegment=new File(dir,view.segments.get(view.segments.size()-1).name);
                         long timestamp=first;for(TimeShiftPlaylist.Segment segment:view.segments){segmentTimes.put(segment.sequence,timestamp);timestamp+=segment.durationMs;}
                         final long firstSequence=view.firstSequence;
                         segmentTimes.keySet().removeIf(sequence->sequence<firstSequence);

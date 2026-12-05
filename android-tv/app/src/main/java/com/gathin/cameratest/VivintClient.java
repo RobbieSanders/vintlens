@@ -672,6 +672,7 @@ final class VivintClient {
         return null;
     }
     static final class AlertBatch {
+        final Map<String,String> cameraArms=new HashMap<>();
         final List<Alert> events=new ArrayList<>();
         final EventStats stats=new EventStats();
     }
@@ -702,7 +703,7 @@ final class VivintClient {
                     JSONObject d=devices.optJSONObject(k);
                     if(d==null||d.optBoolean("cpri",false)||!(d.has("ciu")||d.has("cius")))continue;
                     String name=d.optString("n","").trim();
-                    if(!name.isEmpty()){names.put(name.toLowerCase(Locale.ROOT),name);arms.put(name.toLowerCase(Locale.ROOT),arm);}
+                    if(!name.isEmpty()){names.put(name.toLowerCase(Locale.ROOT),name);arms.put(name.toLowerCase(Locale.ROOT),arm);batch.cameraArms.put(panel+":"+d.optString("_id",String.valueOf(k)),arm);}
                 }
             }
             JSONArray list;
