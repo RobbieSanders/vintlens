@@ -18,6 +18,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service android:name=".PersonAiService" android:exported="false" android:process=":person_ai" android:isolatedProcess="true"/>
         <service android:name=".AlertService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>

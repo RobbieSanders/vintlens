@@ -1505,7 +1505,8 @@ public final class MainActivity extends Activity {
                 toggle("People lingering","linger",true,null);
                 toggle("Other motion","motion",false,null);
                 section("Local indoor detection · Experimental");
-                button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Local detection mode","localDetectionMode",new String[]{"AI person","Basic motion"}));
+                button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Local detection mode","localDetectionMode50",new String[]{"Basic motion","AI person"}));
+                root.addView(text("AI is optional. Uses the same offline person model in a separate process. If it fails, basic motion is restored; select AI again to retry.",13,MUTED));
                 button("Local motion camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
                 button("Local motion sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Local motion sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High"}));
                 button("Local motion status / Live test",this::showLocalMotionTest);
@@ -1580,7 +1581,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.49",22,WHITE));
+        root.addView(text("VintLens · Version 0.50",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1668,7 +1669,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode".equals(key)?alerts.localDetectionMode():alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1699,7 +1700,7 @@ public final class MainActivity extends Activity {
             int score=d.getInt("motionScore",0),threshold=d.getInt("motionThreshold",0);
             boolean ai="AI person".equals(alerts.localDetectionMode());
             meter.setProgress(score);
-            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\nPeople: "+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\nDetections: "+d.getLong("motionDetections",0)+" · Notifications: "+d.getLong("motionDelivered",0)+"\nLast result: "+d.getString("motionDecision","None")+"\nLast error: "+d.getString("motionLastError","None"));
+            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\nPeople: "+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\nDetections: "+d.getLong("motionDetections",0)+" · Notifications: "+d.getLong("motionDelivered",0)+"\nLast result: "+d.getString("motionDecision","None")+"\nLast error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started"));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
             if(frame!=null){
                 android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);

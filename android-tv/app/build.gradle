@@ -6,8 +6,8 @@ android {
         applicationId 'com.gathin.cameratest'
         minSdk 26
         targetSdk 34
-        versionCode 49
-        versionName '0.49'
+        versionCode 50
+        versionName '0.50'
     }
     signingConfigs {
         release {
@@ -34,7 +34,7 @@ android {
     }
 }
 dependencies {
-    implementation 'org.tensorflow:tensorflow-lite-task-vision:0.4.4'
+    implementation 'org.tensorflow:tensorflow-lite:2.14.0'
     testImplementation 'junit:junit:4.13.2'
     implementation 'org.videolan.android:libvlc-all:3.6.5'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
@@ -52,6 +52,8 @@ android.sourceSets.main.assets.srcDir(personModelDir)
 tasks.register('preparePersonModel') {
     def target = personModelDir.map { it.file('efficientdet-lite0.tflite') }
     outputs.file(target)
+    def labelTarget = personModelDir.map { it.file('person-class.txt') }
+    outputs.file(labelTarget)
     doLast {
         def file = target.get().asFile
         file.parentFile.mkdirs()
@@ -65,6 +67,19 @@ tasks.register('preparePersonModel') {
         byte[] header = new byte[8]
         tmp.withInputStream { it.read(header) }
         if (new String(header, 4, 4, 'US-ASCII') != 'TFL3') { tmp.delete(); throw new GradleException('Invalid TFLite model') }
+        def personIndex = -1
+        new java.util.zip.ZipFile(tmp).withCloseable { zip ->
+            def entries = java.util.Collections.list(zip.entries())
+            for (def entry : entries) {
+                if (!entry.isDirectory() && entry.name.toLowerCase(java.util.Locale.ROOT).contains('label') && entry.size > 0 && entry.size < 100000) {
+                    def labels = zip.getInputStream(entry).withCloseable { it.getText('UTF-8').readLines() }
+                    def index = labels.findIndexOf { it.trim().equalsIgnoreCase('person') }
+                    if (index >= 0) { personIndex = index; break }
+                }
+            }
+        }
+        if (personIndex < 0) { tmp.delete(); throw new GradleException('Person label not found in model metadata') }
+        labelTarget.get().asFile.text = personIndex.toString()
         java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }

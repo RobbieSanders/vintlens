@@ -9,18 +9,41 @@ import android.graphics.RectF;
 import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.List;
-import org.tensorflow.lite.support.image.TensorImage;
-import org.tensorflow.lite.support.label.Category;
-import org.tensorflow.lite.task.vision.detector.Detection;
-import org.tensorflow.lite.task.vision.detector.ObjectDetector;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Message;
+import android.os.Messenger;
+import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 final class PersonDetector implements AutoCloseable {
-    private final ObjectDetector model;
-    PersonDetector(Context context)throws java.io.IOException{
-        ObjectDetector.ObjectDetectorOptions options=ObjectDetector.ObjectDetectorOptions.builder()
-            .setNumThreads(2).setMaxResults(10).setScoreThreshold(0.25f)
-            .setLabelAllowList(java.util.Collections.singletonList("person")).build();
-        model=ObjectDetector.createFromFileAndOptions(context,"efficientdet-lite0.tflite",options);
+    private final Context context;
+    private final CountDownLatch connected=new CountDownLatch(1);
+    private volatile Messenger remote;
+    private volatile CountDownLatch pending;
+    private volatile boolean dead,closed;
+    private boolean bound;
+    private final ServiceConnection connection=new ServiceConnection(){
+        @Override public void onServiceConnected(ComponentName name,IBinder binder){if(!closed)remote=new Messenger(binder);connected.countDown();}
+        @Override public void onServiceDisconnected(ComponentName name){failed();}
+        @Override public void onBindingDied(ComponentName name){failed();}
+        @Override public void onNullBinding(ComponentName name){failed();}
+    };
+    private void failed(){dead=true;remote=null;connected.countDown();CountDownLatch wait=pending;if(wait!=null)wait.countDown();}
+    PersonDetector(Context context)throws IOException{
+        this.context=context.getApplicationContext();
+        if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("AI must run off the UI thread");
+        try{
+            bound=this.context.bindService(new Intent(this.context,PersonAiService.class),connection,Context.BIND_AUTO_CREATE);
+            if(!bound||!connected.await(10000L,TimeUnit.MILLISECONDS)||remote==null||dead)throw new IOException("AI process could not start");
+        }catch(InterruptedException e){Thread.currentThread().interrupt();close();throw new IOException("AI startup interrupted",e);}
+        catch(IOException|RuntimeException e){close();throw e;}
     }
     static final class Box {
         final RectF bounds;final int confidence;
@@ -44,20 +67,28 @@ final class PersonDetector implements AutoCloseable {
             }finally{b.recycle();}
         }
     }
-    Result detect(int[] pixels,int width,int height,float threshold){
-        Bitmap bitmap=Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888);
-        long start=SystemClock.elapsedRealtime();
+    Result detect(int[] pixels,int width,int height,float threshold)throws IOException{
+        if(dead||closed||remote==null)throw new IOException("AI process disconnected");
+        CountDownLatch wait=new CountDownLatch(1);pending=wait;
+        final Bundle[] result=new Bundle[1];
+        Messenger reply=new Messenger(new Handler(Looper.getMainLooper(),message->{result[0]=message.getData();wait.countDown();return true;}));
         try{
-            List<Box> boxes=new ArrayList<>();int peak=0;
-            for(Detection detection:model.detect(TensorImage.fromBitmap(bitmap))){
-                for(Category category:detection.getCategories()){
-                    if(!"person".equalsIgnoreCase(category.getLabel()))continue;
-                    int confidence=Math.round(category.getScore()*100);peak=Math.max(peak,confidence);
-                    if(category.getScore()>=threshold)boxes.add(new Box(detection.getBoundingBox(),confidence));
-                }
-            }
-            return new Result(boxes,peak,SystemClock.elapsedRealtime()-start);
-        }finally{bitmap.recycle();}
+            Message request=Message.obtain(null,PersonAiService.INFER);
+            Bundle data=new Bundle();data.putIntArray("pixels",pixels);data.putInt("width",width);data.putInt("height",height);data.putFloat("threshold",threshold);
+            request.setData(data);request.replyTo=reply;Messenger target=remote;
+            if(target==null||dead)throw new IOException("AI process disconnected");
+            target.send(request);
+            if(!wait.await(15000L,TimeUnit.MILLISECONDS))throw new IOException("AI inference timed out");
+            Bundle b=result[0];if(dead||b==null)throw new IOException("AI process crashed or disconnected");
+            String error=b.getString("error");if(error!=null)throw new IOException(error);
+            float[] coordinates=b.getFloatArray("boxes");int[] confidence=b.getIntArray("confidence");
+            if(coordinates==null||confidence==null||coordinates.length!=confidence.length*4||confidence.length>100)throw new IOException("Invalid AI response");
+            List<Box> boxes=new ArrayList<>();
+            for(int i=0;i<confidence.length;i++)boxes.add(new Box(new RectF(coordinates[i*4],coordinates[i*4+1],coordinates[i*4+2],coordinates[i*4+3]),confidence[i]));
+            return new Result(boxes,b.getInt("peak"),b.getLong("elapsed"));
+        }catch(android.os.RemoteException e){throw new IOException("AI process died",e);}
+        catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("AI inference interrupted",e);}
+        finally{pending=null;}
     }
-    @Override public void close(){try{model.close();}catch(RuntimeException ignored){}}
+    @Override public void close(){if(closed)return;closed=true;failed();if(bound){bound=false;try{context.unbindService(connection);}catch(RuntimeException ignored){}}}
 }

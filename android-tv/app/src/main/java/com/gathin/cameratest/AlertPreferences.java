@@ -49,7 +49,7 @@ final class AlertPreferences {
         java.util.Calendar c=java.util.Calendar.getInstance();
         return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
     }
-    String localDetectionMode(){return "Basic motion".equals(prefs.getString("localDetectionMode","AI person"))?"Basic motion":"AI person";}
+    String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode50","Basic motion"))?"AI person":"Basic motion";}
     static boolean isLocalMotion(VivintClient.Alert a){return a!=null&&a.key.contains(":local-motion:");}
     String localMotionCamera(String session){
         return session!=null&&!session.isEmpty()&&AlertExtras.hash(session).equals(prefs.getString("localMotionSession",""))?prefs.getString("localMotionCamera",""):"";
