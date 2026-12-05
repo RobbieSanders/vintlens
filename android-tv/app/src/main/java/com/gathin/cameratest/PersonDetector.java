@@ -50,8 +50,8 @@ final class PersonDetector implements AutoCloseable {
         Box(RectF bounds,int confidence){this.bounds=new RectF(bounds);this.confidence=confidence;}
     }
     static final class Result{
-        final List<Box> boxes;final int confidence;final long elapsedMs;
-        Result(List<Box> boxes,int confidence,long elapsedMs){this.boxes=boxes;this.confidence=confidence;this.elapsedMs=elapsedMs;}
+        final List<Box> boxes;final int confidence;final long elapsedMs;final int rejected;final String validation,nightState;
+        Result(List<Box> boxes,int confidence,long elapsedMs,int rejected,String validation,String nightState){this.boxes=boxes;this.confidence=confidence;this.elapsedMs=elapsedMs;this.rejected=rejected;this.validation=validation;this.nightState=nightState;}
         int[] annotate(int[] pixels,int width,int height){
             Bitmap b=Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888).copy(Bitmap.Config.ARGB_8888,true);
             try{
@@ -67,14 +67,14 @@ final class PersonDetector implements AutoCloseable {
             }finally{b.recycle();}
         }
     }
-    Result detect(int[] pixels,int width,int height,float threshold)throws IOException{
+    Result detect(int[] pixels,int width,int height,float threshold,boolean night,String zone)throws IOException{
         if(dead||closed||remote==null)throw new IOException("AI process disconnected");
         CountDownLatch wait=new CountDownLatch(1);pending=wait;
         final Bundle[] result=new Bundle[1];
         Messenger reply=new Messenger(new Handler(Looper.getMainLooper(),message->{result[0]=message.getData();wait.countDown();return true;}));
         try{
             Message request=Message.obtain(null,PersonAiService.INFER);
-            Bundle data=new Bundle();data.putIntArray("pixels",pixels);data.putInt("width",width);data.putInt("height",height);data.putFloat("threshold",threshold);
+            Bundle data=new Bundle();data.putIntArray("pixels",pixels);data.putInt("width",width);data.putInt("height",height);data.putFloat("threshold",threshold);data.putBoolean("night",night);data.putString("zone",zone);
             request.setData(data);request.replyTo=reply;Messenger target=remote;
             if(target==null||dead)throw new IOException("AI process disconnected");
             target.send(request);
@@ -85,7 +85,7 @@ final class PersonDetector implements AutoCloseable {
             if(coordinates==null||confidence==null||coordinates.length!=confidence.length*4||confidence.length>100)throw new IOException("Invalid AI response");
             List<Box> boxes=new ArrayList<>();
             for(int i=0;i<confidence.length;i++)boxes.add(new Box(new RectF(coordinates[i*4],coordinates[i*4+1],coordinates[i*4+2],coordinates[i*4+3]),confidence[i]));
-            return new Result(boxes,b.getInt("peak"),b.getLong("elapsed"));
+            return new Result(boxes,b.getInt("peak"),b.getLong("elapsed"),b.getInt("rejected"),b.getString("validation","No validation"),b.getString("nightState","Unknown"));
         }catch(android.os.RemoteException e){throw new IOException("AI process died",e);}
         catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("AI inference interrupted",e);}
         finally{pending=null;}

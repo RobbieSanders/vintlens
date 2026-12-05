@@ -53,6 +53,8 @@ public final class PersonAiService extends Service {
             if(width!=320||height!=180||pixels==null||pixels.length!=width*height||!Float.isFinite(threshold)||threshold<0||threshold>1)throw new IOException("Invalid AI frame");
             initialize();
             long started=SystemClock.elapsedRealtime();
+            PersonValidation.Enhancement enhanced=PersonValidation.enhance(pixels,width,height,data.getBoolean("night",true));
+            pixels=enhanced.pixels;String zone=data.getString("zone","Full frame");
             input.clear();
             for(int y=0;y<inputHeight;y++){
                 float sy=y*(height-1f)/(inputHeight-1f);int y0=(int)sy,y1=Math.min(height-1,y0+1);float fy=sy-y0;
@@ -70,18 +72,23 @@ public final class PersonAiService extends Service {
             float[][][] boxes=new float[1][maxResults][4];float[][] category=new float[1][maxResults],confidence=new float[1][maxResults];float[] number=new float[1];
             Map<Integer,Object> outputs=new HashMap<>();outputs.put(locations,boxes);outputs.put(classes,category);outputs.put(scores,confidence);outputs.put(count,number);
             model.runForMultipleInputsOutputs(new Object[]{input},outputs);
-            ArrayList<Float> coords=new ArrayList<>();ArrayList<Integer> accepted=new ArrayList<>();int peak=0;
+            ArrayList<Float> coords=new ArrayList<>();ArrayList<Integer> accepted=new ArrayList<>();int peak=0,rejected=0;String validation="No person candidate";
             int total=Math.min(maxResults,Math.max(0,(int)number[0]));
             for(int i=0;i<total;i++){
                 float score=confidence[0][i],label=category[0][i];if(!Float.isFinite(score)||!Float.isFinite(label)||Math.round(label)!=personClass)continue;
                 int pct=Math.max(0,Math.min(100,Math.round(score*100)));peak=Math.max(peak,pct);
-                float[] b=boxes[0][i];if(score<threshold||!Float.isFinite(b[0])||!Float.isFinite(b[1])||!Float.isFinite(b[2])||!Float.isFinite(b[3]))continue;
+                float[] b=boxes[0][i];
+                if(score<threshold){if(accepted.isEmpty()&&rejected==0)validation="Below confidence threshold";continue;}
+                PersonValidation.Box candidate=new PersonValidation.Box(b[1],b[0],b[3],b[2],pct);
+                String reason=PersonValidation.reject(candidate,zone);
+                if(reason!=null){rejected++;validation=reason;continue;}
                 float x1=clip(b[1])*width,y1=clip(b[0])*height,x2=clip(b[3])*width,y2=clip(b[2])*height;
-                if(x2<=x1||y2<=y1)continue;
                 coords.add(x1);coords.add(y1);coords.add(x2);coords.add(y2);accepted.add(pct);
             }
             float[] flattened=new float[coords.size()];int[] percentages=new int[accepted.size()];
             for(int i=0;i<flattened.length;i++)flattened[i]=coords.get(i);for(int i=0;i<percentages.length;i++)percentages[i]=accepted.get(i);
+            if(!accepted.isEmpty())validation="Valid shape"+(rejected>0?" · "+rejected+" other box(es) rejected":"");
+            reply.putInt("rejected",rejected);reply.putString("validation",validation);reply.putString("nightState",enhanced.applied?"Night enhancement on":data.getBoolean("night",true)?"Standard color input":"Night enhancement off");
             reply.putFloatArray("boxes",flattened);reply.putIntArray("confidence",percentages);reply.putInt("peak",peak);reply.putLong("elapsed",SystemClock.elapsedRealtime()-started);
         }catch(Exception|LinkageError e){reply.putString("error","Interpreter: "+e.getClass().getSimpleName());if(model!=null){try{model.close();}catch(RuntimeException ignored){}model=null;}}
         try{if(message.replyTo!=null){Message response=Message.obtain(null,INFER);response.setData(reply);message.replyTo.send(response);}}catch(RemoteException ignored){}

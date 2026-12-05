@@ -14,6 +14,7 @@ final class PersonPresence {
         if(absentFrames>=3&&now-absentSince>=8000){present=false;absentSince=-1;absentFrames=0;}
         return false;
     }
+    boolean isPresent(){return present;}
     void pause(){absentSince=-1;absentFrames=0;}
     void reset(){present=false;pause();}
 }

@@ -1,0 +1,79 @@
+package com.gathin.cameratest;
+
+import java.util.*;
+
+final class PersonValidation {
+    static final class Box {
+        final float left,top,right,bottom;final int confidence;
+        Box(float left,float top,float right,float bottom,int confidence){this.left=left;this.top=top;this.right=right;this.bottom=bottom;this.confidence=confidence;}
+        float width(){return right-left;}float height(){return bottom-top;}
+        float cx(){return (left+right)/2;}float cy(){return (top+bottom)/2;}
+    }
+    private static float clip(float x){return Math.max(0f,Math.min(1f,x));}
+    static String reject(Box b,String zone){
+        if(!Float.isFinite(b.left)||!Float.isFinite(b.top)||!Float.isFinite(b.right)||!Float.isFinite(b.bottom))return "Invalid coordinates";
+        if(b.left<-.25f||b.top<-.25f||b.right>1.25f||b.bottom>1.25f)return "Box far outside frame";
+        float w=clip(b.right)-clip(b.left),h=clip(b.bottom)-clip(b.top);
+        if(w<=0||h<=0)return "Invalid box";
+        if(w*h>.65f||w>.85f)return "Rejected oversized box";
+        if(w<.015f||h<.03f)return "Rejected tiny box";
+        if(w*320f/(h*180f)>1.8f)return "Rejected wide box";
+        float cy=(clip(b.top)+clip(b.bottom))/2;
+        float cutoff="Ignore top 35%".equals(zone)?.35f:"Ignore top 20%".equals(zone)?.20f:0f;
+        if(cy<cutoff)return "Outside detection area";
+        return null;
+    }
+    static boolean related(Box a,Box b){
+        float w=Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left)),h=Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
+        float intersection=w*h,union=a.width()*a.height()+b.width()*b.height()-intersection;
+        if(union>0&&intersection/union>=.15f)return true;
+        float dx=Math.abs(a.cx()-b.cx()),dy=Math.abs(a.cy()-b.cy());
+        float areaA=a.width()*a.height(),areaB=b.width()*b.height();
+        return dx<=Math.max(.08f,Math.max(a.width(),b.width())*.65f)&&dy<=Math.max(.08f,Math.max(a.height(),b.height())*.5f)&&areaA>0&&areaB>0&&Math.min(areaA,areaB)/Math.max(areaA,areaB)>=.2f;
+    }
+    static final class Tracker{
+        private static final long MAX_GAP_MS=15000L;
+        private static final class Track{final Box box;final int streak;Track(Box box,int streak){this.box=box;this.streak=streak;}}
+        private List<Track> tracks=new ArrayList<>();private long last=-1;private int best;
+        boolean observe(List<Box> boxes,long now){
+            if(last<0||now<last||now-last>MAX_GAP_MS)reset();
+            last=now;List<Track> next=new ArrayList<>();best=0;
+            for(Box b:boxes){
+                int count=1;
+                for(Track t:tracks)if(related(t.box,b))count=Math.max(count,Math.min(3,t.streak+1));
+                next.add(new Track(b,count));best=Math.max(best,count);
+            }
+            tracks=next;return best>=3;
+        }
+        int streak(){return best;}
+        void reset(){tracks=new ArrayList<>();last=-1;best=0;}
+    }
+    static final class Enhancement{final int[] pixels;final boolean applied;Enhancement(int[] pixels,boolean applied){this.pixels=pixels;this.applied=applied;}}
+    private static int lum(int p){return (77*((p>>16)&255)+150*((p>>8)&255)+29*(p&255))>>8;}
+    static Enhancement enhance(int[] pixels,int width,int height,boolean enabled){
+        if(!enabled)return new Enhancement(pixels,false);
+        int neutral=0,n=0;int[] histogram=new int[256];
+        for(int i=0;i<pixels.length;i+=4){
+            int p=pixels[i],r=(p>>16)&255,g=(p>>8)&255,b=p&255;
+            if(Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b))<=12)neutral++;
+            histogram[lum(p)]++;n++;
+        }
+        if(n==0||neutral*100<n*95)return new Enhancement(pixels,false);
+        int low=0,high=255,sum=0;
+        while(low<255&&(sum+=histogram[low])<Math.max(1,n/20))low++;
+        sum=0;while(high>0&&(sum+=histogram[high])<Math.max(1,n/20))high--;
+        float gain=Math.min(1.18f,Math.max(1f,210f/Math.max(1,high-low)));
+        int[] gray=new int[pixels.length],out=new int[pixels.length];
+        for(int i=0;i<gray.length;i++)gray[i]=lum(pixels[i]);
+        for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+            int i=y*width+x,v=gray[i],total=v*4,weight=4;
+            if(x>0&&Math.abs(gray[i-1]-v)<=18){total+=gray[i-1];weight++;}
+            if(x+1<width&&Math.abs(gray[i+1]-v)<=18){total+=gray[i+1];weight++;}
+            if(y>0&&Math.abs(gray[i-width]-v)<=18){total+=gray[i-width];weight++;}
+            if(y+1<height&&Math.abs(gray[i+width]-v)<=18){total+=gray[i+width];weight++;}
+            int value=Math.max(0,Math.min(255,Math.round((total/(float)weight-128)*gain+128)));
+            out[i]=0xff000000|(value<<16)|(value<<8)|value;
+        }
+        return new Enhancement(out,true);
+    }
+}

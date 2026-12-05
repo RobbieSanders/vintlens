@@ -17,6 +17,8 @@ final class LocalMotionMonitor implements AutoCloseable {
     static final int WIDTH=320,HEIGHT=180;
     private final LocalMotionDetector detector=new LocalMotionDetector();
     private final PersonPresence presence=new PersonPresence();
+    private final PersonValidation.Tracker tracking=new PersonValidation.Tracker();
+    private String previousAiConfig="";
     private PersonDetector ai;
     private int[] previousFrame;
     private String previousMode="",presenceKey="";
@@ -53,7 +55,14 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(!blocked.isEmpty()){pause("Paused · "+blocked);return null;}
         String mode=options.localDetectionMode();boolean personMode="AI person".equals(mode);
         String identity=marker+":"+key;
-        if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest){presence.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;lastAlert=0;lastInferenceAt=0;}
+        String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality52","SD"))?"HD":"SD";
+        boolean night=options.get("aiNight52",true);String zone=options.prefs.getString("aiZone52","Full frame");
+        String config=quality+":"+night+":"+zone+":"+options.prefs.getString("localMotionSensitivity","Normal");
+        if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest||!config.equals(previousAiConfig)){
+            if(!config.equals(previousAiConfig)||!mode.equals(previousMode))pause("Detection settings changed");
+            presence.reset();tracking.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;previousAiConfig=config;lastAlert=0;lastInferenceAt=0;
+            diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Waiting for fresh frames").apply();
+        }
         if(!personMode&&ai!=null){ai.close();ai=null;}
         String arm=arms.get(key);
         boolean eligibleArm=arm!=null&&now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L)&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",arm,options.get("stay",true),options.get("away",true),options.get("disarmed",false),false,false,true,true);
@@ -71,9 +80,11 @@ final class LocalMotionMonitor implements AutoCloseable {
                 if(camera==null||!current(marker,key)){pause("Selected camera unavailable or session changed");retryAt=now+15000L;return null;}
                 if(!test&&!options.cameraEnabled(AlertExtras.panel(key),camera.name)){pause("Camera notifications disabled");return null;}
                 VivintClient.Stream stream=null;
-                for(VivintClient.Stream source:camera.streams)if(source.label.startsWith("SD")&&!source.label.contains("without Opus")){stream=source;break;}
-                if(stream==null)for(VivintClient.Stream source:camera.streams)if(source.label.startsWith("SD")){stream=source;break;}
-                if(stream==null){pause("No SD stream for selected camera");retryAt=now+30000L;return null;}
+                for(VivintClient.Stream source:camera.streams)if(source.label.startsWith(quality)&&!source.label.contains("without Opus")){stream=source;break;}
+                if(stream==null)for(VivintClient.Stream source:camera.streams)if(source.label.startsWith(quality)){stream=source;break;}
+                if(stream==null&&"HD".equals(quality))for(VivintClient.Stream source:camera.streams)if(source.label.startsWith("SD")){stream=source;break;}
+                if(stream==null){pause("No compatible stream for selected camera");retryAt=now+30000L;return null;}
+                diagnostics.edit().putString("aiSource52",stream.label+("HD".equals(quality)&&!stream.label.startsWith("HD")?" (HD unavailable)":"")).apply();
                 session=marker;recorder=new TimeShiftRecorder(context,stream,5,true);report("Connecting to "+camera.name+" · Waiting for first segment");
             }catch(Exception|LinkageError e){error("Camera startup failed ("+e.getClass().getSimpleName()+")");pause("Unable to start selected camera");retryAt=now+15000L;}
             return null;
@@ -88,6 +99,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         List<int[]> frames=sample(latest);
         if(frames.isEmpty()){
             diagnostics.edit().putLong("motionDecodeFailures",diagnostics.getLong("motionDecodeFailures",0)+1).apply();
+            tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Frame decoding failed").apply();
             error("Both Android video decoding methods returned no frame");report("Segment received · Frame decoding failed");return null;
         }
         if(!current(marker,key)){pause("Session or camera changed during decoding");return null;}
@@ -106,12 +118,16 @@ final class LocalMotionMonitor implements AutoCloseable {
                     long inferenceStart=SystemClock.elapsedRealtime();
                     if(lastInferenceAt!=0&&inferenceStart-lastInferenceAt<1000L)continue;
                     lastInferenceAt=inferenceStart;
-                    PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f);
+                    PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone);
+                    ArrayList<PersonValidation.Box> candidates=new ArrayList<>();
+                    for(PersonDetector.Box b:result.boxes)candidates.add(new PersonValidation.Box(b.bounds.left/WIDTH,b.bounds.top/HEIGHT,b.bounds.right/WIDTH,b.bounds.bottom/HEIGHT,b.confidence));
+                    boolean confirmed=tracking.observe(candidates,SystemClock.elapsedRealtime());
+                    diagnostics.edit().putInt("aiConfirm52",tracking.streak()).putLong("aiRejected52",diagnostics.getLong("aiRejected52",0)+result.rejected).putString("aiValidation52",confirmed?"Person confirmed across 3 frames":!candidates.isEmpty()?"Candidate "+tracking.streak()+"/3 · "+result.validation:result.validation).putString("aiNightState52",result.nightState).apply();
                     diagnostics.edit().putString("personRuntimeStatus","AI inference successful · CPU, 1 thread").apply();
                     inference=result.elapsedMs;
                     if(best==null||result.confidence>=best.confidence){best=result;display=frame;people=result.boxes.size();}
                     peak=Math.max(peak,result.confidence);
-                    boolean entered=presence.observe(!result.boxes.isEmpty(),SystemClock.elapsedRealtime());
+                    boolean entered=presence.observe(confirmed||presence.isPresent()&&!candidates.isEmpty(),SystemClock.elapsedRealtime());
                     if(entered&&triggerFrame==null){triggerFrame=frame;triggerResult=result;}
                     detected|=entered;
                 }else{
@@ -222,7 +238,7 @@ final class LocalMotionMonitor implements AutoCloseable {
     void pause(String reason){
         if(ai!=null){ai.close();ai=null;}lastInferenceAt=0;
         if(recorder!=null){recorder.close();recorder=null;}
-        camera=null;session="";lastSegment="";detector.reset();previousFrame=null;presence.pause();clearTestSample();report(reason);
+        camera=null;session="";lastSegment="";detector.reset();previousFrame=null;presence.pause();tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).apply();clearTestSample();report(reason);
     }
     @Override public void close(){clearEventPreview();pause("Stopped");presence.reset();if(ai!=null){ai.close();ai=null;}}
 }
