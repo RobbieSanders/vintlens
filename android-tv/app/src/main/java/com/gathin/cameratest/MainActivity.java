@@ -53,6 +53,7 @@ public final class MainActivity extends Activity {
     private String loginEmail="",loginPassword="";
     private CharSequence authPrimaryLabel;
     private ProgressBar authProgress;
+    private final java.util.Map<View,Integer> hiddenAuthViews=new java.util.LinkedHashMap<>();
     private void authFeedback(String message,boolean working){
         status.setText(message);
         if(authProgress!=null)authProgress.setVisibility(working?View.VISIBLE:View.GONE);
@@ -61,8 +62,13 @@ public final class MainActivity extends Activity {
             authPrimary.setContentDescription(working?message:authPrimaryLabel);
             updateNumericEntry();
         }
+        if(!numericFields.isEmpty()){
+            if(working){hideKeyboard();for(int i=0;i<root.getChildCount();i++){View v=root.getChildAt(i);if(v==status||v==authProgress)continue;if(!hiddenAuthViews.containsKey(v))hiddenAuthViews.put(v,v.getVisibility());v.setVisibility(View.GONE);}}
+            else{for(java.util.Map.Entry<View,Integer> e:hiddenAuthViews.entrySet())e.getKey().setVisibility(e.getValue());hiddenAuthViews.clear();if(!numericKeys.isEmpty())numericKeys.get(0).requestFocus();}
+        }
     }
     private void resetAuthFeedback(){
+        hiddenAuthViews.clear();
         authPrimary=null;authSecondary=null;authPrimaryLabel=null;authProgress=null;pinBack=null;
     }
     private void addAuthProgress(){
@@ -1536,14 +1542,16 @@ public final class MainActivity extends Activity {
                     button("Sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High","Very high"}));
                     if("AI person".equals(alerts.localDetectionMode())){
                         button("AI camera quality: "+alerts.prefs.getString("aiQuality52","SD"),()->chooseAlertText("AI camera quality","aiQuality52",new String[]{"SD","HD"}));
-                        toggle("Automatic night vision enhancement","aiNight52",true,null);
+                        toggle("Automatic night vision enhancement","aiNight53",false,null);
+                        button("AI confirmation: "+alerts.prefs.getString("aiConfirmMode53","Balanced"),()->chooseAlertText("AI confirmation","aiConfirmMode53",new String[]{"Responsive","Balanced","Strict"}));
+                        button("AI framing: "+alerts.prefs.getString("aiFraming53","Full view"),()->chooseAlertText("AI framing","aiFraming53",new String[]{"Full view","Center zoom"}));
                         button("Detection area: "+alerts.prefs.getString("aiZone52","Full frame"),()->chooseAlertText("Detection area","aiZone52",new String[]{"Full frame","Ignore top 20%","Ignore top 35%"}));
-                        root.addView(text("AI confirms a person across three consistent frames. HD uses more resources; SD is recommended for older TVs. Detection area ignores objects centered in the selected upper band.",13,MUTED));
+                        root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. Center zoom analyzes the center only, not the edges. SD is recommended for older TVs.",13,MUTED));
                     }
                     button("Live detection test",this::showLocalMotionTest);
                     section("Local event preview");
                     button("Preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview51",new String[]{"Snapshot","Recorded video","Text only"}));
-                    root.addView(text("Snapshot shows the actual detection frame. Recorded video plays the completed segment containing it, then shows the snapshot. No extra camera connection.",13,MUTED));
+                    root.addView(text("Snapshot shows the actual detection frame. Recorded video uses recent completed footage through the detection and offers replay. No extra camera connection.",13,MUTED));
                 }
                 section("Pause schedule");
                 toggle("Pause local detection during scheduled hours","localQuiet51",false,this::showSettings);
@@ -1602,7 +1610,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.52",22,WHITE));
+        root.addView(text("VintLens · Version 0.53",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1690,7 +1698,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():"localPreview51".equals(key)?alerts.localPreviewMode():"aiQuality52".equals(key)?alerts.prefs.getString(key,"SD"):"aiZone52".equals(key)?alerts.prefs.getString(key,"Full frame"):alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():"localPreview51".equals(key)?alerts.localPreviewMode():"aiQuality52".equals(key)?alerts.prefs.getString(key,"SD"):"aiZone52".equals(key)?alerts.prefs.getString(key,"Full frame"):"aiConfirmMode53".equals(key)?alerts.prefs.getString(key,"Balanced"):"aiFraming53".equals(key)?alerts.prefs.getString(key,"Full view"):alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1723,7 +1731,7 @@ public final class MainActivity extends Activity {
             int score=d.getInt(prefix+"Score",0),threshold=d.getInt(prefix+"Threshold",0);
             movement=d.getLong(prefix+"Last",0);
             meter.setProgress(score);
-            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\nPeople: "+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest person confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nLast error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/3 · Rejected boxes: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
+            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest person confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
             if(frame!=null){
                 android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);
@@ -1832,7 +1840,7 @@ public final class MainActivity extends Activity {
             +"\n"+d.getString("pollReport","No event counts yet")
             +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
             +"\n"+d.getString("filterReport","No filter counts yet")
-            +"\n\nPOPUP DELIVERY\nLast delivery: "+d.getString("delivery","None")
+            +"\n\nLOCAL DETECTION (last background check)\n"+d.getString("motionBackground53","No background check yet")+"\nLast background frame: "+EventTimestamp.display(d.getLong("motionBackgroundFrame53",0))+"\nLast background decision: "+d.getString("motionBackgroundDecision53","None")+"\nLast local preview: "+d.getString("localPreview53Status","None")+"\n\nPOPUP DELIVERY\nLast delivery: "+d.getString("delivery","None")
             +"\nPopup duration: "+durationLabel(alerts.durationSeconds())+" · one alert at a time"
             +"\nPriority decision: "+d.getString("priorityDecision","None")
             +"\nLast popup opened: "+d.getString("popupOpened","None")

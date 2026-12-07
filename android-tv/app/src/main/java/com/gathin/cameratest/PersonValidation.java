@@ -32,21 +32,49 @@ final class PersonValidation {
         return dx<=Math.max(.08f,Math.max(a.width(),b.width())*.65f)&&dy<=Math.max(.08f,Math.max(a.height(),b.height())*.5f)&&areaA>0&&areaB>0&&Math.min(areaA,areaB)/Math.max(areaA,areaB)>=.2f;
     }
     static final class Tracker{
-        private static final long MAX_GAP_MS=15000L;
-        private static final class Track{final Box box;final int streak;Track(Box box,int streak){this.box=box;this.streak=streak;}}
+        private static final long MAX_GAP_MS=12000L;
+        private static final class Track{final Box box;final int mask;Track(Box box,int mask){this.box=box;this.mask=mask;}}
         private List<Track> tracks=new ArrayList<>();private long last=-1;private int best;
-        boolean observe(List<Box> boxes,long now){
+        static int required(String mode){return "Responsive".equals(mode)?1:"Strict".equals(mode)?3:2;}
+        boolean observe(List<Box> boxes,long now){return observe(boxes,now,"Strict");}
+        boolean observe(List<Box> boxes,long now,String mode){
             if(last<0||now<last||now-last>MAX_GAP_MS)reset();
             last=now;List<Track> next=new ArrayList<>();best=0;
+            boolean strict="Strict".equals(mode);
             for(Box b:boxes){
-                int count=1;
-                for(Track t:tracks)if(related(t.box,b))count=Math.max(count,Math.min(3,t.streak+1));
-                next.add(new Track(b,count));best=Math.max(best,count);
+                int mask=1;
+                for(Track t:tracks)if(related(t.box,b)){
+                    int candidate=((t.mask<<1)&31)|1;
+                    if(Integer.bitCount(candidate)>Integer.bitCount(mask))mask=candidate;
+                }
+                next.add(new Track(b,mask));best=Math.max(best,Math.min(required(mode),Integer.bitCount(mask)));
             }
-            tracks=next;return best>=3;
+            if(!strict)for(Track t:tracks){int shifted=(t.mask<<1)&31;if(shifted!=0){boolean matched=false;for(Box b:boxes)if(related(t.box,b)){matched=true;break;}if(!matched)next.add(new Track(t.box,shifted));}}
+            tracks=next;return best>=required(mode);
         }
         int streak(){return best;}
         void reset(){tracks=new ArrayList<>();last=-1;best=0;}
+    }
+    static final class Framing{
+        final int width,height,outW,outH;final float cropX,cropW,scale,padX,padY,contentW,contentH;
+        Framing(int width,int height,int outW,int outH,boolean zoom){
+            this.width=width;this.height=height;this.outW=outW;this.outH=outH;
+            cropW=zoom?Math.min(width,height):width;cropX=(width-cropW)/2;
+            scale=Math.min(outW/cropW,outH/(float)height);contentW=cropW*scale;contentH=height*scale;
+            padX=(outW-contentW)/2;padY=(outH-contentH)/2;
+        }
+        boolean content(int x,int y){return x>=padX&&x<padX+contentW&&y>=padY&&y<padY+contentH;}
+        float sourceX(int x){return Math.max(cropX,Math.min(cropX+cropW-1,cropX+(x-padX)/scale));}
+        float sourceY(int y){return Math.max(0,Math.min(height-1,(y-padY)/scale));}
+        Box map(float l,float t,float r,float b,int confidence){
+            if(!Float.isFinite(l)||!Float.isFinite(t)||!Float.isFinite(r)||!Float.isFinite(b)||r<=l||b<=t)return null;
+            float x1=l*outW,x2=r*outW,y1=t*outH,y2=b*outH;
+            float raw=(x2-x1)*(y2-y1);
+            float ix1=Math.max(x1,padX),ix2=Math.min(x2,padX+contentW),iy1=Math.max(y1,padY),iy2=Math.min(y2,padY+contentH);
+            if(ix2<=ix1||iy2<=iy1||((ix2-ix1)*(iy2-iy1))/raw<.60f)return null;
+            if((ix2-ix1)*(iy2-iy1)/(contentW*contentH)>.65f)return null;
+            return new Box((cropX+(ix1-padX)/scale)/width,(iy1-padY)/scale/height,(cropX+(ix2-padX)/scale)/width,(iy2-padY)/scale/height,confidence);
+        }
     }
     static final class Enhancement{final int[] pixels;final boolean applied;Enhancement(int[] pixels,boolean applied){this.pixels=pixels;this.applied=applied;}}
     private static int lum(int p){return (77*((p>>16)&255)+150*((p>>8)&255)+29*(p&255))>>8;}

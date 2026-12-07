@@ -33,4 +33,25 @@ public class PersonValidationTest {
         int[] color={0xffff0000,0xffff0000,0xffff0000,0xffff0000};
         assertFalse(PersonValidation.enhance(color,2,2,true).applied);
     }
+    @Test public void balancedAllowsMissedFramesButNotExpiredOnes(){
+        PersonValidation.Tracker t=new PersonValidation.Tracker();
+        List<PersonValidation.Box> one=Collections.singletonList(box(.4f,.3f,.55f,.8f));
+        assertFalse(t.observe(one,1000,"Balanced"));
+        assertFalse(t.observe(Collections.emptyList(),2000,"Balanced"));
+        assertTrue(t.observe(one,3000,"Balanced"));
+        t.reset();assertTrue(t.observe(one,1000,"Responsive"));
+        t.reset();assertFalse(t.observe(one,1000,"Balanced"));
+        for(int j=2;j<=5;j++)assertFalse(t.observe(Collections.emptyList(),j*1000,"Balanced"));
+        assertFalse(t.observe(one,6000,"Balanced"));
+    }
+    @Test public void letterboxAndZoomMapToOriginalFrame(){
+        PersonValidation.Framing full=new PersonValidation.Framing(320,180,320,320,false);
+        assertEquals(70f,full.padY,.01f);
+        assertNull(full.map(.1f,0,.3f,.1f,50));
+        PersonValidation.Box b=full.map(.4f,.3125f,.6f,.6875f,50);
+        assertNotNull(b);assertEquals(.4f,b.left,.001f);assertEquals(1f/6f,b.top,.001f);
+        PersonValidation.Framing zoom=new PersonValidation.Framing(320,180,320,320,true);
+        b=zoom.map(.3f,.2f,.7f,.8f,50);assertNotNull(b);assertEquals(.3875f,b.left,.001f);
+        assertNull(zoom.map(0,0,1,1,50));
+    }
 }

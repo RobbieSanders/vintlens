@@ -49,6 +49,9 @@ public final class AlertService extends Service {
     private volatile int previewGeneration;
     private java.io.File popupClip;
     private LocalEventPreview pendingLocalPreview;
+    private TextView localClipStatus;
+    private Button localReplay;
+    private boolean localFirstFrame;
     private android.graphics.Bitmap localPopupBitmap;
     private androidx.media3.exoplayer.ExoPlayer popupStream;
     private androidx.media3.ui.AspectRatioFrameLayout popupStreamFrame;
@@ -116,7 +119,7 @@ public final class AlertService extends Service {
     }
     @Override public void onCreate(){
         super.onCreate();
-        java.io.File[] stale=new java.io.File(getCacheDir(),"popup-clips").listFiles();if(stale!=null)for(java.io.File file:stale)if(file.isFile())file.delete();
+        java.io.File[] stale=new java.io.File(getCacheDir(),"popup-clips").listFiles();if(stale!=null)for(java.io.File file:stale)LocalEventPreview.deleteOwned(file);
         options=new AlertPreferences(this);vault=new SessionVault(this);extras=new AlertExtras(this);
         windows=getSystemService(WindowManager.class);
         NotificationChannel status=new NotificationChannel(STATUS_CHANNEL,"Security monitoring",NotificationManager.IMPORTANCE_LOW);
@@ -161,7 +164,7 @@ public final class AlertService extends Service {
         if(options.enabled()&&motionWorker==null){
             localMotion=new LocalMotionMonitor(this,vault,options);
             motionWorker=Executors.newSingleThreadScheduledExecutor();
-            motionWorker.scheduleWithFixedDelay(this::checkLocalMotion,0,1,TimeUnit.SECONDS);
+            motionWorker.scheduleWithFixedDelay(this::checkLocalMotion,0,500,TimeUnit.MILLISECONDS);
         }
         refreshRealtime();
         if(test){
@@ -651,7 +654,9 @@ public final class AlertService extends Service {
         }
         if(previewMedia!=null){try{previewMedia.release();}catch(RuntimeException ignored){}previewMedia=null;}
         if(previewVlc!=null){try{previewVlc.release();}catch(RuntimeException ignored){}previewVlc=null;}
-        if(popupClip!=null){popupClip.delete();popupClip=null;}
+        if(popupClip!=null){LocalEventPreview.deleteClip(popupClip);popupClip=null;}
+        if(localReplay!=null)localReplay.setVisibility(View.GONE);
+        localReplay=null;localClipStatus=null;localFirstFrame=false;
         if(localPopupBitmap!=null){localPopupBitmap.recycle();localPopupBitmap=null;}
     }
     private boolean localImageAllowed(VivintClient.Alert event,String marker){
@@ -671,6 +676,17 @@ public final class AlertService extends Service {
         }
         frame.addView(popupImage,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));box.addView(frame,new LinearLayout.LayoutParams(-1,h));
         TextView caption=new TextView(this);caption.setText("Detection frame · "+EventTimestamp.display(event.time));caption.setTextColor(Color.WHITE);caption.setTextSize(11);box.addView(caption);
+        localClipStatus=new TextView(this);localClipStatus.setTextColor(0xffa8bdd0);localClipStatus.setTextSize(11);localClipStatus.setMaxLines(2);box.addView(localClipStatus);
+        localStatus(captured.status);
+        if(popupClip!=null&&!options.get("passivePopup",false)){
+            localReplay=popupButton("Replay recording",false);localReplay.setVisibility(View.GONE);
+            localReplay.setOnClickListener(v->{if(overlay!=null&&localImageAllowed(event,captured.session)&&popupStream==null)playLocalClip(event,captured.session,previewGeneration);});
+            box.addView(localReplay,new LinearLayout.LayoutParams(-1,dp(36)));
+        }
+    }
+    private void localStatus(String message){
+        if(localClipStatus!=null)localClipStatus.setText(message);
+        diagnostics().edit().putString("localPreview53Status",message).putString("previewState",message).apply();
     }
     @androidx.media3.common.util.UnstableApi
     private void startLocalPreview(VivintClient.Alert event){
@@ -681,33 +697,43 @@ public final class AlertService extends Service {
             if(generation!=previewGeneration)return;
             if(!localImageAllowed(event,marker)){stopPreview();return;}ui.postDelayed(this,500L);
         }};ui.postDelayed(historicalGuard,500L);
-        diagnostics().edit().putString("previewSource","Local detection frame").putString("previewState","Snapshot visible").apply();
-        if(popupClip==null||popupTexture==null)return;
+        diagnostics().edit().putString("previewSource","Local detection frame").apply();
+        if(popupClip==null||popupTexture==null){localStatus(captured.status);return;}
+        ui.post(()->{if(generation==previewGeneration&&overlay!=null&&localImageAllowed(event,marker))playLocalClip(event,marker,generation);});
+    }
+    @androidx.media3.common.util.UnstableApi
+    private void playLocalClip(VivintClient.Alert event,String marker,int generation){
+        if(popupClip==null||popupTexture==null||popupStream!=null||generation!=previewGeneration)return;
         try{
+            localFirstFrame=false;if(localReplay!=null)localReplay.setVisibility(View.GONE);
+            localStatus("Loading recorded event…");
             androidx.media3.exoplayer.ExoPlayer player=ProgressiveClip.create(this,true);popupStream=player;
             popupStreamFrame.setVisibility(View.VISIBLE);player.setVideoTextureView(popupTexture);
             player.addListener(new androidx.media3.common.Player.Listener(){
                 @Override public void onRenderedFirstFrame(){
-                    if(player==popupStream&&generation==previewGeneration&&localImageAllowed(event,marker)){popupImage.setVisibility(View.INVISIBLE);diagnostics().edit().putString("previewSource","Local recorded segment").putString("previewState","Playing muted").apply();}
+                    if(player==popupStream&&generation==previewGeneration&&localImageAllowed(event,marker)){
+                        localFirstFrame=true;popupImage.setVisibility(View.INVISIBLE);
+                        diagnostics().edit().putString("previewSource","Local recorded event").apply();localStatus("Playing recording · Muted");
+                    }
                 }
-                @Override public void onPlaybackStateChanged(int state){if(state==androidx.media3.common.Player.STATE_ENDED)ui.post(()->finishLocalVideo(player,generation));}
-                @Override public void onPlayerError(androidx.media3.common.PlaybackException e){ui.post(()->finishLocalVideo(player,generation));}
+                @Override public void onPlaybackStateChanged(int state){if(state==androidx.media3.common.Player.STATE_ENDED)ui.post(()->finishLocalVideo(player,generation,localFirstFrame?"Recording ended":"No video frame decoded"));}
+                @Override public void onPlayerError(androidx.media3.common.PlaybackException e){ui.post(()->finishLocalVideo(player,generation,"Video failed: "+e.getErrorCodeName()));}
             });
-            player.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(android.net.Uri.fromFile(popupClip)).setMimeType("video/mp2t").build());
+            player.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(android.net.Uri.fromFile(popupClip)).setMimeType("application/x-mpegURL").build());
             player.prepare();player.play();
-            previewTimeout=()->finishLocalVideo(player,generation);ui.postDelayed(previewTimeout,15000L);
-        }catch(RuntimeException|LinkageError e){finishLocalVideo(popupStream,generation);}
+            previewTimeout=()->finishLocalVideo(player,generation,localFirstFrame?"Recording preview timed out":"Video did not start");ui.postDelayed(previewTimeout,20000L);
+        }catch(RuntimeException|LinkageError e){finishLocalVideo(popupStream,generation,"Video unavailable: "+e.getClass().getSimpleName());}
     }
-    private void finishLocalVideo(androidx.media3.exoplayer.ExoPlayer player,int generation){
+    private void finishLocalVideo(androidx.media3.exoplayer.ExoPlayer player,int generation,String reason){
         if(generation!=previewGeneration||player!=popupStream)return;
         popupStream=null;if(player!=null)try{player.release();}catch(RuntimeException ignored){}
         if(popupStreamFrame!=null)popupStreamFrame.setVisibility(View.GONE);
         if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);
-        if(popupClip!=null){popupClip.delete();popupClip=null;}
+        if(localReplay!=null&&popupClip!=null)localReplay.setVisibility(View.VISIBLE);
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
-        diagnostics().edit().putString("previewState","Local detection snapshot").apply();
+        localStatus(reason+" · Snapshot shown");
     }
-    private int popupWidth(){
+        private int popupWidth(){
         float fraction="Small".equals(options.size())?0.20f:"Large".equals(options.size())?0.32f:0.26f;
         int screen=getResources().getDisplayMetrics().widthPixels;
         return Math.min(dp(400),Math.max(dp(160),Math.round(screen*fraction)));

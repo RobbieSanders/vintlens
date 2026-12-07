@@ -53,13 +53,15 @@ public final class PersonAiService extends Service {
             if(width!=320||height!=180||pixels==null||pixels.length!=width*height||!Float.isFinite(threshold)||threshold<0||threshold>1)throw new IOException("Invalid AI frame");
             initialize();
             long started=SystemClock.elapsedRealtime();
-            PersonValidation.Enhancement enhanced=PersonValidation.enhance(pixels,width,height,data.getBoolean("night",true));
+            PersonValidation.Enhancement enhanced=PersonValidation.enhance(pixels,width,height,data.getBoolean("night",false));
             pixels=enhanced.pixels;String zone=data.getString("zone","Full frame");
+            PersonValidation.Framing framing=new PersonValidation.Framing(width,height,inputWidth,inputHeight,"Center zoom".equals(data.getString("framing","Full view")));
             input.clear();
             for(int y=0;y<inputHeight;y++){
-                float sy=y*(height-1f)/(inputHeight-1f);int y0=(int)sy,y1=Math.min(height-1,y0+1);float fy=sy-y0;
+                float sy=framing.sourceY(y);
                 for(int x=0;x<inputWidth;x++){
-                    float sx=x*(width-1f)/(inputWidth-1f);int x0=(int)sx,x1=Math.min(width-1,x0+1);float fx=sx-x0;
+                    if(!framing.content(x,y)){input.put((byte)114).put((byte)114).put((byte)114);continue;}
+                    float sx=framing.sourceX(x);int x0=(int)sx,x1=Math.min(width-1,x0+1),y0=(int)sy,y1=Math.min(height-1,y0+1);float fx=sx-x0,fy=sy-y0;
                     int p00=pixels[y0*width+x0],p01=pixels[y0*width+x1],p10=pixels[y1*width+x0],p11=pixels[y1*width+x1];
                     for(int shift=16;shift>=0;shift-=8){
                         float top=((p00>>shift)&255)*(1-fx)+((p01>>shift)&255)*fx;
@@ -79,16 +81,16 @@ public final class PersonAiService extends Service {
                 int pct=Math.max(0,Math.min(100,Math.round(score*100)));peak=Math.max(peak,pct);
                 float[] b=boxes[0][i];
                 if(score<threshold){if(accepted.isEmpty()&&rejected==0)validation="Below confidence threshold";continue;}
-                PersonValidation.Box candidate=new PersonValidation.Box(b[1],b[0],b[3],b[2],pct);
-                String reason=PersonValidation.reject(candidate,zone);
+                PersonValidation.Box candidate=framing.map(b[1],b[0],b[3],b[2],pct);
+                String reason=candidate==null?"Rejected padding or oversized analysis region":PersonValidation.reject(candidate,zone);
                 if(reason!=null){rejected++;validation=reason;continue;}
-                float x1=clip(b[1])*width,y1=clip(b[0])*height,x2=clip(b[3])*width,y2=clip(b[2])*height;
+                float x1=clip(candidate.left)*width,y1=clip(candidate.top)*height,x2=clip(candidate.right)*width,y2=clip(candidate.bottom)*height;
                 coords.add(x1);coords.add(y1);coords.add(x2);coords.add(y2);accepted.add(pct);
             }
             float[] flattened=new float[coords.size()];int[] percentages=new int[accepted.size()];
             for(int i=0;i<flattened.length;i++)flattened[i]=coords.get(i);for(int i=0;i<percentages.length;i++)percentages[i]=accepted.get(i);
             if(!accepted.isEmpty())validation="Valid shape"+(rejected>0?" · "+rejected+" other box(es) rejected":"");
-            reply.putInt("rejected",rejected);reply.putString("validation",validation);reply.putString("nightState",enhanced.applied?"Night enhancement on":data.getBoolean("night",true)?"Standard color input":"Night enhancement off");
+            reply.putInt("rejected",rejected);reply.putString("validation",validation);reply.putString("nightState",enhanced.applied?"Night enhancement on":data.getBoolean("night",false)?"Standard color input":"Night enhancement off");
             reply.putFloatArray("boxes",flattened);reply.putIntArray("confidence",percentages);reply.putInt("peak",peak);reply.putLong("elapsed",SystemClock.elapsedRealtime()-started);
         }catch(Exception|LinkageError e){reply.putString("error","Interpreter: "+e.getClass().getSimpleName());if(model!=null){try{model.close();}catch(RuntimeException ignored){}model=null;}}
         try{if(message.replyTo!=null){Message response=Message.obtain(null,INFER);response.setData(reply);message.replyTo.send(response);}}catch(RemoteException ignored){}

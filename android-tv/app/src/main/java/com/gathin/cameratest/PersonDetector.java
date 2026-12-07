@@ -67,14 +67,14 @@ final class PersonDetector implements AutoCloseable {
             }finally{b.recycle();}
         }
     }
-    Result detect(int[] pixels,int width,int height,float threshold,boolean night,String zone)throws IOException{
+    Result detect(int[] pixels,int width,int height,float threshold,boolean night,String zone,String framing)throws IOException{
         if(dead||closed||remote==null)throw new IOException("AI process disconnected");
         CountDownLatch wait=new CountDownLatch(1);pending=wait;
         final Bundle[] result=new Bundle[1];
         Messenger reply=new Messenger(new Handler(Looper.getMainLooper(),message->{result[0]=message.getData();wait.countDown();return true;}));
         try{
             Message request=Message.obtain(null,PersonAiService.INFER);
-            Bundle data=new Bundle();data.putIntArray("pixels",pixels);data.putInt("width",width);data.putInt("height",height);data.putFloat("threshold",threshold);data.putBoolean("night",night);data.putString("zone",zone);
+            Bundle data=new Bundle();data.putIntArray("pixels",pixels);data.putInt("width",width);data.putInt("height",height);data.putFloat("threshold",threshold);data.putBoolean("night",night);data.putString("zone",zone);data.putString("framing",framing);
             request.setData(data);request.replyTo=reply;Messenger target=remote;
             if(target==null||dead)throw new IOException("AI process disconnected");
             target.send(request);
