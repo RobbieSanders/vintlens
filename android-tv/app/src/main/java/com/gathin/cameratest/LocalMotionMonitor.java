@@ -58,6 +58,13 @@ final class LocalMotionMonitor implements AutoCloseable {
     private void error(String value){diagnostics.edit().putString("motionLastError",value).putString("motionActiveError53",value).apply();}
     private boolean current(String marker,String key){return !marker.isEmpty()&&marker.equals(vault.sessionMarker())&&key.equals(options.localMotionCamera(marker))&&MainActivity.motionForegroundAllowed();}
     private void clearPendingLiveClip(){if(pendingLiveClip!=null){pendingLiveClip.close();pendingLiveClip=null;}pendingClipDeadline=0;pendingClipWall=0;}
+    private void recordBufferStatus(boolean healthy){
+        TimeShiftRecorder r=recorder;if(r==null)return;
+        File latest=r.latestSegment();
+        diagnostics.edit().putString("liveBufferStatus55",r.recordingEnabled()?(healthy?r.recordingStatus():r.failureReason()):"Recording disabled")
+            .putLong("liveBufferDuration55",r.availableMs()).putInt("liveBufferSegments55",r.completedSegments()).putInt("liveBufferFiles55",r.segmentFileCount()).putLong("liveBufferBytes55",r.bufferBytes())
+            .putLong("liveBufferLatest55",latest!=null&&latest.isFile()?latest.lastModified():0).apply();
+    }
     private void memoryProfile(long now){
         if(memoryCheckedAt!=0&&now-memoryCheckedAt<5000L)return;
         memoryCheckedAt=now;
@@ -90,13 +97,31 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(pendingLiveClip==null)return null;
         long now=SystemClock.elapsedRealtime();
         boolean recordingOk=recorder!=null&&recorder.recordingEnabled()&&recorder.healthy();
+        recordBufferStatus(recordingOk);
         File latest=recordingOk?recorder.latestSegment():null;
         boolean fresh=latest!=null&&latest.isFile()&&latest.lastModified()>=pendingClipWall+250L;
-        if(!fresh&&recordingOk&&now<pendingClipDeadline)return null;
+        if(!fresh&&recordingOk&&now<pendingClipDeadline){
+            diagnostics.edit().putString("liveClipStage55","Waiting for segment covering detection").putLong("liveClipWait55",Math.max(0,now-(pendingClipDeadline-6000L))).apply();
+            return null;
+        }
         LocalEventPreview pending=pendingLiveClip;pendingLiveClip=null;
-        LocalEventPreview result=fresh?LocalEventPreview.capture(context,pending.key,pending.session,pending.pixels,latest,recorder.playlist(),true):LocalEventPreview.snapshot(pending.key,pending.session,pending.pixels,recordingOk?"Recording not ready in time · Snapshot shown":"Recording unavailable · Snapshot shown");
-        pending.close();
-        pause("Paused · Local event preview");
+        LocalEventPreview result;
+        long began=SystemClock.elapsedRealtime();
+        try{
+            if(fresh){
+                diagnostics.edit().putString("liveClipStage55","Preparing completed footage").apply();
+                result=LocalEventPreview.capture(context,pending.key,pending.session,pending.pixels,latest,recorder.playlist(),true,1500L);
+            }else{
+                String reason=!recordingOk?"Recording unavailable":latest==null?"No completed recording segment":"No completed segment covering detection";
+                result=LocalEventPreview.snapshot(pending.key,pending.session,pending.pixels,reason+" · Snapshot shown");
+            }
+        }catch(RuntimeException|LinkageError e){result=LocalEventPreview.snapshot(pending.key,pending.session,pending.pixels,"Clip preparation failed ("+e.getClass().getSimpleName()+") · Snapshot shown");}
+        finally{pending.close();}
+        diagnostics.edit().putString("liveClipStage55",result.status).putLong("liveClipWait55",Math.max(0,began-(pendingClipDeadline-6000L)))
+            .putLong("liveClipPrepare55",SystemClock.elapsedRealtime()-began).putLong("liveClipBytes55",result.clipBytes)
+            .putLong("liveClipDuration55",result.clipDurationMs).putInt("liveClipSegments55",result.clipSegments).apply();
+        try{pause("Paused · Local event preview");}
+        catch(RuntimeException|LinkageError e){result.close();return LocalEventPreview.snapshot(pending.key,pending.session,pending.pixels,"Recorder cleanup failed · Snapshot shown");}
         return result;
     }
     VivintClient.Alert tick(String blocked,boolean test,Map<String,String> arms,long armsAt){
@@ -149,7 +174,8 @@ final class LocalMotionMonitor implements AutoCloseable {
                     boolean record="Recorded video".equals(options.localPreviewMode())&&!liveRecordFailed;
                     recorder=new TimeShiftRecorder(context,stream,5,true,true,record,sampleInterval);
                     statsAt=0;lastCpuAt=0;lastReceived=0;recordHealthAt=now;staleFrames=0;
-                    diagnostics.edit().putString("liveEngine54","Live · Hardware decoding preferred").putBoolean("liveRecording54",record).putLong("liveLastReceive54",0).apply();
+                    diagnostics.edit().putString("liveEngine54","Live · Hardware decoding preferred").putBoolean("liveRecording54",record).putLong("liveLastReceive54",0)
+                        .putString("liveBufferStatus55",record?"Waiting for first completed segment":liveRecordFailed?"Disabled after recording failure":"Disabled by preview selection").putLong("liveBufferDuration55",0).putInt("liveBufferSegments55",0).putInt("liveBufferFiles55",0).putLong("liveBufferBytes55",0).putLong("liveBufferLatest55",0).apply();
                     report("Connecting to "+camera.name+" · Waiting for live frames");
                 }else{
                     recorder=new TimeShiftRecorder(context,stream,5,true);
@@ -166,7 +192,8 @@ final class LocalMotionMonitor implements AutoCloseable {
             LiveFrameSource source=recorder.liveFrames();liveStats(source,now);
             if(recorder.recordingEnabled()&&now-recordHealthAt>=3000L){
                 recordHealthAt=now;
-                if(!recorder.healthy()){
+                boolean healthy=recorder.healthy();recordBufferStatus(healthy);
+                if(!healthy){
                     liveRecordFailed=true;error("Live recording unavailable · "+recorder.failureReason());pause("Recovering live detection without video recording");retryAt=now+1000L;return null;
                 }
             }
@@ -251,7 +278,8 @@ final class LocalMotionMonitor implements AutoCloseable {
                 if(usingLive){
                     boolean deferred=video&&recorder.recordingEnabled();
                     eventPreview=LocalEventPreview.snapshot(event.key,marker,image,deferred?"Preparing recent recording · Snapshot shown":video?"Live recording unavailable · Snapshot shown":"Detection snapshot");
-                    if(deferred){pendingLiveClip=LocalEventPreview.snapshot(event.key,marker,image,"Preparing recent recording");pendingClipDeadline=SystemClock.elapsedRealtime()+6000L;pendingClipWall=eventWall;}
+                    if(deferred){pendingLiveClip=LocalEventPreview.snapshot(event.key,marker,image,"Preparing recent recording");pendingClipDeadline=SystemClock.elapsedRealtime()+6000L;pendingClipWall=eventWall;
+                        diagnostics.edit().putString("liveClipStage55","Awaiting popup handoff").putLong("liveClipWait55",0).putLong("liveClipPrepare55",0).putLong("liveClipBytes55",0).putLong("liveClipDuration55",0).putInt("liveClipSegments55",0).putLong("liveClipFirstFrame55",0).apply();}
                 }else eventPreview=LocalEventPreview.capture(context,event.key,marker,image,latest,recorder.playlist(),video);
             }catch(RuntimeException|LinkageError ignored){}
         }

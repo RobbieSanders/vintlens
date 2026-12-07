@@ -52,7 +52,8 @@ public final class AlertService extends Service {
     private TextView localClipStatus;
     private Button localReplay;
     private boolean localFirstFrame;
-    private volatile String liveClipRequestedKey="";
+    private final LocalClipHandoff localClipHandoff=new LocalClipHandoff();
+    private Runnable localPreparationTimeout;
     private android.graphics.Bitmap localPopupBitmap;
     private androidx.media3.exoplayer.ExoPlayer popupStream;
     private androidx.media3.ui.AspectRatioFrameLayout popupStreamFrame;
@@ -192,28 +193,44 @@ public final class AlertService extends Service {
         return "";
     }
     private void checkLocalMotion(){
-        LocalMotionMonitor monitor=localMotion;if(monitor==null)return;
+        LocalMotionMonitor monitor=localMotion;if(monitor==null||localClipHandoff.deliveryPending())return;
         try{
             boolean test=MainActivity.motionTestActive();
             String marker=vault.sessionMarker();
             String block=motionBlock();
             VivintClient.Alert active=activeAlert;
-            if(active!=null&&active.key.equals(liveClipRequestedKey)&&monitor.awaitingLiveClip(block,active,marker)){
+            if(active!=null&&localClipHandoff.requested(active.key)){
+                if(!localClipHandoff.canPoll(active.key))return;
+                if(!monitor.awaitingLiveClip(block,active,marker)){
+                    if(localClipHandoff.markResult(active.key))ui.post(()->failDeferredLocalClip(active.key,"Recording request unavailable · Snapshot shown"));
+                    monitor.pause("Paused · Local preview no longer eligible");return;
+                }
                 LocalEventPreview ready=monitor.pollLiveClip();
-                if(ready!=null){if(!ui.post(()->applyDeferredLocalClip(ready)))ready.close();}
+                if(ready!=null){
+                    if(!localClipHandoff.markResult(active.key)||!ui.post(()->applyDeferredLocalClip(ready)))ready.close();
+                }
                 return;
             }
             VivintClient.Alert event=monitor.tick(block,test,marker.equals(localArmsSession)?localArms:Collections.emptyMap(),localArmsAt);
             LocalEventPreview captured=monitor.takeEventPreview();
             final boolean live=diagnostics().getString("liveEngine54","").startsWith("Live");
-            if(event!=null)ui.post(()->{
-                pendingLocalPreview=captured;
-                try{if(!MainActivity.motionTestActive()&&motionBlock().isEmpty()&&marker.equals(vault.sessionMarker())&&options.localMotionMatches(event,marker)){
-                    long now=System.currentTimeMillis();deliverReal(event,now,now,0,0,live?"VintLens live detection":"VintLens buffered detection");
-                }else diagnostics().edit().putString("motionDecision","Alert suppressed: settings or authorization changed").apply();
-                }finally{pendingLocalPreview=null;if(captured!=null)captured.close();}
-            });else if(captured!=null)captured.close();
-        }catch(RuntimeException|LinkageError e){monitor.pause("Motion analysis failed ("+e.getClass().getSimpleName()+")");}
+            if(event!=null){
+                if(!localClipHandoff.beginDelivery(event.key)){if(captured!=null)captured.close();return;}
+                boolean posted=ui.post(()->{
+                    pendingLocalPreview=captured;
+                    try{
+                        if(!MainActivity.motionTestActive()&&motionBlock().isEmpty()&&marker.equals(vault.sessionMarker())&&options.localMotionMatches(event,marker)){
+                            long now=System.currentTimeMillis();deliverReal(event,now,now,0,0,live?"VintLens live detection":"VintLens buffered detection");
+                        }else diagnostics().edit().putString("motionDecision","Alert suppressed: settings or authorization changed").apply();
+                    }finally{pendingLocalPreview=null;if(captured!=null)captured.close();localClipHandoff.finishDelivery(event.key);}
+                });
+                if(!posted){if(captured!=null)captured.close();localClipHandoff.finishDelivery(event.key);}
+            }else if(captured!=null)captured.close();
+        }catch(RuntimeException|LinkageError e){
+            VivintClient.Alert active=activeAlert;
+            if(active!=null&&localClipHandoff.markResult(active.key))ui.post(()->failDeferredLocalClip(active.key,"Recording preparation failed · Snapshot shown"));
+            monitor.pause("Motion analysis failed ("+e.getClass().getSimpleName()+")");
+        }
     }
     private void runTest(String camera){
         if(camera==null)diagnostic("No test camera supplied.");
@@ -665,7 +682,8 @@ public final class AlertService extends Service {
         if(previewVlc!=null){try{previewVlc.release();}catch(RuntimeException ignored){}previewVlc=null;}
         if(popupClip!=null){LocalEventPreview.deleteClip(popupClip);popupClip=null;}
         if(localReplay!=null)localReplay.setVisibility(View.GONE);
-        localReplay=null;localClipStatus=null;localFirstFrame=false;liveClipRequestedKey="";
+        localReplay=null;localClipStatus=null;localFirstFrame=false;
+        cancelLocalPreparationTimeout();localClipHandoff.cancelRequest();
         if(localPopupBitmap!=null){localPopupBitmap.recycle();localPopupBitmap=null;}
     }
     private boolean localImageAllowed(VivintClient.Alert event,String marker){
@@ -709,17 +727,39 @@ public final class AlertService extends Service {
         }};ui.postDelayed(historicalGuard,500L);
         diagnostics().edit().putString("previewSource","Local detection frame").apply();
         if(popupClip==null||popupTexture==null){
-            if(popupTexture!=null&&captured.status.startsWith("Preparing recent recording"))liveClipRequestedKey=event.key;
+            if(captured.status.startsWith("Preparing recent recording")){
+                if(popupTexture==null||!localClipHandoff.request(event.key)){
+                    localStatus("Recording handoff unavailable · Snapshot shown");
+                    diagnostics().edit().putString("liveClipStage55","Popup handoff unavailable").apply();return;
+                }
+                diagnostics().edit().putString("liveClipStage55","Popup accepted recording request").apply();
+                localPreparationTimeout=()->{
+                    if(generation==previewGeneration)failDeferredLocalClip(event.key,"Recording preparation timed out · Snapshot shown");
+                };
+                ui.postDelayed(localPreparationTimeout,10000L);
+            }
             localStatus(captured.status);return;
         }
         ui.post(()->{if(generation==previewGeneration&&overlay!=null&&localImageAllowed(event,marker))playLocalClip(event,marker,generation);});
     }
+    private void cancelLocalPreparationTimeout(){if(localPreparationTimeout!=null){ui.removeCallbacks(localPreparationTimeout);localPreparationTimeout=null;}}
+    private void failDeferredLocalClip(String key,String reason){
+        VivintClient.Alert event=activeAlert;
+        if(event==null||!event.key.equals(key)||!localClipHandoff.complete(key))return;
+        cancelLocalPreparationTimeout();
+        if(!localImageAllowed(event,vault.sessionMarker())){stopPreview();return;}
+        localStatus(reason);
+        diagnostics().edit().putString("liveClipStage55",reason).apply();
+    }
     private void applyDeferredLocalClip(LocalEventPreview ready){
         try{
             VivintClient.Alert event=activeAlert;
-            if(event==null||!event.key.equals(ready.key)||!ready.key.equals(liveClipRequestedKey)||overlay==null||popupImage==null||!localImageAllowed(event,ready.session)||!"Recorded video".equals(options.localPreviewMode()))return;
-            liveClipRequestedKey="";localStatus(ready.status);
-            if(ready.clip==null||popupTexture==null)return;
+            if(event==null||!event.key.equals(ready.key)||!localClipHandoff.requested(ready.key)||overlay==null||popupImage==null)return;
+            if(!localImageAllowed(event,ready.session)||!"Recorded video".equals(options.localPreviewMode())){stopPreview();return;}
+            if(!localClipHandoff.complete(ready.key))return;
+            cancelLocalPreparationTimeout();localStatus(ready.status);
+            if(ready.clip==null)return;
+            if(popupTexture==null){localStatus("Recording surface unavailable · Snapshot shown");return;}
             if(popupClip!=null)LocalEventPreview.deleteClip(popupClip);
             popupClip=ready.detachClip();playLocalClip(event,ready.session,previewGeneration);
         }finally{ready.close();}
@@ -729,12 +769,15 @@ public final class AlertService extends Service {
         if(popupClip==null||popupTexture==null||popupStream!=null||generation!=previewGeneration)return;
         try{
             localFirstFrame=false;if(localReplay!=null)localReplay.setVisibility(View.GONE);
+            final long began=SystemClock.elapsedRealtime();
+            diagnostics().edit().putString("livePlaybackStage55","Loading local HLS recording").putLong("liveClipFirstFrame55",0).apply();
             localStatus("Loading recorded event…");
             androidx.media3.exoplayer.ExoPlayer player=ProgressiveClip.create(this,true);popupStream=player;
             popupStreamFrame.setVisibility(View.VISIBLE);player.setVideoTextureView(popupTexture);
             player.addListener(new androidx.media3.common.Player.Listener(){
                 @Override public void onRenderedFirstFrame(){
                     if(player==popupStream&&generation==previewGeneration&&localImageAllowed(event,marker)){
+                        if(!localFirstFrame)diagnostics().edit().putLong("liveClipFirstFrame55",SystemClock.elapsedRealtime()-began).putString("livePlaybackStage55","First video frame rendered").apply();
                         localFirstFrame=true;popupImage.setVisibility(View.INVISIBLE);
                         diagnostics().edit().putString("previewSource","Local recorded event").apply();localStatus("Playing recording · Muted");
                     }
@@ -742,7 +785,8 @@ public final class AlertService extends Service {
                 @Override public void onPlaybackStateChanged(int state){if(state==androidx.media3.common.Player.STATE_ENDED)ui.post(()->finishLocalVideo(player,generation,localFirstFrame?"Recording ended":"No video frame decoded"));}
                 @Override public void onPlayerError(androidx.media3.common.PlaybackException e){ui.post(()->finishLocalVideo(player,generation,"Video failed: "+e.getErrorCodeName()));}
             });
-            player.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(android.net.Uri.fromFile(popupClip)).setMimeType("application/x-mpegURL").build());
+            androidx.media3.common.MediaItem item=new androidx.media3.common.MediaItem.Builder().setUri(android.net.Uri.fromFile(popupClip)).setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).build();
+            player.setMediaSource(new androidx.media3.exoplayer.hls.HlsMediaSource.Factory(new androidx.media3.datasource.DefaultDataSource.Factory(this)).createMediaSource(item));
             player.prepare();player.play();
             previewTimeout=()->finishLocalVideo(player,generation,localFirstFrame?"Recording preview timed out":"Video did not start");ui.postDelayed(previewTimeout,20000L);
         }catch(RuntimeException|LinkageError e){finishLocalVideo(popupStream,generation,"Video unavailable: "+e.getClass().getSimpleName());}
@@ -754,6 +798,7 @@ public final class AlertService extends Service {
         if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);
         if(localReplay!=null&&popupClip!=null)localReplay.setVisibility(View.VISIBLE);
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
+        diagnostics().edit().putString("livePlaybackStage55",reason).apply();
         localStatus(reason+" · Snapshot shown");
     }
         private int popupWidth(){

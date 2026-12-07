@@ -10,13 +10,19 @@ final class LocalEventPreview implements AutoCloseable {
     private static final long MAX_CLIP=12L*1024*1024;
     final String key,session,status;
     final int[] pixels;
+    final long clipDurationMs,clipBytes;
+    final int clipSegments;
     File clip;
-    private LocalEventPreview(String key,String session,int[] pixels,File clip,String status){this.key=key;this.session=session;this.pixels=pixels.clone();this.clip=clip;this.status=status;}
+    private LocalEventPreview(String key,String session,int[] pixels,File clip,String status){this(key,session,pixels,clip,status,0,0,0);}
+    private LocalEventPreview(String key,String session,int[] pixels,File clip,String status,long duration,long bytes,int segments){this.key=key;this.session=session;this.pixels=pixels.clone();this.clip=clip;this.status=status;clipDurationMs=duration;clipBytes=bytes;clipSegments=segments;}
     static LocalEventPreview snapshot(String key,String session,int[] pixels,String status){return new LocalEventPreview(key,session,pixels,null,status);}
     static LocalEventPreview capture(Context context,String key,String session,int[] pixels,File segment,File playlist,boolean video){
+        return capture(context,key,session,pixels,segment,playlist,video,250L);
+    }
+    static LocalEventPreview capture(Context context,String key,String session,int[] pixels,File segment,File playlist,boolean video,long budgetMs){
         if(!video)return new LocalEventPreview(key,session,pixels,null,"Detection snapshot");
         if(segment==null||!segment.isFile()||segment.length()==0)return new LocalEventPreview(key,session,pixels,null,"Recording unavailable · Snapshot shown");
-        long deadline=android.os.SystemClock.elapsedRealtime()+250L;
+        long deadline=android.os.SystemClock.elapsedRealtime()+Math.max(250L,Math.min(1500L,budgetMs));
         File folder=null;File copy=null;String status="Recording unavailable · Snapshot shown";
         try{
             File parent=new File(context.getCacheDir(),"popup-clips");
@@ -54,9 +60,10 @@ final class LocalEventPreview implements AutoCloseable {
             copy=new File(folder,"event.m3u8");
             String manifest="#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:"+target+"\n#EXT-X-MEDIA-SEQUENCE:"+selected.get(0).sequence+"\n#EXT-X-PLAYLIST-TYPE:VOD\n"+media+"#EXT-X-ENDLIST\n";
             Files.write(copy.toPath(),manifest.getBytes(StandardCharsets.UTF_8));status="Recorded event · "+Math.round(duration/1000f)+"s";
+            return new LocalEventPreview(key,session,pixels,copy,status,duration,total,selected.size());
         }catch(IOException|RuntimeException e){
             if(folder!=null)deleteOwned(folder);copy=null;String why=e.getMessage();
-            status="Recording unavailable · "+("Preview preparation budget reached".equals(why)?"Speed priority: snapshot shown":why!=null&&why.startsWith("Completed playlist")?"No usable segment":why!=null&&why.startsWith("Insufficient preview storage")?"Low storage":"Snapshot shown");
+            status="Recording unavailable · "+("Preview preparation budget reached".equals(why)?"Preparation timed out":why!=null&&why.startsWith("Completed playlist")?"No usable segment":why!=null&&why.startsWith("Insufficient preview storage")?"Low storage":why!=null&&why.startsWith("Recording exceeds")?"Clip exceeds storage limit":"Incomplete recording or copy failed")+" · Snapshot shown";
         }
         return new LocalEventPreview(key,session,pixels,copy,status);
     }

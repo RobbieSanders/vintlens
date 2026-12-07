@@ -1614,7 +1614,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.54",22,WHITE));
+        root.addView(text("VintLens · Version 0.55",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1724,6 +1724,12 @@ public final class MainActivity extends Activity {
             +"\nLast sample to notification: "+d.getLong("liveSampleToPopup54",0)+" ms"
             +"\nAvailable RAM: "+d.getLong("liveRam54",0)+" MiB · Main process CPU: "+d.getInt("liveCpu54",0)+"% of one core (AI process excluded)"
             +"\nRolling recording: "+(d.getBoolean("liveRecording54",false)?"On":"Off")
+            +"\nLast buffer check: "+d.getString("liveBufferStatus55","Not checked")
+            +"\nCompleted buffer: "+String.format(Locale.US,"%.1f",d.getLong("liveBufferDuration55",0)/1000d)+"s · "+d.getInt("liveBufferSegments55",0)+" segments · "+d.getInt("liveBufferFiles55",0)+" files · "+String.format(Locale.US,"%.2f",d.getLong("liveBufferBytes55",0)/1048576d)+" MiB"
+            +"\nLast completed file: "+(d.getLong("liveBufferLatest55",0)==0?"None":EventTimestamp.display(d.getLong("liveBufferLatest55",0)))
+            +"\nLast clip preparation: "+d.getString("liveClipStage55","None")+" · Wait "+d.getLong("liveClipWait55",0)+" ms · Copy "+d.getLong("liveClipPrepare55",0)+" ms"
+            +"\nPrepared clip: "+String.format(Locale.US,"%.1f",d.getLong("liveClipDuration55",0)/1000d)+"s · "+d.getInt("liveClipSegments55",0)+" segments · "+String.format(Locale.US,"%.2f",d.getLong("liveClipBytes55",0)/1048576d)+" MiB"
+            +"\nPlayback: "+d.getString("livePlaybackStage55","Not attempted")+" · First frame "+d.getLong("liveClipFirstFrame55",0)+" ms"
             +"\nMonitoring: "+d.getString("localMotion","Not started")
             +"\nBackground: "+d.getString("motionBackground53","None")
             +"\nPreview: "+d.getString("localPreview53Status","None")

@@ -27,7 +27,8 @@ final class TimeShiftRecorder implements AutoCloseable {
     private final long createdAt=SystemClock.elapsedRealtime();
     private long lastProgress=createdAt,lastSequence=-1;
     private volatile long availableMs,bytes,windowStart;
-    private volatile int manifestSegments,fileSegments;
+    private volatile int manifestSegments,fileSegments,completedSegments;
+    private volatile String recordingStatus="Waiting for first completed segment";
     private volatile String healthNote="Waiting for first segment";
     private final Map<Long,Long> segmentTimes=new HashMap<>();
     private String published="";
@@ -90,6 +91,10 @@ final class TimeShiftRecorder implements AutoCloseable {
     long windowStart(){return windowStart;}
     long windowEnd(){return windowStart>0?windowStart+availableMs:0;}
     long availableMs(){return availableMs;}
+    int completedSegments(){return completedSegments;}
+    int segmentFileCount(){return fileSegments;}
+    long bufferBytes(){return bytes;}
+    String recordingStatus(){return recordingStatus;}
     long megabytes(){return (bytes+1048575L)/1048576L;}
     String failureReason(){return healthNote;}
     String report(){return "Recorder: "+(availableMs/1000L)+"s · Segments: "+manifestSegments+"/"+maxSegments+" · Files: "+fileSegments+" · Storage: "+megabytes()+" MB / "+(maxBytes/1048576L)+" MB · Elapsed: "+((SystemClock.elapsedRealtime()-createdAt)/1000L)+"s · "+healthNote;}
@@ -101,12 +106,14 @@ final class TimeShiftRecorder implements AutoCloseable {
         bytes=total;fileSegments=count;
         if(bytes>maxBytes+64L*1024*1024){healthNote="Local DVR storage safety limit reached";return false;}
         if(dir.getUsableSpace()<MIN_FREE){healthNote="Low free storage";return false;}
+        recordingStatus=completedSegments>0?"Completed footage available":count>0?"Segment files present; waiting for completed manifest":"Waiting for first recorded segment";
         if(index.isFile()&&index.length()>0&&index.length()<=65536L){
             try{
                 byte[] data=Files.readAllBytes(index.toPath());
                 TimeShiftPlaylist view=TimeShiftPlaylist.parse(new String(data,StandardCharsets.UTF_8),maxSegments);
                 view=view.retainSuffix(retentionMs,maxBytes-16L*1024*1024,name->{File f=new File(dir,name);return f.isFile()?f.length():0;});
                 manifestSegments=view.segments.size();
+                if(view.segments.isEmpty())recordingStatus="No usable completed entries in recorder manifest";
                 if(!view.segments.isEmpty()&&view.lastSequence>=lastSequence){
                     boolean complete=true;
                     for(TimeShiftPlaylist.Segment segment:view.segments){
@@ -123,12 +130,13 @@ final class TimeShiftRecorder implements AutoCloseable {
                         }
                     }
                     String manifest=view.manifest(first);
+                    if(!complete)recordingStatus="Manifest references incomplete or missing footage";
                     if(complete&&!manifest.equals(published)){
                         File temp=new File(dir,"playback.tmp");
                         Files.write(temp.toPath(),manifest.getBytes(StandardCharsets.UTF_8));
                         try{Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
                         catch(AtomicMoveNotSupportedException e){Files.move(temp.toPath(),playbackIndex.toPath(),StandardCopyOption.REPLACE_EXISTING);}
-                        published=manifest;availableMs=view.durationMs;windowStart=first;latestSegment=new File(dir,view.segments.get(view.segments.size()-1).name);
+                        published=manifest;availableMs=view.durationMs;completedSegments=view.segments.size();recordingStatus="Completed footage available";windowStart=first;latestSegment=new File(dir,view.segments.get(view.segments.size()-1).name);
                         long timestamp=first;for(TimeShiftPlaylist.Segment segment:view.segments){segmentTimes.put(segment.sequence,timestamp);timestamp+=segment.durationMs;}
                         final long firstSequence=view.firstSequence;
                         segmentTimes.keySet().removeIf(sequence->sequence<firstSequence);
@@ -136,7 +144,7 @@ final class TimeShiftRecorder implements AutoCloseable {
                         if(view.lastSequence>lastSequence){lastSequence=view.lastSequence;lastProgress=SystemClock.elapsedRealtime();healthNote="Recording";}
                     }
                 }
-            }catch(IOException|RuntimeException ignored){}
+            }catch(IOException|RuntimeException ignored){recordingStatus="Recorder manifest read/publish failed";}
         }
         if(SystemClock.elapsedRealtime()-lastProgress>=45000L){healthNote="No completed segment for 45 seconds";return false;}
         return true;
