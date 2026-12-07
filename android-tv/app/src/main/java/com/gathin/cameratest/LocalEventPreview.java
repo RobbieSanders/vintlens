@@ -12,6 +12,7 @@ final class LocalEventPreview implements AutoCloseable {
     final int[] pixels;
     File clip;
     private LocalEventPreview(String key,String session,int[] pixels,File clip,String status){this.key=key;this.session=session;this.pixels=pixels.clone();this.clip=clip;this.status=status;}
+    static LocalEventPreview snapshot(String key,String session,int[] pixels,String status){return new LocalEventPreview(key,session,pixels,null,status);}
     static LocalEventPreview capture(Context context,String key,String session,int[] pixels,File segment,File playlist,boolean video){
         if(!video)return new LocalEventPreview(key,session,pixels,null,"Detection snapshot");
         if(segment==null||!segment.isFile()||segment.length()==0)return new LocalEventPreview(key,session,pixels,null,"Recording unavailable · Snapshot shown");

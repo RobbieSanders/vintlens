@@ -19,7 +19,12 @@ final class LocalMotionMonitor implements AutoCloseable {
     private final PersonPresence presence=new PersonPresence();
     private final PersonValidation.Tracker tracking=new PersonValidation.Tracker();
     private String previousAiConfig="";
-    private boolean hdFallback;
+    private boolean hdFallback,liveFallback,liveGuard,liveRecordFailed,systemLowMemory;
+    private long memoryCheckedAt,statsAt,staleFrames,lastCpuAt,lastCpuMs,lastReceived,recordHealthAt;
+    private int sampleInterval=900;
+    private long availableMiB;
+    private LocalEventPreview pendingLiveClip;
+    private long pendingClipDeadline,pendingClipWall;
     private PersonDetector ai;
     private int[] previousFrame;
     private String previousMode="",presenceKey="";
@@ -43,13 +48,59 @@ final class LocalMotionMonitor implements AutoCloseable {
         this.context=context.getApplicationContext();this.vault=vault;this.options=options;
         diagnostics=context.getSharedPreferences("alert_diagnostics",Context.MODE_PRIVATE);
         TimeShiftRecorder.clearMotionStale(context.getCacheDir());
+        if(diagnostics.getBoolean("liveActive54",false)){
+            if(options.liveDetectionEngine())options.setText("detectionEngine54","Buffered");
+            diagnostics.edit().putBoolean("liveActive54",false).putString("liveEngine54","Buffered · Previous live session ended without cleanup").putString("liveFallback54","Previous live session ended without cleanup; select Live again to retry").commit();
+        }
     }
-    private void report(String value){if(value.equals(lastReport)&&MainActivity.visible)return;lastReport=value;SharedPreferences.Editor e=diagnostics.edit().putString("localMotion",value);if(!MainActivity.visible)e.putString("motionBackground53",value);e.apply();}
+    private void report(String value){if(value.equals(lastReport)&&(MainActivity.visible||value.equals(diagnostics.getString("motionBackground53",""))))return;lastReport=value;SharedPreferences.Editor e=diagnostics.edit().putString("localMotion",value);if(!MainActivity.visible)e.putString("motionBackground53",value);e.apply();}
     private void decision(String value){String prefix="AI person".equals(options.localDetectionMode())?"ai51":"basic51";SharedPreferences.Editor e=diagnostics.edit().putString("motionDecision",value).putString(prefix+"Decision",value);if(!MainActivity.visible)e.putString("motionBackgroundDecision53",value);e.apply();}
     private void error(String value){diagnostics.edit().putString("motionLastError",value).putString("motionActiveError53",value).apply();}
     private boolean current(String marker,String key){return !marker.isEmpty()&&marker.equals(vault.sessionMarker())&&key.equals(options.localMotionCamera(marker))&&MainActivity.motionForegroundAllowed();}
+    private void clearPendingLiveClip(){if(pendingLiveClip!=null){pendingLiveClip.close();pendingLiveClip=null;}pendingClipDeadline=0;pendingClipWall=0;}
+    private void memoryProfile(long now){
+        if(memoryCheckedAt!=0&&now-memoryCheckedAt<5000L)return;
+        memoryCheckedAt=now;
+        android.app.ActivityManager am=context.getSystemService(android.app.ActivityManager.class);
+        if(am==null)return;
+        android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(info);
+        availableMiB=info.availMem/1048576L;systemLowMemory=info.lowMemory;
+        int floor=am.isLowRamDevice()||info.totalMem<2500L*1048576L||availableMiB<350?900:info.totalMem<4L*1073741824L?500:333;
+        long lastInference="AI person".equals(options.localDetectionMode())?diagnostics.getLong("personInferenceMs",0):0;
+        sampleInterval=Math.max(floor,(int)Math.min(1500L,lastInference*3/4));
+        if(recorder!=null&&recorder.liveFrames()!=null)recorder.liveFrames().intervalMs(sampleInterval);
+    }
+    private void liveStats(LiveFrameSource source,long now){
+        if(statsAt!=0&&now-statsAt<1000L)return;
+        long cpu=android.os.Process.getElapsedCpuTime(),count=source.received();
+        float fps=statsAt==0?0f:1000f*Math.max(0,count-lastReceived)/Math.max(1,now-statsAt);
+        int cpuPct=lastCpuAt==0?0:(int)Math.max(0,Math.min(1000,100L*(cpu-lastCpuMs)/Math.max(1,now-lastCpuAt)));
+        statsAt=now;lastReceived=count;lastCpuAt=now;lastCpuMs=cpu;
+        diagnostics.edit().putLong("liveReceived54",count).putLong("liveSampled54",source.sampled()).putLong("liveReplaced54",source.replaced()).putLong("liveThrottled54",source.throttled()).putLong("liveStale54",staleFrames).putInt("liveFps54",Math.round(fps*10)).putInt("liveCpu54",cpuPct).putLong("liveRam54",availableMiB).putInt("liveInterval54",source.intervalMs()).putLong("liveLastReceive54",source.lastFrameAt()==0?0:System.currentTimeMillis()-Math.max(0,now-source.lastFrameAt())).apply();
+    }
+    private void fallbackLive(String reason,long now){
+        liveFallback=true;
+        diagnostics.edit().putString("liveEngine54","Buffered fallback").putString("liveFallback54",reason).apply();
+        error(reason);pause("Live stream unavailable · Recovering with buffered engine");retryAt=now+1000L;
+    }
+    boolean awaitingLiveClip(String block,VivintClient.Alert active,String marker){
+        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&!MainActivity.visible&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.quietNow();
+    }
+    LocalEventPreview pollLiveClip(){
+        if(pendingLiveClip==null)return null;
+        long now=SystemClock.elapsedRealtime();
+        boolean recordingOk=recorder!=null&&recorder.recordingEnabled()&&recorder.healthy();
+        File latest=recordingOk?recorder.latestSegment():null;
+        boolean fresh=latest!=null&&latest.isFile()&&latest.lastModified()>=pendingClipWall+250L;
+        if(!fresh&&recordingOk&&now<pendingClipDeadline)return null;
+        LocalEventPreview pending=pendingLiveClip;pendingLiveClip=null;
+        LocalEventPreview result=fresh?LocalEventPreview.capture(context,pending.key,pending.session,pending.pixels,latest,recorder.playlist(),true):LocalEventPreview.snapshot(pending.key,pending.session,pending.pixels,recordingOk?"Recording not ready in time · Snapshot shown":"Recording unavailable · Snapshot shown");
+        pending.close();
+        pause("Paused · Local event preview");
+        return result;
+    }
     VivintClient.Alert tick(String blocked,boolean test,Map<String,String> arms,long armsAt){
-        clearEventPreview();long now=SystemClock.elapsedRealtime();
+        clearEventPreview();clearPendingLiveClip();long now=SystemClock.elapsedRealtime();
         String marker=vault.sessionMarker(),key=options.localMotionCamera(marker);
         if(!test)clearTestSample();
         if(key.isEmpty()){pause("Off · No camera selected");return null;}
@@ -59,19 +110,22 @@ final class LocalMotionMonitor implements AutoCloseable {
         String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality52","SD"))?"HD":"SD";
         boolean night=options.get("aiNight53",false);String zone=options.prefs.getString("aiZone52","Full frame");
         String confirmation=options.prefs.getString("aiConfirmMode53","Balanced"),framing=options.prefs.getString("aiFraming53","Full view");
-        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+options.prefs.getString("localMotionSensitivity","Normal");
+        boolean wantLive=options.liveDetectionEngine();
+        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+options.prefs.getString("localMotionSensitivity","Normal")+":"+wantLive+":"+options.localPreviewMode();
         if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest||!config.equals(previousAiConfig)){
-            if(!config.equals(previousAiConfig)||!mode.equals(previousMode)||!identity.equals(presenceKey)){hdFallback=false;retryAt=0;pause("Detection settings changed");}
+            if(!config.equals(previousAiConfig)||!mode.equals(previousMode)||!identity.equals(presenceKey)){hdFallback=false;liveFallback=false;liveRecordFailed=false;retryAt=0;pause("Detection settings changed");diagnostics.edit().putString("liveFallback54","None").apply();}
             presence.reset();tracking.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;previousAiConfig=config;lastAlert=0;lastInferenceAt=0;
             diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Waiting for fresh frames").apply();
         }
         if(hdFallback)quality="SD";
+        boolean usingLive=wantLive&&!liveFallback;
         if(!personMode&&ai!=null){ai.close();ai=null;}
         String arm=arms.get(key);
         boolean eligibleArm=arm!=null&&now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L)&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",arm,options.get("stay",true),options.get("away",true),options.get("disarmed",false),false,false,true,true);
         String suppression=options.get("dnd",false)?"Do not disturb enabled":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
         if(!test&&!suppression.isEmpty()){pause("Paused · "+suppression);return null;}
         if(camera!=null&&(!key.equals(camera.key)||!marker.equals(session)))pause("Camera selection changed");
+        if(usingLive){memoryProfile(now);if(systemLowMemory){pause("Paused · Android reports low available memory");return null;}}
         if(personMode&&ai==null){
             try{ai=new PersonDetector(context);diagnostics.edit().putString("personRuntimeStatus","Isolated CPU engine connected; awaiting inference").apply();}
             catch(Exception|LinkageError e){fallbackAi(e);return null;}
@@ -88,22 +142,53 @@ final class LocalMotionMonitor implements AutoCloseable {
                 if(stream==null&&"HD".equals(quality))for(VivintClient.Stream source:camera.streams)if(source.label.startsWith("SD")){stream=source;break;}
                 if(stream==null){pause("No compatible stream for selected camera");retryAt=now+30000L;return null;}
                 diagnostics.edit().putString("aiSource52",stream.label+(hdFallback?" (HD recovery)":("HD".equals(quality)&&!stream.label.startsWith("HD")?" (HD unavailable)":""))).apply();
-                session=marker;recorder=new TimeShiftRecorder(context,stream,5,true);report("Connecting to "+camera.name+" · Waiting for first segment");
-            }catch(Exception|LinkageError e){if("HD".equals(quality))hdFallback=true;error("Camera startup failed ("+e.getClass().getSimpleName()+")");pause(hdFallback?"Recovering with SD":"Unable to start selected camera");retryAt=now+3000L;}
+                session=marker;
+                if(usingLive){
+                    liveGuard=diagnostics.edit().putBoolean("liveActive54",true).commit();
+                    if(!liveGuard)throw new java.io.IOException("Cannot save live recovery state");
+                    boolean record="Recorded video".equals(options.localPreviewMode())&&!liveRecordFailed;
+                    recorder=new TimeShiftRecorder(context,stream,5,true,true,record,sampleInterval);
+                    statsAt=0;lastCpuAt=0;lastReceived=0;recordHealthAt=now;staleFrames=0;
+                    diagnostics.edit().putString("liveEngine54","Live · Hardware decoding preferred").putBoolean("liveRecording54",record).putLong("liveLastReceive54",0).apply();
+                    report("Connecting to "+camera.name+" · Waiting for live frames");
+                }else{
+                    recorder=new TimeShiftRecorder(context,stream,5,true);
+                    diagnostics.edit().putString("liveEngine54",liveFallback?"Buffered fallback":"Buffered").putBoolean("liveRecording54",true).apply();
+                    report("Connecting to "+camera.name+" · Waiting for first segment");
+                }
+            }catch(Exception|LinkageError e){if(usingLive){fallbackLive("Live stream startup failed ("+e.getClass().getSimpleName()+")",now);}else{if("HD".equals(quality))hdFallback=true;error("Camera startup failed ("+e.getClass().getSimpleName()+")");pause(hdFallback?"Recovering with SD":"Unable to start selected camera");retryAt=now+3000L;}}
             return null;
         }
         if(!test&&!options.cameraEnabled(AlertExtras.panel(key),camera.name)){pause("Camera notifications disabled");return null;}
-        if(!recorder.healthy()){String reason=recorder.failureReason();if("HD".equals(quality))hdFallback=true;error(reason);pause(hdFallback?"Recorder recovery · SD":reason);retryAt=now+3000L;return null;}
-        File latest=recorder.latestSegment();
-        if(latest==null){report("Waiting for first complete segment · "+recorder.report());return null;}
-        if(System.currentTimeMillis()-latest.lastModified()>15000L){if("HD".equals(quality))hdFallback=true;error("Completed segment is more than 15 seconds old");pause("Stale recording · Reconnecting");retryAt=now+1000L;return null;}
-        if(latest.getName().equals(lastSegment))return null;
-        lastSegment=latest.getName();
-        List<int[]> frames=sample(latest);
-        if(frames.isEmpty()){
-            diagnostics.edit().putLong("motionDecodeFailures",diagnostics.getLong("motionDecodeFailures",0)+1).apply();
-            tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Frame decoding failed").apply();
-            error("Both Android video decoding methods returned no frame");report("Segment received · Frame decoding failed");return null;
+        File latest=null;List<int[]> frames;LiveFrameSource.Frame liveFrame=null;
+        if(usingLive){
+            if(!recorder.liveHealthy()){fallbackLive(recorder.failureReason(),now);return null;}
+            LiveFrameSource source=recorder.liveFrames();liveStats(source,now);
+            if(recorder.recordingEnabled()&&now-recordHealthAt>=3000L){
+                recordHealthAt=now;
+                if(!recorder.healthy()){
+                    liveRecordFailed=true;error("Live recording unavailable · "+recorder.failureReason());pause("Recovering live detection without video recording");retryAt=now+1000L;return null;
+                }
+            }
+            liveFrame=source.take();
+            if(liveFrame==null){if(source.received()==0)report("Waiting for first live camera frame");return null;}
+            long age=Math.max(0,SystemClock.elapsedRealtime()-liveFrame.receivedAt);
+            if(age>1800L){staleFrames++;diagnostics.edit().putLong("liveStale54",staleFrames).apply();return null;}
+            diagnostics.edit().putLong("liveFrameAge54",age).apply();
+            frames=Collections.singletonList(liveFrame.pixels);
+        }else{
+            if(!recorder.healthy()){String reason=recorder.failureReason();if("HD".equals(quality))hdFallback=true;error(reason);pause(hdFallback?"Recorder recovery · SD":reason);retryAt=now+3000L;return null;}
+            latest=recorder.latestSegment();
+            if(latest==null){report("Waiting for first complete segment · "+recorder.report());return null;}
+            if(System.currentTimeMillis()-latest.lastModified()>15000L){if("HD".equals(quality))hdFallback=true;error("Completed segment is more than 15 seconds old");pause("Stale recording · Reconnecting");retryAt=now+1000L;return null;}
+            if(latest.getName().equals(lastSegment))return null;
+            lastSegment=latest.getName();
+            frames=sample(latest);
+            if(frames.isEmpty()){
+                diagnostics.edit().putLong("motionDecodeFailures",diagnostics.getLong("motionDecodeFailures",0)+1).apply();
+                tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Frame decoding failed").apply();
+                error("Both Android video decoding methods returned no frame");report("Segment received · Frame decoding failed");return null;
+            }
         }
         if(!current(marker,key)){pause("Session or camera changed during decoding");return null;}
         String sensitivity=options.prefs.getString("localMotionSensitivity","Normal");
@@ -115,11 +200,11 @@ final class LocalMotionMonitor implements AutoCloseable {
         try{
             for(int[] frame:frames){
                 if(!current(marker,key)){pause("Session or camera changed during analysis");return null;}
-                if(Arrays.equals(previousFrame,frame)){repeated++;continue;}
-                previousFrame=frame.clone();unique++;
+                if(Arrays.equals(previousFrame,frame)){repeated++;if(!usingLive)continue;}else unique++;
+                previousFrame=frame;
                 if(personMode){
                     long inferenceStart=SystemClock.elapsedRealtime();
-                    if(lastInferenceAt!=0&&inferenceStart-lastInferenceAt<500L)continue;
+                    if(!usingLive&&lastInferenceAt!=0&&inferenceStart-lastInferenceAt<500L)continue;
                     lastInferenceAt=inferenceStart;
                     PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone,framing);
                     ArrayList<PersonValidation.Box> candidates=new ArrayList<>();
@@ -142,7 +227,7 @@ final class LocalMotionMonitor implements AutoCloseable {
                 }
             }
         }catch(Exception|LinkageError e){if(personMode)fallbackAi(e);else{error("Motion analysis failed");pause("Motion analysis failed");}return null;}
-        if(unique==0||(personMode&&best==null)){peak=diagnostics.getInt(prefix+"Score",0);people=personMode?diagnostics.getInt("personCount",0):0;}
+        if((unique==0&&!usingLive)||(personMode&&best==null)){peak=diagnostics.getInt(prefix+"Score",0);people=personMode?diagnostics.getInt("personCount",0):0;}
         long wall=System.currentTimeMillis();
         SharedPreferences.Editor info=diagnostics.edit().putLong("motionFrames",diagnostics.getLong("motionFrames",0)+frames.size()).putLong("motionUniqueFrames",diagnostics.getLong("motionUniqueFrames",0)+unique).putLong("motionDuplicateFrames",diagnostics.getLong("motionDuplicateFrames",0)+repeated).putLong("motionLastFrame",wall).putInt("motionScore",peak).putInt("motionThreshold",threshold).putInt("personCount",personMode?people:0);
         if(best!=null&&personMode)info.putLong("personInferenceMs",inference).putInt("motionScore",best.confidence).putBoolean("aiPresent53",presence.isPresent());
@@ -150,15 +235,25 @@ final class LocalMotionMonitor implements AutoCloseable {
         info.putInt(prefix+"Score",personMode&&best!=null?best.confidence:peak).putInt(prefix+"Threshold",threshold).putInt(prefix+"Peak",Math.max(peak,diagnostics.getInt(prefix+"Peak",0)));
         if(detected)info.putLong("motionLastMovement",wall).putLong("motionDetections",diagnostics.getLong("motionDetections",0)+1).putLong(prefix+"Last",wall).putLong(prefix+"Detections",diagnostics.getLong(prefix+"Detections",0)+1);
         info.apply();
-        if(test&&MainActivity.motionTestActive()&&(unique>0||preview==null)){if(personMode&&best!=null)display=best.annotate(display,WIDTH,HEIGHT);preview=new Sample(marker,display);}
-        report(unique==0?"Repeated image content · Waiting for a changed frame":"Monitoring "+camera.name+" · "+mode+" · "+unique+" unique frame(s)");
+        if(test&&MainActivity.motionTestActive()&&(usingLive||unique>0||preview==null)){if(personMode&&best!=null)display=best.annotate(display,WIDTH,HEIGHT);preview=new Sample(marker,display);}
+        report(usingLive?"Live monitoring "+camera.name+" · "+mode:unique==0?"Repeated image content · Waiting for a changed frame":"Monitoring "+camera.name+" · "+mode+" · "+unique+" unique frame(s)");
         if(test){if(detected)decision((personMode?"Test person detected":"Test movement detected")+(suppression.isEmpty()?" · Test mode, no popup":" · Normal alerts blocked: "+suppression));return null;}
         if(!detected)return null;
         if(!personMode&&lastAlert!=0&&now-lastAlert<60000L){decision("Movement detected · 60-second cooldown");return null;}
-        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?"Person seen":"Motion detected",arm,wall);
+        long eventWall=usingLive&&liveFrame!=null?liveFrame.wallTime:wall;
+        if(usingLive&&liveFrame!=null)diagnostics.edit().putLong("liveSampleToConfirm54",Math.max(0,SystemClock.elapsedRealtime()-liveFrame.receivedAt)).apply();
+        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?"Person seen":"Motion detected",arm,eventWall);
         if(!options.localMotionMatches(event,marker)){decision("Detection · Notification preferences blocked alert");return null;}
         if(triggerFrame!=null&&!"Text only".equals(options.localPreviewMode())&&!MainActivity.visible&&!options.get("lowMemory",false)&&current(marker,key)){
-            try{int[] image=triggerResult==null?triggerFrame:triggerResult.annotate(triggerFrame,WIDTH,HEIGHT);eventPreview=LocalEventPreview.capture(context,event.key,marker,image,latest,recorder.playlist(),"Recorded video".equals(options.localPreviewMode()));}catch(RuntimeException|LinkageError ignored){}
+            try{
+                int[] image=triggerResult==null?triggerFrame:triggerResult.annotate(triggerFrame,WIDTH,HEIGHT);
+                boolean video="Recorded video".equals(options.localPreviewMode());
+                if(usingLive){
+                    boolean deferred=video&&recorder.recordingEnabled();
+                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,deferred?"Preparing recent recording · Snapshot shown":video?"Live recording unavailable · Snapshot shown":"Detection snapshot");
+                    if(deferred){pendingLiveClip=LocalEventPreview.snapshot(event.key,marker,image,"Preparing recent recording");pendingClipDeadline=SystemClock.elapsedRealtime()+6000L;pendingClipWall=eventWall;}
+                }else eventPreview=LocalEventPreview.capture(context,event.key,marker,image,latest,recorder.playlist(),video);
+            }catch(RuntimeException|LinkageError ignored){}
         }
         lastAlert=now;decision((personMode?"Person detected":"Movement detected")+" · Submitting local notification");return event;
     }
@@ -242,8 +337,10 @@ final class LocalMotionMonitor implements AutoCloseable {
         error("AI unavailable · "+detail);decision("AI failed · Basic motion restored");pause("AI failed · Basic motion restored");
     }
     void pause(String reason){
+        clearPendingLiveClip();
         if(ai!=null){ai.close();ai=null;}lastInferenceAt=0;
         if(recorder!=null){recorder.close();recorder=null;}
+        if(liveGuard){diagnostics.edit().putBoolean("liveActive54",false).commit();liveGuard=false;}
         camera=null;session="";lastSegment="";detector.reset();previousFrame=null;presence.pause();tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putBoolean("aiPresent53",false).apply();clearTestSample();report(reason);
     }
     @Override public void close(){clearEventPreview();pause("Stopped");presence.reset();if(ai!=null){ai.close();ai=null;}}

@@ -1538,6 +1538,8 @@ public final class MainActivity extends Activity {
                 toggle("Enable local detection","localDetectionEnabled51",true,this::showSettings);
                 button("Camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
                 if(alerts.localDetectionEnabled()){
+                    button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine54",new String[]{"Live","Buffered"}));
+                    root.addView(text("Live (experimental) analyzes fresh frames without waiting for recording. Buffered is the compatibility engine. Live falls back if the video path fails and pauses when Android reports low memory.",13,MUTED));
                     button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Detection mode","localDetectionMode50",new String[]{"Basic motion","AI person"}));
                     button("Sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High","Very high"}));
                     if("AI person".equals(alerts.localDetectionMode())){
@@ -1549,9 +1551,10 @@ public final class MainActivity extends Activity {
                         root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. Center zoom analyzes the center only, not the edges. SD is recommended for older TVs.",13,MUTED));
                     }
                     button("Live detection test",this::showLocalMotionTest);
+                    button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
                     section("Local event preview");
                     button("Preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview51",new String[]{"Snapshot","Recorded video","Text only"}));
-                    root.addView(text("Snapshot shows the actual detection frame. Recorded video uses recent completed footage through the detection and offers replay. No extra camera connection.",13,MUTED));
+                    root.addView(text("Snapshot shows the detection frame immediately. With Live, Recorded video prepares recent footage after the alert, then offers replay if available. With Buffered, it uses completed footage. No additional monitoring camera connection.",13,MUTED));
                 }
                 section("Pause schedule");
                 toggle("Pause local detection during scheduled hours","localQuiet51",false,this::showSettings);
@@ -1578,6 +1581,7 @@ public final class MainActivity extends Activity {
             case "Diagnostics":
                 section("Notifications & playback");
                 button("Notification diagnostics",this::showNotificationDiagnostics);
+                button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
                 button("Recording request diagnostics",this::showClipDiagnostics);
                 section("Notification troubleshooting");
                 toggle("Use software decoder for live previews","softwarePreview",false,null);
@@ -1610,7 +1614,7 @@ public final class MainActivity extends Activity {
         if(chosen!=null)chosen.requestFocus();
     }
     private void renderAbout(){
-        root.addView(text("VintLens · Version 0.53",22,WHITE));
+        root.addView(text("VintLens · Version 0.54",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -1698,7 +1702,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseAlertText(String title,String key,String[] values){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():"localPreview51".equals(key)?alerts.localPreviewMode():"aiQuality52".equals(key)?alerts.prefs.getString(key,"SD"):"aiZone52".equals(key)?alerts.prefs.getString(key,"Full frame"):"aiConfirmMode53".equals(key)?alerts.prefs.getString(key,"Balanced"):"aiFraming53".equals(key)?alerts.prefs.getString(key,"Full view"):alerts.size();
+        String current="profile".equals(key)?alerts.profile():"popupPosition".equals(key)?alerts.position():"autoViewDelay".equals(key)?String.valueOf(alerts.autoViewDelaySeconds()):"testDuration".equals(key)?String.valueOf(alerts.testDurationSeconds()):"previewMode".equals(key)?alerts.previewMode():"pollSeconds".equals(key)?String.valueOf(alerts.pollSeconds()):"localMotionSensitivity".equals(key)?alerts.prefs.getString(key,"Normal"):"localDetectionMode50".equals(key)?alerts.localDetectionMode():"localPreview51".equals(key)?alerts.localPreviewMode():"aiQuality52".equals(key)?alerts.prefs.getString(key,"SD"):"aiZone52".equals(key)?alerts.prefs.getString(key,"Full frame"):"aiConfirmMode53".equals(key)?alerts.prefs.getString(key,"Balanced"):"aiFraming53".equals(key)?alerts.prefs.getString(key,"Full view"):"detectionEngine54".equals(key)?(alerts.liveDetectionEngine()?"Live":"Buffered"):alerts.size();
         int selected=java.util.Arrays.asList(values).indexOf(current);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
@@ -1706,6 +1710,35 @@ public final class MainActivity extends Activity {
                 d.dismiss();showSettings();
             }else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
+    }
+    private String liveEngineReport(SharedPreferences d){
+        long last=d.getLong("liveLastReceive54",0);
+        return "Selected: "+(alerts.liveDetectionEngine()?"Live":"Buffered")+" · Last active: "+d.getString("liveEngine54","Not started")
+            +"\nLive recovery: "+d.getString("liveFallback54","None")
+            +"\nLast decoder frame: "+(last==0?"None":EventTimestamp.display(last))
+            +"\nDecoder frames/s: "+String.format(Locale.US,"%.1f",d.getInt("liveFps54",0)/10f)+" · Sample interval: "+d.getInt("liveInterval54",0)+" ms"
+            +"\nReceived: "+d.getLong("liveReceived54",0)+" · Sampled: "+d.getLong("liveSampled54",0)
+            +"\nSuperseded: "+d.getLong("liveReplaced54",0)+" · Throttled: "+d.getLong("liveThrottled54",0)+" · Stale: "+d.getLong("liveStale54",0)
+            +"\nLast sample age at analysis: "+d.getLong("liveFrameAge54",0)+" ms"
+            +"\nLast sample to confirmation: "+d.getLong("liveSampleToConfirm54",0)+" ms"
+            +"\nLast sample to notification: "+d.getLong("liveSampleToPopup54",0)+" ms"
+            +"\nAvailable RAM: "+d.getLong("liveRam54",0)+" MiB · Main process CPU: "+d.getInt("liveCpu54",0)+"% of one core (AI process excluded)"
+            +"\nRolling recording: "+(d.getBoolean("liveRecording54",false)?"On":"Off")
+            +"\nMonitoring: "+d.getString("localMotion","Not started")
+            +"\nBackground: "+d.getString("motionBackground53","None")
+            +"\nPreview: "+d.getString("localPreview53Status","None")
+            +"\nTiming starts when a decoded frame is received locally; camera/network delay is not measured. Values show the most recent live session.";
+    }
+    private void showLiveEngineDiagnostics(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        TextView details=text("",14,WHITE);details.setPadding(dp(15),dp(10),dp(15),dp(10));
+        ScrollView scroll=new ScrollView(this);scroll.addView(details);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Detection engine diagnostics").setView(scroll).setPositiveButton("Close",null).create();
+        closeProtectedDialog();protectedDialog=dialog;
+        final Runnable[] ticker=new Runnable[1];
+        ticker[0]=()->{if(!dialog.isShowing()||!motionSettingsAllowed())return;details.setText(liveEngineReport(getSharedPreferences("alert_diagnostics",MODE_PRIVATE)));ui.postDelayed(ticker[0],1000L);};
+        dialog.setOnDismissListener(v->{ui.removeCallbacks(ticker[0]);if(protectedDialog==dialog)protectedDialog=null;});
+        dialog.show();ui.post(ticker[0]);
     }
     private void showLocalMotionTest(){
         if(!motionSettingsAllowed())return;
@@ -1731,7 +1764,7 @@ public final class MainActivity extends Activity {
             int score=d.getInt(prefix+"Score",0),threshold=d.getInt(prefix+"Threshold",0);
             movement=d.getLong(prefix+"Last",0);
             meter.setProgress(score);
-            details.setText(state+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest person confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
+            details.setText(state+"\nEngine: "+d.getString("liveEngine54","Not started")+(alerts.liveDetectionEngine()?" · Last frame age: "+d.getLong("liveFrameAge54",0)+" ms":"")+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest person confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
             if(frame!=null){
                 android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);
@@ -1840,7 +1873,7 @@ public final class MainActivity extends Activity {
             +"\n"+d.getString("pollReport","No event counts yet")
             +"\nNew eligible alerts in last poll: "+d.getInt("eligible",0)
             +"\n"+d.getString("filterReport","No filter counts yet")
-            +"\n\nLOCAL DETECTION (last background check)\n"+d.getString("motionBackground53","No background check yet")+"\nLast background frame: "+EventTimestamp.display(d.getLong("motionBackgroundFrame53",0))+"\nLast background decision: "+d.getString("motionBackgroundDecision53","None")+"\nLast local preview: "+d.getString("localPreview53Status","None")+"\n\nPOPUP DELIVERY\nLast delivery: "+d.getString("delivery","None")
+            +"\n\nLOCAL DETECTION (last background check)\n"+d.getString("motionBackground53","No background check yet")+"\nLast background frame: "+EventTimestamp.display(d.getLong("motionBackgroundFrame53",0))+"\nLast background decision: "+d.getString("motionBackgroundDecision53","None")+"\nLast local preview: "+d.getString("localPreview53Status","None")+"\nEngine: "+d.getString("liveEngine54","Not started")+"\nLive sample-to-popup: "+d.getLong("liveSampleToPopup54",0)+" ms\n\nPOPUP DELIVERY\nLast delivery: "+d.getString("delivery","None")
             +"\nPopup duration: "+durationLabel(alerts.durationSeconds())+" · one alert at a time"
             +"\nPriority decision: "+d.getString("priorityDecision","None")
             +"\nLast popup opened: "+d.getString("popupOpened","None")
