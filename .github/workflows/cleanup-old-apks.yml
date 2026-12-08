@@ -1,0 +1,19 @@
+name: Remove approved old VintLens APK artifacts
+on:
+  push:
+    branches: [maintenance/vintlens-artifact-cleanup]
+    paths: ['.github/workflows/cleanup-old-apks.yml']
+permissions:
+  actions: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete the 31 selected APK artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15916833771 15914210801 15912786587 15911119005 15909629884 15909902127 15690324950 15689809224 15317459060 15316783716 15317161526 15316315254 15316150975 15313893751 15301522990 15301636156 15299958897 15300175333 15299171348 15298965221 15298540707 15298475675 15297891196 15297501768 15285819608 15281559661 15282345617 15281505703 15280149248 15279634910 15233049499; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
