@@ -7,7 +7,7 @@ on:
       - 'android-tv/**'
       - '.github/workflows/build-android.yml'
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,12 +47,12 @@ jobs:
         run: gradle -p android-tv --no-daemon testReleaseUnitTest assembleRelease
       - name: Prepare APK
         run: cp android-tv/app/build/outputs/apk/release/app-release.apk VintLens-v0.55.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VintLens-Android-APK
-          path: VintLens-v0.55.apk
-          if-no-files-found: error
-          retention-days: 14
+      - name: Attach signed APK to a private draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv VintLens-v0.55.apk VintLens-v0.55-bravia-retry.apk
+          gh release create bravia-retry-test-${GITHUB_RUN_ID} VintLens-v0.55-bravia-retry.apk --draft --target "${GITHUB_SHA}" --title "VintLens v0.55 Bravia playback test" --notes "Signed Android TV test build from PR #1 with the local clip decoder retry."
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/home-security.p12"
