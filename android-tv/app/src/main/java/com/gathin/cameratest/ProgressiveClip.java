@@ -18,11 +18,27 @@ final class ProgressiveClip {
         .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS).build();
     private ProgressiveClip(){}
     static ExoPlayer create(Context context,boolean preview){
+        return create(context,preview,false);
+    }
+    static ExoPlayer create(Context context,boolean preview,boolean softwareVideoOnly){
+        androidx.media3.exoplayer.DefaultRenderersFactory renderers=new androidx.media3.exoplayer.DefaultRenderersFactory(context);
+        if(softwareVideoOnly){
+            renderers.setMediaCodecSelector((mimeType,secure,tunneling)->{
+                java.util.List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> codecs=
+                    androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType,secure,tunneling);
+                if(!MimeTypes.isVideo(mimeType))return codecs;
+                java.util.List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> software=new java.util.ArrayList<>();
+                for(androidx.media3.exoplayer.mediacodec.MediaCodecInfo codec:codecs){
+                    if(codec.softwareOnly)software.add(codec);
+                }
+                return software;
+            });
+        }
         DefaultLoadControl.Builder buffers=new DefaultLoadControl.Builder()
             .setBufferDurationsMs(preview?3000:5000,preview?8000:15000,750,1500);
         if(preview)buffers.setTargetBufferBytes(2*1024*1024).setPrioritizeTimeOverSizeThresholds(false);
         DefaultLoadControl load=buffers.build();
-        ExoPlayer player=new ExoPlayer.Builder(context).setLoadControl(load).build();
+        ExoPlayer player=new ExoPlayer.Builder(context,renderers).setLoadControl(load).build();
         if(preview){
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).build());
             player.setVolume(0f);
