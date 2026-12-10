@@ -1,0 +1,483 @@
+// Port of LocalMotionMonitor: opt-in local motion / AI person detection for one selected
+// camera, with Live (fresh frames) and Buffered (completed segments) engines.
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { cpus, freemem, totalmem } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { AlertPreferences } from '../alertPrefs'
+import * as AlertLogic from '../core/alertLogic'
+import * as SecurityPolicy from '../core/securityPolicy'
+import type { Alert, Camera, Stream } from '../core/vivint'
+import { FfmpegProcess } from '../media/ffmpeg'
+import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
+import type { Store } from '../store'
+import type { SessionVault } from '../vault'
+import { LocalEventPreview } from './localPreview'
+import { LocalMotionDetector, PersonPresence, Tracker, luminance, sameFrame, type Box } from './logic'
+import { PersonDetector, type DetectionResult } from './personDetector'
+
+export const WIDTH = FRAME_WIDTH
+export const HEIGHT = FRAME_HEIGHT
+
+export interface MotionContext {
+  vault: SessionVault
+  options: AlertPreferences
+  diagnostics: Store
+  cacheRoot: string
+  visible(): boolean
+  foregroundAllowed(): boolean
+  testActive(): boolean
+  transcode(): boolean
+}
+
+interface Sample { session: string; data: Uint8Array; boxes: Box[]; at: number }
+let preview: Sample | null = null
+
+export function testSample(session: string, testActive: boolean): Sample | null {
+  const p = preview
+  return p && p.session === session && performance.now() - p.at < 15000 && testActive ? p : null
+}
+export function clearTestSample(): void { preview = null }
+
+export class LocalMotionMonitor {
+  private readonly detector = new LocalMotionDetector()
+  private readonly presence = new PersonPresence()
+  private readonly tracking = new Tracker()
+  private previousAiConfig = ''
+  private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private systemLowMemory = false
+  private memoryCheckedAt = 0; private statsAt = 0; private staleFrames = 0; private lastCpuAt = 0; private lastCpu = 0; private lastReceived = 0; private recordHealthAt = 0
+  private sampleInterval = 900
+  private availableMiB = 0
+  private pendingLiveClip: LocalEventPreview | null = null
+  private pendingClipDeadline = 0; private pendingClipWall = 0
+  private ai: PersonDetector | null = null
+  private previousFrame: Uint8Array | null = null
+  private previousMode = ''; private presenceKey = ''
+  private previousTest = false
+  private lastInferenceAt = 0
+  private recorder: TimeShiftRecorder | null = null
+  private camera: Camera | null = null
+  private session = ''; private lastSegment = ''; private lastReport = ''
+  private retryAt = 0; private lastAlert = 0
+  private eventPreview: LocalEventPreview | null = null
+
+  constructor(private readonly ctx: MotionContext) {
+    const d = ctx.diagnostics
+    if (d.bool('liveActive54', false)) {
+      if (ctx.options.liveDetectionEngine()) ctx.options.setText('detectionEngine', 'Buffered')
+      d.setMany({ liveActive54: false, liveEngine54: 'Buffered · Previous live session ended without cleanup', liveFallback54: 'Previous live session ended without cleanup; select Live again to retry' }).commit()
+    }
+  }
+
+  private get d(): Store { return this.ctx.diagnostics }
+  private get options(): AlertPreferences { return this.ctx.options }
+
+  takeEventPreview(): LocalEventPreview | null { const p = this.eventPreview; this.eventPreview = null; return p }
+  private clearEventPreview(): void { this.eventPreview?.close(); this.eventPreview = null }
+  private report(value: string): void {
+    if (value === this.lastReport && (this.ctx.visible() || value === this.d.str('motionBackground53', ''))) return
+    this.lastReport = value
+    this.d.set('localMotion', value)
+    if (!this.ctx.visible()) this.d.set('motionBackground53', value)
+  }
+  private decision(value: string): void {
+    const prefix = this.options.localDetectionMode() === 'AI person' ? 'ai51' : 'basic51'
+    this.d.setMany({ motionDecision: value, [prefix + 'Decision']: value })
+    if (!this.ctx.visible()) this.d.set('motionBackgroundDecision53', value)
+  }
+  private error(value: string): void { this.d.setMany({ motionLastError: value, motionActiveError53: value }) }
+  private current(marker: string, key: string): boolean {
+    return marker !== '' && marker === this.ctx.vault.sessionMarker() && key === this.options.localMotionCamera(marker) && this.ctx.foregroundAllowed()
+  }
+  private clearPendingLiveClip(): void { this.pendingLiveClip?.close(); this.pendingLiveClip = null; this.pendingClipDeadline = 0; this.pendingClipWall = 0 }
+
+  private recordBufferStatus(healthy: boolean): void {
+    const r = this.recorder
+    if (!r) return
+    const latest = r.latestSegment()
+    let modified = 0
+    try { if (latest) modified = statSync(latest).mtimeMs } catch { modified = 0 }
+    this.d.setMany({
+      liveBufferStatus55: r.recordingEnabled() ? (healthy ? r.recordingStatus() : r.failureReason()) : 'Recording disabled',
+      liveBufferDuration55: r.availableMs(), liveBufferSegments55: r.completedSegments(), liveBufferFiles55: r.segmentFileCount(),
+      liveBufferBytes55: r.bufferBytes(), liveBufferLatest55: Math.round(modified)
+    })
+  }
+
+  private memoryProfile(now: number): void {
+    if (this.memoryCheckedAt !== 0 && now - this.memoryCheckedAt < 5000) return
+    this.memoryCheckedAt = now
+    const total = totalmem(), free = freemem()
+    this.availableMiB = Math.floor(free / 1048576)
+    this.systemLowMemory = this.availableMiB < 300
+    const floor = total < 2500 * 1048576 || this.availableMiB < 350 || cpus().length <= 2 ? 900 : total < 4 * 1073741824 ? 500 : 333
+    const lastInference = this.options.localDetectionMode() === 'AI person' ? this.d.num('personInferenceMs', 0) : 0
+    this.sampleInterval = Math.max(floor, Math.min(1500, Math.trunc((lastInference * 3) / 4)))
+    this.recorder?.liveFrames()?.intervalMs(this.sampleInterval)
+  }
+
+  private liveStats(source: LiveFrames, now: number): void {
+    if (this.statsAt !== 0 && now - this.statsAt < 1000) return
+    const cpu = process.cpuUsage(), cpuMs = (cpu.user + cpu.system) / 1000
+    const count = source.received
+    const fps = this.statsAt === 0 ? 0 : (1000 * Math.max(0, count - this.lastReceived)) / Math.max(1, now - this.statsAt)
+    const cpuPct = this.lastCpuAt === 0 ? 0 : Math.max(0, Math.min(1000, Math.round((100 * (cpuMs - this.lastCpu)) / Math.max(1, now - this.lastCpuAt))))
+    this.statsAt = now; this.lastReceived = count; this.lastCpuAt = now; this.lastCpu = cpuMs
+    this.d.setMany({
+      liveReceived54: count, liveSampled54: source.sampled, liveReplaced54: source.replaced, liveThrottled54: source.throttled, liveStale54: this.staleFrames,
+      liveFps54: Math.round(fps * 10), liveCpu54: cpuPct, liveRam54: this.availableMiB, liveInterval54: source.intervalMs(),
+      liveLastReceive54: source.lastFrameAt === 0 ? 0 : Math.round(Date.now() - Math.max(0, now - source.lastFrameAt))
+    })
+  }
+
+  private fallbackLive(reason: string, now: number): void {
+    this.liveFallback = true
+    this.d.setMany({ liveEngine54: 'Buffered fallback', liveFallback54: reason })
+    this.error(reason)
+    this.pause('Live stream unavailable · Recovering with buffered engine')
+    this.retryAt = now + 1000
+  }
+
+  awaitingLiveClip(block: string, active: Alert | null, marker: string): boolean {
+    const p = this.pendingLiveClip
+    return !!p && !!this.recorder?.liveFrames() && !!active && block === 'Another notification is active' && active.key === p.key && marker === p.session
+      && !this.ctx.visible() && this.options.localPreviewMode() === 'Recorded video' && this.options.localMotionMatches(active, marker)
+      && !this.options.get('dnd', false) && !this.options.quietNow()
+  }
+
+  pollLiveClip(): LocalEventPreview | null {
+    if (!this.pendingLiveClip) return null
+    const now = performance.now()
+    const recordingOk = !!this.recorder && this.recorder.recordingEnabled() && this.recorder.healthy()
+    this.recordBufferStatus(recordingOk)
+    const latest = recordingOk ? this.recorder!.latestSegment() : null
+    let latestModified = 0
+    try { if (latest) latestModified = statSync(latest).mtimeMs } catch { latestModified = 0 }
+    const isFresh = latest !== null && latestModified >= this.pendingClipWall + 250
+    if (!isFresh && recordingOk && now < this.pendingClipDeadline) {
+      this.d.setMany({ liveClipStage55: 'Waiting for segment covering detection', liveClipWait55: Math.round(Math.max(0, now - (this.pendingClipDeadline - 6000))) })
+      return null
+    }
+    const pending = this.pendingLiveClip
+    this.pendingLiveClip = null
+    const began = performance.now()
+    let result: LocalEventPreview
+    try {
+      if (isFresh) {
+        this.d.set('liveClipStage55', 'Preparing completed footage')
+        result = LocalEventPreview.capture(this.ctx.cacheRoot, pending.key, pending.session, pending.pixels, pending.boxes, latest, this.recorder!.playlist(), true, 1500)
+      } else {
+        const reason = !recordingOk ? 'Recording unavailable' : latest === null ? 'No completed recording segment' : 'No completed segment covering detection'
+        result = LocalEventPreview.snapshot(pending.key, pending.session, pending.pixels, pending.boxes, reason + ' · Snapshot shown')
+      }
+    } catch (e) {
+      result = LocalEventPreview.snapshot(pending.key, pending.session, pending.pixels, pending.boxes, `Clip preparation failed (${(e as Error).name}) · Snapshot shown`)
+    } finally {
+      pending.close()
+    }
+    this.d.setMany({
+      liveClipStage55: result.status, liveClipWait55: Math.round(Math.max(0, began - (this.pendingClipDeadline - 6000))),
+      liveClipPrepare55: Math.round(performance.now() - began), liveClipBytes55: result.clipBytes, liveClipDuration55: result.clipDurationMs, liveClipSegments55: result.clipSegments
+    })
+    this.pause('Paused · Local event preview')
+    return result
+  }
+
+  private selectStream(camera: Camera, quality: string): Stream | null {
+    return camera.streams.find(s => s.label.startsWith(quality) && !s.label.includes('without Opus'))
+      ?? camera.streams.find(s => s.label.startsWith(quality))
+      ?? (quality === 'HD' ? camera.streams.find(s => s.label.startsWith('SD')) ?? null : null)
+  }
+
+  async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number): Promise<Alert | null> {
+    this.clearEventPreview(); this.clearPendingLiveClip()
+    const now = performance.now()
+    const marker = this.ctx.vault.sessionMarker(), key = this.options.localMotionCamera(marker)
+    if (!test) clearTestSample()
+    if (!key) { this.pause('Off · No camera selected'); return null }
+    if (blocked) { this.pause('Paused · ' + blocked); return null }
+    const mode = this.options.localDetectionMode(), personMode = mode === 'AI person'
+    const identity = marker + ':' + key
+    let quality = personMode && this.options.text('aiQuality', 'SD') === 'HD' ? 'HD' : 'SD'
+    const night = this.options.get('aiNight', false), zone = this.options.text('aiZone', 'Full frame')
+    const confirmation = this.options.text('aiConfirmMode', 'Balanced'), framing = this.options.text('aiFraming', 'Full view')
+    const wantLive = this.options.liveDetectionEngine()
+    const config = [quality, night, zone, confirmation, framing, this.options.text('localMotionSensitivity', 'Normal'), wantLive, this.options.localPreviewMode()].join(':')
+    if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
+      if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
+        this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
+        this.pause('Detection settings changed')
+        this.d.set('liveFallback54', 'None')
+      }
+      this.presence.reset(); this.tracking.reset(); this.detector.reset(); this.previousFrame = null
+      this.presenceKey = identity; this.previousMode = mode; this.previousTest = test; this.previousAiConfig = config
+      this.lastAlert = 0; this.lastInferenceAt = 0
+      this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Waiting for fresh frames' })
+    }
+    if (this.hdFallback) quality = 'SD'
+    const usingLive = wantLive && !this.liveFallback
+    if (!personMode && this.ai) { this.ai.close(); this.ai = null }
+    const arm = arms.get(key)
+    const eligibleArm = arm !== undefined && now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000)
+      && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', arm, this.options.get('stay', true), this.options.get('away', true), this.options.get('disarmed', false), false, false, true, true)
+    const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.quietNow() ? 'Quiet hours'
+      : !eligibleArm ? (arm === undefined ? 'Alarm mode not yet available' : 'Notifications disabled or stale for ' + arm) : ''
+    if (!test && suppression) { this.pause('Paused · ' + suppression); return null }
+    if (this.camera && (key !== this.camera.key || marker !== this.session)) this.pause('Camera selection changed')
+    if (usingLive) {
+      this.memoryProfile(now)
+      if (this.systemLowMemory) { this.pause('Paused · Windows reports low available memory'); return null }
+    }
+    if (personMode && !this.ai) {
+      try {
+        this.ai = new PersonDetector()
+        this.d.set('personRuntimeStatus', 'Isolated CPU engine connected; awaiting inference')
+      } catch (e) { this.fallbackAi(e); return null }
+    }
+    if (!this.recorder) {
+      if (now < this.retryAt) { this.report(`Retrying camera in ${Math.ceil((this.retryAt - now) / 1000)}s`); return null }
+      try {
+        this.camera = (await this.ctx.vault.cameraInventory(false)).find(c => c.key === key) ?? null
+        if (!this.camera || !this.current(marker, key)) { this.pause('Selected camera unavailable or session changed'); this.retryAt = now + 15000; return null }
+        if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), this.camera.name)) { this.pause('Camera notifications disabled'); return null }
+        const stream = this.selectStream(this.camera, quality)
+        if (!stream) { this.pause('No compatible stream for selected camera'); this.retryAt = now + 30000; return null }
+        this.d.set('aiSource52', stream.label + (this.hdFallback ? ' (HD recovery)' : quality === 'HD' && !stream.label.startsWith('HD') ? ' (HD unavailable)' : ''))
+        this.session = marker
+        if (usingLive) {
+          this.d.set('liveActive54', true)
+          this.liveGuard = this.d.commit()
+          if (!this.liveGuard) throw new Error('Cannot save live recovery state')
+          const record = this.options.localPreviewMode() === 'Recorded video' && !this.liveRecordFailed
+          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: true, record, sampleInterval: this.sampleInterval, transcode: this.ctx.transcode(), cacheRoot: this.ctx.cacheRoot })
+          this.statsAt = 0; this.lastCpuAt = 0; this.lastReceived = 0; this.recordHealthAt = now; this.staleFrames = 0
+          this.d.setMany({
+            liveEngine54: 'Live · Hardware decoding preferred', liveRecording54: record, liveLastReceive54: 0,
+            liveBufferStatus55: record ? 'Waiting for first completed segment' : this.liveRecordFailed ? 'Disabled after recording failure' : 'Disabled by preview selection',
+            liveBufferDuration55: 0, liveBufferSegments55: 0, liveBufferFiles55: 0, liveBufferBytes55: 0, liveBufferLatest55: 0
+          })
+          this.report(`Connecting to ${this.camera.name} · Waiting for live frames`)
+        } else {
+          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: false, record: true, sampleInterval: 1000, transcode: this.ctx.transcode(), cacheRoot: this.ctx.cacheRoot })
+          this.d.setMany({ liveEngine54: this.liveFallback ? 'Buffered fallback' : 'Buffered', liveRecording54: true })
+          this.report(`Connecting to ${this.camera.name} · Waiting for first segment`)
+        }
+      } catch (e) {
+        const name = (e as Error).name || 'Error'
+        if (usingLive) this.fallbackLive(`Live stream startup failed (${name})`, now)
+        else {
+          if (quality === 'HD') this.hdFallback = true
+          this.error(`Camera startup failed (${name})`)
+          this.pause(this.hdFallback ? 'Recovering with SD' : 'Unable to start selected camera')
+          this.retryAt = now + 3000
+        }
+      }
+      return null
+    }
+    const camera = this.camera!
+    if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), camera.name)) { this.pause('Camera notifications disabled'); return null }
+    let latest: string | null = null
+    let frames: Uint8Array[]
+    let liveFrame: LiveFrame | null = null
+    if (usingLive) {
+      if (!this.recorder.liveHealthy()) { this.fallbackLive(this.recorder.failureReason(), now); return null }
+      const source = this.recorder.liveFrames()!
+      this.liveStats(source, now)
+      if (this.recorder.recordingEnabled() && now - this.recordHealthAt >= 3000) {
+        this.recordHealthAt = now
+        const healthy = this.recorder.healthy()
+        this.recordBufferStatus(healthy)
+        if (!healthy) {
+          this.liveRecordFailed = true
+          this.error('Live recording unavailable · ' + this.recorder.failureReason())
+          this.pause('Recovering live detection without video recording')
+          this.retryAt = now + 1000
+          return null
+        }
+      }
+      liveFrame = source.take()
+      if (!liveFrame) { if (source.received === 0) this.report('Waiting for first live camera frame'); return null }
+      const age = Math.max(0, performance.now() - liveFrame.receivedAt)
+      if (age > 1800) { this.staleFrames++; this.d.set('liveStale54', this.staleFrames); return null }
+      this.d.set('liveFrameAge54', Math.round(age))
+      frames = [liveFrame.pixels]
+    } else {
+      if (!this.recorder.healthy()) {
+        const reason = this.recorder.failureReason()
+        if (quality === 'HD') this.hdFallback = true
+        this.error(reason)
+        this.pause(this.hdFallback ? 'Recorder recovery · SD' : reason)
+        this.retryAt = now + 3000
+        return null
+      }
+      latest = this.recorder.latestSegment()
+      if (!latest) { this.report('Waiting for first complete segment · ' + this.recorder.report()); return null }
+      let modified = 0
+      try { modified = statSync(latest).mtimeMs } catch { modified = 0 }
+      if (Date.now() - modified > 15000) {
+        if (quality === 'HD') this.hdFallback = true
+        this.error('Completed segment is more than 15 seconds old')
+        this.pause('Stale recording · Reconnecting')
+        this.retryAt = now + 1000
+        return null
+      }
+      if (basename(latest) === this.lastSegment) return null
+      this.lastSegment = basename(latest)
+      frames = await sampleSegment(latest)
+      if (!this.recorder) return null
+      if (!frames.length) {
+        this.d.increment('motionDecodeFailures')
+        this.tracking.reset()
+        this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Frame decoding failed' })
+        this.error('Video decoding returned no frame')
+        this.report('Segment received · Frame decoding failed')
+        return null
+      }
+    }
+    if (!this.current(marker, key)) { this.pause('Session or camera changed during decoding'); return null }
+    const sensitivity = this.options.text('localMotionSensitivity', 'Normal')
+    const threshold = personMode ? (sensitivity === 'Very high' ? 25 : sensitivity === 'High' ? 40 : sensitivity === 'Low' ? 70 : 55)
+      : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
+    const prefix = personMode ? 'ai51' : 'basic51'
+    let triggerFrame: Uint8Array | null = null, triggerResult: DetectionResult | null = null
+    let detected = false, peak = 0, people = 0, unique = 0, repeated = 0, inference = 0
+    let display = frames[frames.length - 1]
+    let best: DetectionResult | null = null
+    try {
+      for (const frame of frames) {
+        if (!this.current(marker, key)) { this.pause('Session or camera changed during analysis'); return null }
+        if (sameFrame(this.previousFrame, frame)) { repeated++; if (!usingLive) continue } else unique++
+        this.previousFrame = frame
+        if (personMode) {
+          const inferenceStart = performance.now()
+          if (!usingLive && this.lastInferenceAt !== 0 && inferenceStart - this.lastInferenceAt < 500) continue
+          this.lastInferenceAt = inferenceStart
+          const ai = this.ai
+          if (!ai) return null
+          const result = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing)
+          if (!this.recorder) return null
+          const candidates: Box[] = result.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence }))
+          const confirmed = this.tracking.observe(candidates, performance.now(), confirmation)
+          const required = Tracker.required(confirmation)
+          this.d.setMany({
+            aiConfirm52: this.tracking.streak(), aiRequired53: required, aiRejected52: this.d.num('aiRejected52', 0) + result.rejected,
+            aiValidation52: confirmed ? 'Person confirmed' : candidates.length ? `Candidate ${this.tracking.streak()}/${required} · ${result.validation}` : result.validation,
+            aiNightState52: `${result.nightState} · ${framing}`
+          })
+          if (!this.ctx.visible()) this.decision(confirmed ? 'Person confirmed' : `${result.validation} · ${this.tracking.streak()}/${required}`)
+          this.d.set('personRuntimeStatus', 'AI inference successful · CPU, 1 thread')
+          inference = result.elapsedMs
+          best = result; display = frame; people = result.boxes.length
+          peak = Math.max(peak, result.confidence)
+          const entered = this.presence.observe(confirmed || (this.presence.isPresent() && candidates.length > 0), performance.now())
+          if (entered && !triggerFrame) { triggerFrame = frame; triggerResult = result }
+          detected ||= entered
+          if (entered && !test) break
+        } else {
+          const moved = this.detector.update(luminance(frame), threshold)
+          if (moved && !triggerFrame) triggerFrame = frame
+          detected ||= moved
+          peak = Math.max(peak, this.detector.score())
+        }
+      }
+    } catch (e) {
+      if (personMode) this.fallbackAi(e)
+      else { this.error('Motion analysis failed'); this.pause('Motion analysis failed') }
+      return null
+    }
+    if ((unique === 0 && !usingLive) || (personMode && !best)) { peak = this.d.num(prefix + 'Score', 0); people = personMode ? this.d.num('personCount', 0) : 0 }
+    const wall = Date.now()
+    const info: Record<string, number | string | boolean> = {
+      motionFrames: this.d.num('motionFrames', 0) + frames.length, motionUniqueFrames: this.d.num('motionUniqueFrames', 0) + unique,
+      motionDuplicateFrames: this.d.num('motionDuplicateFrames', 0) + repeated, motionLastFrame: wall, motionScore: peak, motionThreshold: threshold,
+      personCount: personMode ? people : 0, motionActiveError53: 'None'
+    }
+    if (best && personMode) Object.assign(info, { personInferenceMs: inference, motionScore: best.confidence, aiPresent53: this.presence.isPresent() })
+    if (!this.ctx.visible()) info.motionBackgroundFrame53 = wall
+    Object.assign(info, { [prefix + 'Score']: personMode && best ? best.confidence : peak, [prefix + 'Threshold']: threshold, [prefix + 'Peak']: Math.max(peak, this.d.num(prefix + 'Peak', 0)) })
+    if (detected) Object.assign(info, { motionLastMovement: wall, motionDetections: this.d.num('motionDetections', 0) + 1, [prefix + 'Last']: wall, [prefix + 'Detections']: this.d.num(prefix + 'Detections', 0) + 1 })
+    this.d.setMany(info)
+    if (test && this.ctx.testActive() && (usingLive || unique > 0 || !preview)) preview = { session: marker, data: display, boxes: personMode && best ? best.boxes : [], at: performance.now() }
+    this.report(usingLive ? `Live monitoring ${camera.name} · ${mode}` : unique === 0 ? 'Repeated image content · Waiting for a changed frame' : `Monitoring ${camera.name} · ${mode} · ${unique} unique frame(s)`)
+    if (test) {
+      if (detected) this.decision((personMode ? 'Test person detected' : 'Test movement detected') + (suppression ? ' · Normal alerts blocked: ' + suppression : ' · Test mode, no popup'))
+      return null
+    }
+    if (!detected) return null
+    if (!personMode && this.lastAlert !== 0 && now - this.lastAlert < 60000) { this.decision('Movement detected · 60-second cooldown'); return null }
+    const eventWall = usingLive && liveFrame ? liveFrame.wallTime : wall
+    if (usingLive && liveFrame) this.d.set('liveSampleToConfirm54', Math.round(Math.max(0, performance.now() - liveFrame.receivedAt)))
+    const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? 'Person seen' : 'Motion detected', arm: arm!, time: eventWall, history: null }
+    if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
+    if (triggerFrame && this.options.localPreviewMode() !== 'Text only' && !this.ctx.visible() && !this.options.get('lowMemory', false) && this.current(marker, key)) {
+      try {
+        const boxes = triggerResult ? triggerResult.boxes : []
+        const video = this.options.localPreviewMode() === 'Recorded video'
+        if (usingLive) {
+          const deferred = video && this.recorder.recordingEnabled()
+          this.eventPreview = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes,
+            deferred ? 'Preparing recent recording · Snapshot shown' : video ? 'Live recording unavailable · Snapshot shown' : 'Detection snapshot')
+          if (deferred) {
+            this.pendingLiveClip = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes, 'Preparing recent recording')
+            this.pendingClipDeadline = performance.now() + 6000
+            this.pendingClipWall = eventWall
+            this.d.setMany({ liveClipStage55: 'Awaiting popup handoff', liveClipWait55: 0, liveClipPrepare55: 0, liveClipBytes55: 0, liveClipDuration55: 0, liveClipSegments55: 0, liveClipFirstFrame55: 0 })
+          }
+        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), video)
+      } catch { /* preview is optional */ }
+    }
+    this.lastAlert = now
+    this.decision((personMode ? 'Person detected' : 'Movement detected') + ' · Submitting local notification')
+    return event
+  }
+
+  private fallbackAi(e: unknown): void {
+    let detail = e instanceof Error && e.message ? e.message : (e as Error)?.name ?? 'Error'
+    if (detail.length > 200) detail = detail.substring(0, 200)
+    this.d.setMany({ personRuntimeStatus: `AI unavailable: ${detail} · Basic motion restored`, personCount: 0, personInferenceMs: 0 })
+    if (this.options.localDetectionMode() === 'AI person') this.options.setText('localDetectionMode', 'Basic motion')
+    this.error('AI unavailable · ' + detail)
+    this.decision('AI failed · Basic motion restored')
+    this.pause('AI failed · Basic motion restored')
+  }
+
+  pause(reason: string): void {
+    this.clearPendingLiveClip()
+    if (this.ai) { this.ai.close(); this.ai = null }
+    this.lastInferenceAt = 0
+    if (this.recorder) { this.recorder.close(); this.recorder = null }
+    if (this.liveGuard) { this.d.set('liveActive54', false); this.d.commit(); this.liveGuard = false }
+    this.camera = null; this.session = ''; this.lastSegment = ''
+    this.detector.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
+    this.d.setMany({ aiConfirm52: 0, aiPresent53: false })
+    clearTestSample()
+    this.report(reason)
+  }
+
+  close(): void { this.clearEventPreview(); this.pause('Stopped'); this.presence.reset(); if (this.ai) { this.ai.close(); this.ai = null } }
+}
+
+/** Buffered engine: decode up to three frames, one second apart, from a completed fMP4 segment. */
+async function sampleSegment(segment: string): Promise<Uint8Array[]> {
+  const dir = dirname(segment)
+  let temp: string | null = null
+  try {
+    temp = mkdtempSync(join(dir, '..', 'decode-'))
+    const combined = join(temp, 'sample.mp4')
+    writeFileSync(combined, Buffer.concat([readFileSync(join(dir, 'init.mp4')), readFileSync(segment)]))
+    const process = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', combined, '-vf', `fps=1,scale=${WIDTH}:${HEIGHT}:flags=bilinear`,
+      '-frames:v', '3', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { stdout: true })
+    const chunks: Buffer[] = []
+    process.child.stdout?.on('data', (c: Buffer) => chunks.push(c))
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(() => { process.kill(); resolve() }, 4000)
+      process.onExit(() => { clearTimeout(timer); resolve() })
+    })
+    const data = Buffer.concat(chunks), size = WIDTH * HEIGHT * 3, frames: Uint8Array[] = []
+    for (let o = 0; o + size <= data.length && frames.length < 3; o += size) frames.push(new Uint8Array(data.subarray(o, o + size)))
+    return frames
+  } catch {
+    return []
+  } finally {
+    if (temp) deleteTree(temp)
+  }
+}

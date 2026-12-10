@@ -1,0 +1,378 @@
+// Live camera view: FFmpeg remuxes RTSP into low-latency fragmented MP4 which the renderer
+// plays through Media Source Extensions. Audio (Opus) is transcoded to AAC when requested.
+//
+// Fast switching: one FFmpeg process per camera/quality/audio combination is shared by all
+// viewers, kept warm briefly after the last viewer leaves, and new viewers start immediately
+// from the cached init segment plus the most recent keyframe group (GOP).
+import { randomUUID } from 'node:crypto'
+import type { Stream } from '../core/vivint'
+import { FfmpegProcess, hostOf, markDirect, onCameraRefused, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
+
+export interface LiveOptions {
+  audio: boolean
+  transcode: boolean
+  lowLatency: boolean
+  hardware: boolean
+}
+
+const LINGER_MS = 10000
+// Vivint panels and cameras (doorbells especially) allow only a few simultaneous RTSP
+// sessions. Idle warm connections are released before they could make a new one wait.
+// The starting budget fits a 4-camera dashboard plus one HD camera page; it is lowered
+// automatically when a camera refuses a session (RTSP 453/503) through the relay.
+const DEFAULT_PER_HOST = 5
+const MIN_PER_HOST = 2
+// A connection that has produced no video after this long while idle warm connections share
+// its host may be waiting for a free session: those idle connections are released.
+const STALL_MS = 4000
+// The "keep connected" camera is refreshed by the main window every few seconds while it is
+// visible and unlocked; without refreshes it closes after this long.
+const KEEP_MS = 20000
+const MAX_GOP_BYTES = 12 * 1024 * 1024
+const MAX_CONSUMER_BACKLOG = 8 * 1024 * 1024
+
+interface Consumer {
+  id: string
+  owner: number
+  source: Source
+  controller: ReadableStreamDefaultController<Uint8Array> | null
+  body: ReadableStream<Uint8Array>
+  claimed: boolean
+  closed: boolean
+  idleTimer: NodeJS.Timeout
+  joinedAt: number
+}
+
+interface Source {
+  key: string
+  process: FfmpegProcess
+  pending: Buffer
+  init: Buffer[]
+  initDone: boolean
+  moof: Buffer | null
+  gop: Buffer[]
+  gopBytes: number
+  consumers: Set<Consumer>
+  linger: NodeJS.Timeout | null
+  exited: boolean
+  host: string
+  camera: string
+  idleSince: number
+  keepUntil: number
+  startedAt: number
+  initAt: number
+  videoAt: number
+}
+
+/** True when the first sample of the fragment's first track is a sync (key) frame. */
+export function fragmentStartsWithKeyframe(moof: Buffer): boolean {
+  const boxes = (start: number, end: number): { type: string; start: number; end: number }[] => {
+    const out: { type: string; start: number; end: number }[] = []
+    let o = start
+    while (o + 8 <= end) {
+      const size = moof.readUInt32BE(o)
+      if (size < 8 || o + size > end) break
+      out.push({ type: moof.toString('latin1', o + 4, o + 8), start: o, end: o + size })
+      o += size
+    }
+    return out
+  }
+  const traf = boxes(8, moof.length).find(b => b.type === 'traf')
+  if (!traf) return false
+  const children = boxes(traf.start + 8, traf.end)
+  let defaultFlags: number | null = null
+  const tfhd = children.find(b => b.type === 'tfhd')
+  if (tfhd) {
+    const flags = moof.readUInt32BE(tfhd.start + 8) & 0xffffff
+    let o = tfhd.start + 16
+    if (flags & 0x1) o += 8
+    if (flags & 0x2) o += 4
+    if (flags & 0x8) o += 4
+    if (flags & 0x10) o += 4
+    if (flags & 0x20) defaultFlags = moof.readUInt32BE(o)
+  }
+  const trun = children.find(b => b.type === 'trun')
+  if (!trun) return false
+  const flags = moof.readUInt32BE(trun.start + 8) & 0xffffff
+  let o = trun.start + 16
+  if (flags & 0x1) o += 4
+  let sampleFlags: number | null = null
+  if (flags & 0x4) sampleFlags = moof.readUInt32BE(o)
+  else if (flags & 0x400) {
+    let p = o
+    if (flags & 0x100) p += 4
+    if (flags & 0x200) p += 4
+    sampleFlags = moof.readUInt32BE(p)
+  } else sampleFlags = defaultFlags
+  if (sampleFlags === null) return false
+  return (sampleFlags & 0x10000) === 0
+}
+
+export class LiveStreamHub {
+  private sources = new Map<string, Source>()
+  private consumers = new Map<string, Consumer>()
+
+  private sourceKey(stream: Stream, options: LiveOptions): string {
+    return [stream.address, stream.username, options.audio, options.transcode].join('|')
+  }
+
+  private limits = new Map<string, number>()
+  private limitFor(host: string): number { return this.limits.get(host) ?? DEFAULT_PER_HOST }
+
+  constructor() {
+    onCameraRefused((host, status) => this.refused(host, status))
+  }
+
+  /** A camera refused a session: remember the lower limit and release idle connections. */
+  private refused(host: string, status: string): void {
+    const open = [...this.sources.values()].filter(s => s.host === host && !s.exited).length
+    const limit = Math.max(MIN_PER_HOST, Math.min(this.limitFor(host), open - 1))
+    if (limit < this.limitFor(host)) { this.limits.set(host, limit); this.note(`camera refused a session (RTSP ${status}); limit now ${limit}`) }
+    this.trim(host, '', limit)
+  }
+
+  /** Stops the oldest idle connections on a host until fewer than `limit` remain (keep-connected last). */
+  private trim(host: string, keep: string, limit: number): void {
+    const sameHost = (): Source[] => [...this.sources.values()].filter(s => s.host === host && s.key !== keep)
+    while (sameHost().length >= limit) {
+      const now = Date.now()
+      const idle = sameHost().filter(s => !s.consumers.size)
+        .sort((a, b) => Number(a.keepUntil > now) - Number(b.keepUntil > now) || a.idleSince - b.idleSince)[0]
+      if (!idle) break
+      this.stopSource(idle)
+    }
+  }
+
+  /** Stops idle warm connections that could make a new connection to this camera wait. */
+  private makeRoom(stream: Stream, keep: string): void {
+    this.trim(hostOf(stream), keep, this.limitFor(hostOf(stream)))
+  }
+
+  private events: string[] = []
+  private note(line: string): void {
+    this.events.push(`${new Date().toISOString().slice(11, 19)} ${line}`)
+    if (this.events.length > 12) this.events.shift()
+  }
+  /** Connection summary for safe reports (counts only, no addresses). */
+  summary(): string {
+    const sources = [...this.sources.values()].filter(s => !s.exited)
+    const watched = sources.filter(s => s.consumers.size).length
+    const learned = [...this.limits.values()]
+    return `Open: ${sources.length} (${watched} watched, ${sources.length - watched} warm) · sessions per system: ${learned.length ? `${Math.min(...learned)} (learned)` : `${DEFAULT_PER_HOST} (default)`}`
+      + (this.events.length ? '\n' + this.events.join('\n') : '')
+  }
+
+  /** Whether a connection for this stream is already open (used to start on a warm stream). */
+  isOpen(stream: Stream, options: LiveOptions): boolean {
+    const source = this.sources.get(this.sourceKey(stream, options))
+    return !!source && !source.exited && source.initDone
+  }
+
+  /** Main-process timing of a viewer's connection, for diagnostics. */
+  timing(id: string): string {
+    const consumer = this.consumers.get(id)
+    if (!consumer) return ''
+    const s = consumer.source, joined = consumer.joinedAt - s.startedAt
+    if (joined > 500) return `warm connection (open for ${Math.round(joined / 1000)} s)`
+    return `new connection: stream ready ${s.initAt ? s.initAt - s.startedAt : '?'} ms, first video ${s.videoAt ? s.videoAt - s.startedAt : '?'} ms`
+  }
+
+  /** Releases idle warm connections to a camera's host, e.g. before the DVR recorder connects. */
+  freeFor(stream: Stream): void {
+    const host = hostOf(stream)
+    for (const s of [...this.sources.values()]) if (s.host === host && !s.consumers.size) this.stopSource(s)
+  }
+
+  private spawn(stream: Stream, options: LiveOptions, key: string, camera: string): Source {
+    this.makeRoom(stream, key)
+    const args = [...rtspInput(stream, { lowLatency: options.lowLatency, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
+    if (options.transcode) args.push(...videoEncoderArgs('live'))
+    else args.push('-c:v', 'copy')
+    if (options.audio) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k')
+    else args.push('-an')
+    args.push('-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', '-flush_packets', '1', 'pipe:1')
+    const source: Source = {
+      key, process: new FfmpegProcess(args, { stdout: true }), pending: Buffer.alloc(0), init: [], initDone: false, moof: null,
+      gop: [], gopBytes: 0, consumers: new Set(), linger: null, exited: false,
+      host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0
+    }
+    source.process.child.stdout!.on('data', (chunk: Buffer) => this.ingest(source, chunk))
+    const stall = setTimeout(() => {
+      if (source.exited || source.videoAt) return
+      const idle = [...this.sources.values()].filter(s => s.host === source.host && s !== source && !s.consumers.size)
+      if (!idle.length) return
+      this.note(`slow start with ${idle.length} warm connection(s) open; released them`)
+      for (const s of idle) this.stopSource(s)
+    }, STALL_MS)
+    source.process.onExit(() => clearTimeout(stall))
+    const relayed = usesRelay(stream)
+    source.process.onExit(() => {
+      source.exited = true
+      const error = source.process.lastError() || 'camera connection ended'
+      // A relayed connection that never produced video falls back to a direct connection.
+      if (relayed && !source.initDone) markDirect(hostOf(stream), `no video through relay (${error})`)
+      for (const consumer of source.consumers) this.remember(consumer.id, error)
+      if (this.sources.get(key) === source) this.sources.delete(key)
+      if (source.linger) clearTimeout(source.linger)
+      for (const consumer of [...source.consumers]) this.end(consumer)
+    })
+    this.sources.set(key, source)
+    return source
+  }
+
+  /** Splits FFmpeg output into top-level boxes; caches init and the current GOP; fans out. */
+  private ingest(source: Source, chunk: Buffer): void {
+    let buffer = source.pending.length ? Buffer.concat([source.pending, chunk]) : chunk
+    let offset = 0
+    while (buffer.length - offset >= 8) {
+      const size = buffer.readUInt32BE(offset)
+      if (size < 8) { source.process.kill(); return }
+      if (buffer.length - offset < size) break
+      const box = buffer.subarray(offset, offset + size)
+      offset += size
+      const type = box.toString('latin1', 4, 8)
+      if (!source.initDone && (type === 'ftyp' || type === 'moov')) {
+        source.init.push(Buffer.from(box))
+        if (type === 'moov') { source.initDone = true; source.initAt = Date.now() }
+        this.broadcast(source, box)
+      } else if (type === 'moof') {
+        source.moof = Buffer.from(box)
+      } else if (type === 'mdat' && source.moof) {
+        const fragment = Buffer.concat([source.moof, box])
+        if (!source.videoAt) source.videoAt = Date.now()
+        if (fragmentStartsWithKeyframe(source.moof)) { source.gop = []; source.gopBytes = 0 }
+        source.moof = null
+        if (source.gopBytes + fragment.length <= MAX_GOP_BYTES) { source.gop.push(fragment); source.gopBytes += fragment.length }
+        else { source.gop = []; source.gopBytes = 0 }
+        this.broadcast(source, fragment)
+      } else this.broadcast(source, box)
+    }
+    source.pending = offset < buffer.length ? Buffer.from(buffer.subarray(offset)) : Buffer.alloc(0)
+  }
+
+  private broadcast(source: Source, data: Buffer): void {
+    for (const consumer of source.consumers) this.push(consumer, data)
+  }
+
+  private push(consumer: Consumer, data: Buffer): void {
+    const controller = consumer.controller
+    if (!controller || consumer.closed) return
+    // A viewer that cannot keep up is disconnected rather than slowing the shared camera feed.
+    if ((controller.desiredSize ?? 0) < -MAX_CONSUMER_BACKLOG) { this.close(consumer.id); return }
+    try { controller.enqueue(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) } catch { this.close(consumer.id) }
+  }
+
+  open(stream: Stream, options: LiveOptions, owner: number, camera = ''): string {
+    const key = this.sourceKey(stream, options)
+    let source = this.sources.get(key)
+    if (!source || source.exited) source = this.spawn(stream, options, key, camera)
+    if (source.linger) { clearTimeout(source.linger); source.linger = null }
+    const id = randomUUID()
+    const consumer: Consumer = {
+      id, owner, source, controller: null, claimed: false, closed: false, joinedAt: Date.now(),
+      body: null as unknown as ReadableStream<Uint8Array>,
+      // A stream nobody consumes is released so cameras are never held open needlessly.
+      idleTimer: setTimeout(() => { if (!this.consumers.get(id)?.claimed) this.close(id) }, 20000)
+    }
+    consumer.body = new ReadableStream<Uint8Array>({
+      start: controller => {
+        consumer.controller = controller
+        // Late joiners start from the cached init segment and the latest keyframe group.
+        if (source!.initDone) {
+          for (const box of source!.init) this.push(consumer, box)
+          for (const fragment of source!.gop) this.push(consumer, fragment)
+        } else for (const box of source!.init) this.push(consumer, box)
+      },
+      cancel: () => { this.close(id) }
+    }, new ByteLengthQueuingStrategy({ highWaterMark: 4 * 1024 * 1024 }))
+    source.consumers.add(consumer)
+    this.consumers.set(id, consumer)
+    return id
+  }
+
+  /**
+   * Starts (or keeps) a warm connection without a viewer, e.g. when hovering "Next camera".
+   * keep: the "keep connected" camera; it is released last when room is needed.
+   */
+  prewarm(stream: Stream, options: LiveOptions, owner: number, camera = '', keep = false): void {
+    const key = this.sourceKey(stream, options)
+    const existing = this.sources.get(key)
+    const host = hostOf(stream)
+    if (existing && !existing.exited) {
+      if (keep) existing.keepUntil = Date.now() + KEEP_MS
+      if (!existing.consumers.size && existing.linger) {
+        clearTimeout(existing.linger)
+        existing.linger = setTimeout(() => { existing.linger = null; if (!existing.consumers.size) this.stopSource(existing) }, keep ? KEEP_MS : LINGER_MS)
+      }
+      return
+    }
+    // Speculative prewarming only uses a free session; it never closes another connection
+    // (the keep-connected camera may replace an idle one).
+    const open = [...this.sources.values()].filter(s => s.host === host && !s.exited)
+    if (open.length >= this.limitFor(host) && (!keep || !open.some(s => !s.consumers.size))) return
+    const id = this.open(stream, options, owner, camera)
+    if (keep) this.consumers.get(id)!.source.keepUntil = Date.now() + KEEP_MS
+    this.close(id)
+  }
+
+  /** Returns the stream body once; later requests for the same id are refused. */
+  claim(id: string): ReadableStream<Uint8Array> | null {
+    const consumer = this.consumers.get(id)
+    if (!consumer || consumer.claimed) return null
+    consumer.claimed = true
+    clearTimeout(consumer.idleTimer)
+    return consumer.body
+  }
+
+  private errors = new Map<string, string>()
+  private remember(id: string, error: string): void {
+    this.errors.set(id, error)
+    if (this.errors.size > 64) this.errors.delete(this.errors.keys().next().value!)
+  }
+  lastError(id: string): string { return this.consumers.get(id)?.source.process.lastError() || this.errors.get(id) || '' }
+
+  private end(consumer: Consumer): void {
+    if (consumer.closed) return
+    consumer.closed = true
+    clearTimeout(consumer.idleTimer)
+    this.consumers.delete(consumer.id)
+    consumer.source.consumers.delete(consumer)
+    try { consumer.controller?.close() } catch { /* already closed */ }
+  }
+
+  /** Detaches one viewer; the camera connection lingers briefly for fast switching. */
+  close(id: string, linger = true): void {
+    const consumer = this.consumers.get(id)
+    if (!consumer) return
+    this.end(consumer)
+    const source = consumer.source
+    if (source.consumers.size || source.exited) return
+    if (!linger) { this.stopSource(source); return }
+    source.idleSince = Date.now()
+    const wait = Math.max(LINGER_MS, source.keepUntil - Date.now())
+    if (!source.linger) source.linger = setTimeout(() => { source.linger = null; if (!source.consumers.size) this.stopSource(source) }, wait)
+  }
+
+  private stopSource(source: Source): void {
+    if (source.linger) { clearTimeout(source.linger); source.linger = null }
+    if (this.sources.get(source.key) === source) this.sources.delete(source.key)
+    source.process.kill()
+  }
+
+  /** Security release (lock, sign-out, window gone): no lingering connections. */
+  closeOwner(owner: number): void {
+    for (const consumer of [...this.consumers.values()]) if (consumer.owner === owner) this.close(consumer.id, false)
+  }
+
+  closeAll(): void {
+    for (const consumer of [...this.consumers.values()]) this.end(consumer)
+    for (const source of [...this.sources.values()]) this.stopSource(source)
+  }
+
+  /** Stops idle warm connections (e.g. when the view is suspended). */
+  dropIdle(): void {
+    for (const source of [...this.sources.values()]) if (!source.consumers.size) this.stopSource(source)
+  }
+
+  count(): number { return this.sources.size }
+}

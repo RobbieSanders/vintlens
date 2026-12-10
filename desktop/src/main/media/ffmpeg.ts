@@ -1,0 +1,160 @@
+// FFmpeg process helpers. FFmpeg replaces LibVLC: it pulls the authorized local RTSP stream
+// and produces fragmented MP4 (live view), HLS (DVR / motion buffer) or raw frames (detection).
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join, sep } from 'node:path'
+import ffmpegStatic from 'ffmpeg-static'
+import type { Stream } from '../core/vivint'
+import type { RtspRelay } from './rtspRelay'
+
+let cachedPath: string | null = null
+let relay: RtspRelay | null = null
+let encoders: Set<string> | null = null
+
+/** Optional trimmed LGPL build shipped in resources/ffmpeg, else the ffmpeg-static binary. */
+export function ffmpegPath(): string {
+  if (cachedPath) return cachedPath
+  const resources = process.resourcesPath && existsSync(join(process.resourcesPath, 'ffmpeg', 'ffmpeg.exe'))
+    ? join(process.resourcesPath, 'ffmpeg', 'ffmpeg.exe') : null
+  const bundled = existsSync(join(__dirname, '..', '..', 'resources', 'ffmpeg', 'ffmpeg.exe')) ? join(__dirname, '..', '..', 'resources', 'ffmpeg', 'ffmpeg.exe') : null
+  const path = resources ?? bundled ?? (ffmpegStatic as unknown as string | null) ?? 'ffmpeg'
+  cachedPath = path.replace(`app.asar${sep}`, `app.asar.unpacked${sep}`)
+  return cachedPath
+}
+
+// Recent relay exchanges for diagnostics: request methods and camera status lines only
+// (URIs, headers and credentials are never recorded).
+const trace: string[] = []
+function note(line: string): void {
+  trace.push(`${new Date().toISOString().slice(11, 19)} ${line}`)
+  if (trace.length > 24) trace.shift()
+}
+export function relayTrace(): string { return trace.length ? trace.join('\n') : 'No relay activity yet' }
+
+export function setRelay(value: RtspRelay | null): void {
+  relay = value
+  if (!value) return
+  value.onFailure = (host, reason) => { note(`failure: ${reason}`); markDirect(host, reason) }
+  value.debug = line => {
+    const request = /^> ([A-Z_]+) \S+ RTSP\/1\.0( \[auth\])?/.exec(line)
+    if (request) { note(`> ${request[1]}${request[2] ?? ''}`); return }
+    const reply = /^< (RTSP\/1\.0 \d{3}[^\r\n]{0,40})/.exec(line)
+    if (reply) note(`< ${reply[1]}`)
+  }
+  value.onEvent = line => note(line)
+  value.onRefused = (host, status) => { note(`camera refused a session: RTSP ${status}`); for (const listener of refusedListeners) listener(host, status) }
+}
+
+// A camera answering 453 (Not Enough Bandwidth) or 503 (Service Unavailable) has run out of sessions.
+const refusedListeners: ((host: string, status: string) => void)[] = []
+export function onCameraRefused(listener: (host: string, status: string) => void): void { refusedListeners.push(listener) }
+
+// Cameras that could not be set up through the relay use the direct (0.55) connection.
+const directHosts = new Map<string, string>()
+export function markDirect(host: string, reason: string): void {
+  if (!directHosts.has(host)) { directHosts.set(host, reason); note(`camera switched to direct connection: ${reason}`) }
+}
+export function usesRelay(stream: Stream): boolean {
+  try { return !!relay?.ready && !directHosts.has(new URL(stream.address).hostname) } catch { return false }
+}
+export function hostOf(stream: Stream): string {
+  try { return new URL(stream.address).hostname } catch { return '' }
+}
+/** Relay summary for diagnostics (no addresses: cameras are counted, reasons listed). */
+export function relayStatus(): string {
+  if (!relay?.ready) return 'Not running (direct camera connections)'
+  if (!directHosts.size) return 'Active for all cameras'
+  return `Active · direct fallback for ${directHosts.size} camera(s): ${[...new Set(directHosts.values())].join('; ')}`
+}
+
+function availableEncoders(): Set<string> {
+  if (encoders) return encoders
+  try {
+    const text = execFileSync(ffmpegPath(), ['-hide_banner', '-encoders'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    encoders = new Set(text.split(/\r?\n/).map(l => l.trim().split(/\s+/)[1]).filter(Boolean))
+  } catch {
+    encoders = new Set()
+  }
+  return encoders
+}
+
+/** H.264 encoder for compatibility mode: x264 when present (GPL build), else Windows Media Foundation. */
+export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
+  if (availableEncoders().has('libx264')) {
+    return purpose === 'live'
+      ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30', '-bf', '0']
+      : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '30']
+  }
+  return ['-c:v', 'h264_mf', '-scenario', purpose === 'live' ? 'live_streaming' : 'camera_record', '-pix_fmt', 'nv12', '-g', '30', '-bf', '0', '-b:v', '4M']
+}
+
+/**
+ * Input URL for FFmpeg. Through the local relay the command line contains only a one-time
+ * 127.0.0.1 token; camera credentials are applied by the relay. Without the relay the
+ * credentials are embedded in the URL (VLC :rtsp-user / :rtsp-pwd equivalent).
+ */
+export function rtspUrl(stream: Stream): string {
+  if (relay && usesRelay(stream)) return relay.register(stream)
+  const url = new URL(stream.address)
+  url.username = stream.username
+  url.password = stream.password
+  return url.toString()
+}
+
+export interface InputOptions {
+  lowLatency?: boolean
+  hardware?: boolean
+}
+
+export function rtspInput(stream: Stream, options: InputOptions = {}): string[] {
+  const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-rtsp_transport', 'tcp', '-timeout', '10000000']
+  if (options.hardware) args.push('-hwaccel', 'auto')
+  args.push('-fflags', '+nobuffer+genpts', '-flags', 'low_delay',
+    '-analyzeduration', options.lowLatency ? '500000' : '1000000', '-probesize', options.lowLatency ? '500000' : '1000000')
+  args.push('-i', rtspUrl(stream))
+  return args
+}
+
+export class FfmpegProcess {
+  readonly child: ChildProcess
+  private stderrTail = ''
+  private exitCode: number | null = null
+  private exitListeners: ((code: number | null) => void)[] = []
+  private done = false
+
+  constructor(args: string[], options: { stdout?: boolean; cwd?: string } = {}) {
+    this.child = spawn(ffmpegPath(), args, { stdio: ['ignore', options.stdout ? 'pipe' : 'ignore', 'pipe'], windowsHide: true, cwd: options.cwd })
+    this.child.stderr?.setEncoding('utf8')
+    this.child.stderr?.on('data', (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-2000)
+    })
+    const finish = (code: number | null): void => {
+      if (this.done) return
+      this.done = true
+      this.exitCode = code
+      for (const listener of this.exitListeners) listener(code)
+      this.exitListeners = []
+    }
+    this.child.on('error', () => finish(-1))
+    this.child.on('exit', code => finish(code))
+  }
+
+  get exited(): boolean { return this.done }
+  get code(): number | null { return this.exitCode }
+
+  onExit(listener: (code: number | null) => void): void {
+    if (this.done) listener(this.exitCode)
+    else this.exitListeners.push(listener)
+  }
+
+  /** Last FFmpeg error line with any credentials or addresses removed. */
+  lastError(): string {
+    const line = this.stderrTail.trim().split(/\r?\n/).filter(Boolean).pop() ?? ''
+    return line.replace(/rtsp:\/\/\S+/gi, 'rtsp://…').replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '…').slice(0, 160)
+  }
+
+  kill(): void {
+    if (this.done) return
+    try { this.child.kill('SIGKILL') } catch { /* already gone */ }
+  }
+}

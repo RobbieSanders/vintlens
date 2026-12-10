@@ -1,0 +1,492 @@
+// IPC surface for renderer windows. Every camera, recording and settings operation is gated
+// by the AccessController; popups get a separate, narrower set of handlers.
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { BrowserWindow, app, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { buildSafeReport } from './safeReport'
+import type { Updates } from './updates'
+import type { AccessController } from './access'
+import { cameraView } from './access'
+import type { AlertExtras, AlertPreferences } from './alertPrefs'
+import type { AlertService } from './alertService'
+import { cameraKey, panel } from './core/alertLogic'
+import { SafeError, safe } from './core/errors'
+import { safeError, thumbnailUrl } from './core/eventClip'
+import { validId } from './core/historyClipApi'
+import { trusted } from './core/eventClip'
+import type { Stream } from './core/vivint'
+import type { LiveStreamHub } from './media/liveStreams'
+import type { MediaRegistry } from './media/registry'
+import { TimeShiftRecorder } from './media/timeShift'
+import { clearTestSample, testSample } from './motion/monitor'
+import * as Recordings from './recordings'
+import type { AppSession } from './session'
+import type { Stores } from './store'
+import type { SessionVault } from './vault'
+import type { DiagnosticsSnapshot, DvrStatus, ImportedRecording, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest } from '../shared/types'
+
+export interface IpcDeps {
+  access: AccessController
+  alerts: AlertService
+  options: AlertPreferences
+  extras: AlertExtras
+  vault: SessionVault
+  stores: Stores
+  session: AppSession
+  live: LiveStreamHub
+  media: MediaRegistry
+  cacheRoot: string
+  recordingsDir: string
+  licensesDir: string
+  mainWindowId: () => number
+  popupId: () => number
+  hideMainWindow: (exit: boolean) => void
+  applyLoginItem: () => void
+  onScreen: (name: string) => void
+  windowShown: () => boolean
+  popoutIds: () => number[]
+  openPopout: (cameraKey: string, hd: boolean) => void
+  popoutCamera: (webContentsId: number) => { key: string; hd: boolean } | null
+  updates: Updates
+}
+
+const VIEW_LAYOUT_KEYS = /^(lastCamera)$/
+const VIEW_APP_KEYS = /^(singleHD:[0-9]+:[A-Za-z0-9_-]+|transcodeVideo)$/
+
+export function selectStream(streams: Stream[], hd: boolean): Stream | null {
+  const wanted = hd ? 'HD' : 'SD'
+  return streams.find(s => s.label.startsWith(wanted) && !s.label.includes('without Opus')) ?? streams.find(s => s.label.startsWith(wanted)) ?? streams[0] ?? null
+}
+
+export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
+  const { access, alerts, options, vault, stores, session, live, media } = deps
+  const recorders = new Map<string, { recorder: TimeShiftRecorder; token: string; owner: number }>()
+  const files = new Map<string, { path: string; temporary: boolean }>()
+  let clipRequest = 0
+  let thumbnailRequest = 0
+
+  const fromMain = (event: IpcMainInvokeEvent | Electron.IpcMainEvent): boolean => event.sender.id === deps.mainWindowId()
+  const fromPopup = (event: IpcMainInvokeEvent | Electron.IpcMainEvent): boolean => event.sender.id === deps.popupId()
+  const fromPopout = (event: IpcMainInvokeEvent | Electron.IpcMainEvent): boolean => deps.popoutIds().includes(event.sender.id)
+
+  // Handlers wrap errors so only display-safe messages reach the renderer.
+  const handle = <A extends unknown[], R>(channel: string, fn: (event: IpcMainInvokeEvent, ...args: A) => Promise<R> | R, scope: 'main' | 'popup' | 'viewer' = 'main'): void => {
+    ipcMain.handle(channel, async (event, ...args) => {
+      const allowed = scope === 'popup' ? fromPopup(event) : scope === 'viewer' ? fromMain(event) || fromPopout(event) : fromMain(event)
+      if (!allowed) throw new Error('Unauthorized sender')
+      try {
+        return await fn(event, ...(args as A))
+      } catch (e) {
+        throw new Error(e instanceof SafeError ? e.message : safe(e))
+      }
+    })
+  }
+  const str = (v: unknown, max = 512): string => { if (typeof v !== 'string' || v.length > max) throw new SafeError('Invalid request.'); return v }
+
+  const releaseMainMedia = (): void => {
+    const owner = deps.mainWindowId()
+    live.closeOwner(owner)
+    live.dropIdle()
+    media.releaseOwner(owner)
+    for (const [id, entry] of recorders) if (entry.owner === owner) { entry.recorder.close(); recorders.delete(id) }
+    for (const [token, file] of files) { if (file.temporary) rmSync(file.path, { force: true }); files.delete(token) }
+    clipRequest++; thumbnailRequest++
+  }
+
+  // ---- Access ----
+  handle('access:entry', (_e, message: unknown) => access.entry(typeof message === 'string' ? message.slice(0, 300) : ''))
+  handle('access:login', (_e, email: unknown, password: unknown) => {
+    const u = str(email, 320).trim(), p = str(password, 1024)
+    if (!u || !p) throw new SafeError('Enter your email and password.')
+    return access.login(u, p)
+  })
+  handle('access:verify', (_e, code: unknown) => access.verify(str(code, 16).trim()))
+  handle('access:enroll', (_e, pin: unknown) => access.enroll(str(pin, 6)))
+  handle('access:cancel', () => access.cancelAuth())
+  handle('access:unlock', (_e, pin: unknown) => access.unlock(str(pin, 6)))
+  handle('access:verify-settings', (_e, pin: unknown) => access.verifySettings(str(pin, 6)))
+  handle('access:change-pin', (_e, oldPin: unknown, newPin: unknown) => access.changePin(str(oldPin, 6), str(newPin, 6)))
+  handle('access:lock', (_e, message: unknown) => { releaseMainMedia(); access.lock(typeof message === 'string' ? message.slice(0, 200) : '') })
+  handle('access:sign-out', () => { releaseMainMedia(); access.signOut(); session.clear(); deps.applyLoginItem() })
+  handle('access:state', () => access.state())
+  handle('access:regrant', () => { access.requireSettings(); access.regrant(); return access.state() })
+  ipcMain.on('access:screen', (event, name: unknown) => {
+    if (!fromMain(event) || typeof name !== 'string' || name.length >= 32) return
+    access.setScreen(name)
+    deps.onScreen(name)
+  })
+  ipcMain.on('access:touch', event => { if (fromMain(event) || fromPopout(event)) access.touch() })
+  handle('app:hide', () => deps.hideMainWindow(true))
+  handle('app:shown', () => deps.windowShown())
+
+  // ---- Cameras and live streams ----
+  handle('cameras:refresh', async () => {
+    access.requireView()
+    return (await vault.cameraInventory(true)).map(cameraView)
+  })
+  handle('stream:open', (event, request: StreamRequest) => {
+    access.requireView()
+    const camera = session.camera(str(request?.cameraKey, 64))
+    if (!camera) throw new SafeError('Camera unavailable.')
+    const stream = selectStream(camera.streams, !!request.hd)
+    if (!stream) throw new SafeError('Unavailable')
+    const id = live.open(stream, { audio: !!request.audio, transcode: !!request.transcode, lowLatency: !!request.lowLatency, hardware: true }, event.sender.id, camera.key)
+    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label }
+    return handleOut
+  }, 'viewer')
+  handle('stream:prewarm', (event, cameraKey: unknown, hd: unknown, transcode: unknown, keep: unknown) => {
+    if (!access.canView()) return
+    // "Keep connected" only applies while the main window is on screen.
+    if (keep && (!fromMain(event) || !access.visible())) return
+    const camera = session.camera(str(cameraKey, 64))
+    const stream = camera && selectStream(camera.streams, !!hd)
+    if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !!transcode, lowLatency: true, hardware: true }, event.sender.id, camera.key, !!keep)
+  }, 'viewer')
+  ipcMain.handle('stream:close', (event, id: unknown) => {
+    if (typeof id !== 'string' || !(fromMain(event) || fromPopup(event) || fromPopout(event))) return
+    live.close(id)
+  })
+  handle('stream:error', (_e, id: unknown) => live.lastError(str(id, 64)), 'viewer')
+  handle('stream:timing', (_e, id: unknown) => live.timing(str(id, 64)), 'viewer')
+  // True when this camera's stream is already connected (the camera page can start on it instantly).
+  handle('stream:is-open', (_e, cameraKey: unknown, hd: unknown, transcode: unknown) => {
+    if (!access.canView()) return false
+    const camera = session.camera(str(cameraKey, 64))
+    const stream = camera && selectStream(camera.streams, !!hd)
+    return !!stream && live.isOpen(stream, { audio: false, transcode: !!transcode, lowLatency: true, hardware: true })
+  }, 'viewer')
+
+  // ---- Desktop extras: snapshots, DVR clips, full screen, pop-out cameras ----
+  const safeName = (text: string): string => text.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().slice(0, 60) || 'Camera'
+  const stamp = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-')
+  handle('media:save-snapshot', async (event, dataUrl: unknown, cameraName: unknown) => {
+    access.requireView()
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(str(dataUrl, 40 * 1024 * 1024))
+    if (!m) throw new SafeError('Snapshot unavailable.')
+    const folder = join(app.getPath('pictures'), 'VintLens')
+    mkdirSync(folder, { recursive: true })
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const options = { title: 'Save snapshot', defaultPath: join(folder, `${safeName(String(cameraName))} ${stamp()}.png`), filters: [{ name: 'PNG image', extensions: ['png'] }] }
+    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return null
+    writeFileSync(result.filePath, Buffer.from(m[1], 'base64'))
+    return basename(result.filePath)
+  }, 'viewer')
+  handle('dvr:save-clip', async (event, id: unknown, seconds: unknown, cameraName: unknown) => {
+    access.requireView()
+    const entry = recorders.get(str(id, 64))
+    if (!entry) throw new SafeError('DVR is not running.')
+    const folder = join(app.getPath('videos'), 'VintLens')
+    mkdirSync(folder, { recursive: true })
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const options = { title: 'Save DVR clip', defaultPath: join(folder, `${safeName(String(cameraName))} ${stamp()}.mp4`), filters: [{ name: 'MP4 video', extensions: ['mp4'] }] }
+    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return null
+    const limit = Number(seconds)
+    await entry.recorder.exportClip(Number.isFinite(limit) && limit > 0 ? limit * 1000 : Number.MAX_SAFE_INTEGER, result.filePath)
+    return basename(result.filePath)
+  })
+  handle('app:fullscreen', (event, on: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return false
+    win.setFullScreen(typeof on === 'boolean' ? on : !win.isFullScreen())
+    return win.isFullScreen()
+  }, 'viewer')
+  handle('popout:open', (_e, cameraKey: unknown, hd: unknown) => {
+    access.requireView()
+    if (access.notificationOnly) throw new SafeError('Unlock to pop out cameras.')
+    const key = str(cameraKey, 64)
+    if (!session.camera(key)) throw new SafeError('Camera unavailable.')
+    deps.openPopout(key, !!hd)
+  })
+  handle('popout:on-top', (event, on: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return false
+    win.setAlwaysOnTop(!!on, 'floating')
+    return win.isAlwaysOnTop()
+  }, 'viewer')
+  handle('popout:camera', event => {
+    access.requireView()
+    const info = deps.popoutCamera(event.sender.id)
+    const camera = info && session.camera(info.key)
+    return camera ? { camera: cameraView(camera), hd: info!.hd } : null
+  }, 'viewer')
+
+  // ---- Renewal, safe report and updates ----
+  handle('access:renew-login', (_e, email: unknown, password: unknown) => {
+    const u = str(email, 320).trim(), p = str(password, 1024)
+    if (!u || !p) throw new SafeError('Enter your email and password.')
+    return access.renewLogin(u, p)
+  })
+  handle('access:renew-verify', (_e, code: unknown) => access.renewVerify(str(code, 16).trim()))
+  handle('diag:safe-report', async (_e, renderer: unknown) => {
+    access.requireSettings()
+    const text = await buildSafeReport({ ...deps, renderer: typeof renderer === 'object' && renderer ? renderer as Record<string, unknown> : {}, liveSummary: () => live.summary() })
+    clipboard.writeText(text)
+    return text
+  })
+  handle('update:status', () => deps.updates.status())
+  handle('update:check', () => deps.updates.check())
+  handle('update:install', () => deps.updates.install())
+
+  // ---- Local DVR ----
+  handle('dvr:start', (event, cameraKey: unknown, hd: unknown, transcode: unknown) => {
+    access.requireView()
+    if (access.notificationOnly) throw new SafeError('DVR unavailable in notification view.')
+    const camera = session.camera(str(cameraKey, 64))
+    if (!camera) throw new SafeError('No compatible camera stream')
+    const stream = selectStream(camera.streams, !!hd)
+    if (!stream) throw new SafeError('No compatible camera stream')
+    for (const [id, entry] of recorders) if (entry.owner === event.sender.id) { entry.recorder.close(); recorders.delete(id) }
+    let recorder: TimeShiftRecorder
+    live.freeFor(stream)
+    try {
+      recorder = new TimeShiftRecorder(stream, { minutes: bufferMinutes(), motion: false, live: false, record: true, sampleInterval: 1000, transcode: !!transcode, cacheRoot: deps.cacheRoot })
+    } catch (e) {
+      throw new SafeError(e instanceof Error && e.message === 'Not enough free storage' ? 'Not enough free storage' : 'Could not start local recorder')
+    }
+    const token = media.registerDir(recorder.dir, TimeShiftRecorder.servable, event.sender.id)
+    recorders.set(recorder.id, { recorder, token, owner: event.sender.id })
+    return recorder.id
+  })
+  handle('dvr:status', (_e, id: unknown): DvrStatus => {
+    const entry = recorders.get(str(id, 64))
+    if (!entry) return { healthy: false, ready: false, availableMs: 0, windowStart: 0, failure: 'Recorder stopped', report: '', playlistUrl: '', retentionMinutes: bufferMinutes() }
+    if (!access.canView()) { entry.recorder.close(); recorders.delete(str(id, 64)); throw new SafeError('PIN authorization expired.') }
+    const r = entry.recorder
+    let healthy: boolean
+    try { healthy = r.healthy() } catch { healthy = false }
+    return { healthy, ready: r.ready(), availableMs: r.availableMs(), windowStart: r.windowStart(), failure: r.failureReason(), report: r.report(),
+      playlistUrl: media.dirUrl(entry.token, 'playback.m3u8'), retentionMinutes: bufferMinutes() }
+  })
+  handle('dvr:stop', (_e, id: unknown) => {
+    const key = str(id, 64), entry = recorders.get(key)
+    if (!entry) return
+    entry.recorder.close()
+    media.unregisterDir(entry.token)
+    recorders.delete(key)
+  })
+  const bufferMinutes = (): number => { const v = stores.security.num('dvrRetentionMinutes', 5); return [5, 10, 15, 30, 60].includes(v) ? v : 5 }
+
+  // ---- History, thumbnails and recordings ----
+  handle('history:overview', async () => {
+    access.requireView()
+    const value = await vault.use(c => c.overview(options.get('historyLocalTime', false)))
+    return session.overview(value)
+  })
+  handle('history:thumbnails', async (_e, ids: unknown) => {
+    access.requireView()
+    if (!Array.isArray(ids)) throw new SafeError('Invalid request.')
+    const request = ++thumbnailRequest
+    const sessionMarker = vault.sessionMarker()
+    const active = (): boolean => request === thumbnailRequest && sessionMarker !== '' && sessionMarker === vault.sessionMarker() && access.canView()
+    const events = ids.slice(0, 8).map(id => [id, session.event(String(id))] as const).filter(([, e]) => e && thumbnailUrl(e.storageProvider, e.thumbnail))
+    if (!events.length) return {}
+    const allowed = await vault.use(c => c.recordingCamerasAllowed(events.map(([, e]) => e!)))
+    const out: Record<string, string> = {}
+    await Promise.all(events.map(async ([id, e]) => {
+      if (!active() || !allowed.has(`${e!.panel}:${e!.device}`)) return
+      const cached = session.cachedThumb(e!)
+      if (cached) { out[id] = cached; return }
+      try {
+        const data = await Recordings.thumbnail(e!, active, true)
+        if (active()) { session.storeThumb(e!, data); out[id] = data }
+      } catch { /* thumbnail is optional */ }
+    }))
+    return active() ? out : {}
+  })
+  const clipEvent = (id: unknown) => {
+    access.requireView()
+    const event = session.event(str(id, 64))
+    if (!event) throw new SafeError('Recording unavailable')
+    if (trusted(event.clip) === null && !validId(event.historyId)) throw new SafeError('No supported recording reference')
+    return event
+  }
+  handle('history:stream', async (event, id: unknown) => {
+    const history = clipEvent(id)
+    const request = ++clipRequest
+    const d = stores.diagnostics
+    const timings: string[] = []
+    try {
+      const url = await Recordings.link(vault, history, () => request === clipRequest && access.canView(),
+        label => { d.set('clipRequestState', label); event.sender.send('clip:status', label) },
+        line => { timings.push(line); d.set('clipTiming', timings.join('\n')) })
+      if (request !== clipRequest || !access.canView()) throw new Error('Playback canceled')
+      const token = media.registerRemote(url, event.sender.id)
+      return { url: media.remoteUrl(token), token, timings: timings.join('\n') }
+    } catch (e) {
+      d.set('clipRequestState', safeError(e))
+      throw new SafeError(safeError(e))
+    }
+  })
+  handle('history:download', async (event, id: unknown) => {
+    const history = clipEvent(id)
+    const request = ++clipRequest
+    const d = stores.diagnostics
+    const timings: string[] = []
+    const began = performance.now()
+    try {
+      const file = await Recordings.load(vault, history, join(deps.cacheRoot, 'event-clips'), () => request === clipRequest && access.canView(),
+        label => { d.set('clipRequestState', label); event.sender.send('clip:status', label) },
+        line => { timings.push(line); d.set('clipTiming', timings.join('\n')) })
+      if (request !== clipRequest || !access.canView()) { rmSync(file, { force: true }); throw new Error('Playback canceled') }
+      d.set('clipRequestState', `Recording retrieved in ${Math.round(performance.now() - began)} ms`)
+      const token = media.registerFile(file, event.sender.id)
+      files.set(token, { path: file, temporary: true })
+      return { url: media.fileUrl(token), token }
+    } catch (e) {
+      d.set('clipRequestState', safeError(e))
+      throw new SafeError(safeError(e))
+    }
+  })
+  handle('history:stream-failed', (_e, message: unknown) => { stores.diagnostics.set('clipRequestState', typeof message === 'string' ? message.slice(0, 160) : 'Streaming failed') })
+  handle('history:stream-started', (_e, timings: unknown, totalMs: unknown) => {
+    stores.diagnostics.setMany({ clipRequestState: 'Streaming playback started', clipTiming: `${typeof timings === 'string' ? timings.slice(0, 2000) : ''}\nFirst rendered frame (total): ${Number(totalMs) || 0} ms` })
+  })
+  handle('history:cancel', () => { clipRequest++ })
+  handle('media:remote-status', (_e, token: unknown) => media.remoteStatus(str(token, 64)))
+  handle('media:release', (_e, token: unknown) => {
+    const key = str(token, 64)
+    const file = files.get(key)
+    if (file) { if (file.temporary) rmSync(file.path, { force: true }); files.delete(key) }
+    media.unregisterFile(key)
+    media.unregisterRemote(key)
+  })
+
+  handle('recordings:list', (): { folder: string; items: ImportedRecording[] } => {
+    access.requireView()
+    mkdirSync(deps.recordingsDir, { recursive: true })
+    const items: ImportedRecording[] = []
+    for (const name of readdirSync(deps.recordingsDir)) {
+      if (!/\.(mp4|m4v)$/i.test(name)) continue
+      try { const s = statSync(join(deps.recordingsDir, name)); if (s.isFile() && s.size > 0) items.push({ name, size: s.size, modified: s.mtimeMs }) } catch { /* skip */ }
+    }
+    items.sort((a, b) => b.modified - a.modified)
+    return { folder: deps.recordingsDir, items: items.slice(0, 100) }
+  })
+  handle('recordings:open-folder', async () => { access.requireView(); mkdirSync(deps.recordingsDir, { recursive: true }); await shell.openPath(deps.recordingsDir) })
+  handle('recordings:play', (event, name: unknown) => {
+    access.requireView()
+    const file = str(name, 255)
+    if (file !== basename(file) || !/\.(mp4|m4v)$/i.test(file)) throw new SafeError('Recording unavailable')
+    const path = join(deps.recordingsDir, file)
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new SafeError('Recording unavailable')
+    const token = media.registerFile(path, event.sender.id)
+    files.set(token, { path, temporary: false })
+    return { url: media.fileUrl(token), token }
+  })
+
+  // ---- Preferences ----
+  const snapshot = (): PrefsSnapshot => ({ alerts: stores.alerts.all(), security: stores.security.all(), layout: stores.layout.all(), app: stores.app.all() })
+  handle('prefs:get', () => snapshot(), 'viewer')
+  handle('prefs:set', (_e, scope: PrefScope, key: unknown, value: PrefValue) => {
+    const k = str(key, 128)
+    if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > 200)) throw new SafeError('Invalid request.')
+    if (scope === 'layout' && VIEW_LAYOUT_KEYS.test(k)) access.requireView()
+    else if (scope === 'app' && VIEW_APP_KEYS.test(k)) access.requireView()
+    else if (['alerts', 'security', 'layout', 'app'].includes(scope)) access.requireSettings()
+    else throw new SafeError('Invalid request.')
+    if (scope === 'alerts' && k === 'enabled' && value === true && !vault.exists()) throw new SafeError('Sign in first.')
+    stores[scope].set(k, value)
+    if (scope === 'alerts' && (k === 'enabled' || k === 'startWithWindows')) deps.applyLoginItem()
+    if (scope === 'security' && (k === 'mode' || k === 'hours')) access.regrant()
+    return snapshot()
+  })
+  handle('prefs:profile', (_e, name: unknown) => { access.requireSettings(); options.applyProfile(str(name, 32)); return snapshot() })
+  handle('prefs:preview-mode', (_e, mode: unknown) => { access.requireSettings(); options.setPreviewMode(str(mode, 80)); return snapshot() })
+  handle('prefs:duration', (_e, seconds: unknown) => { access.requireSettings(); options.setDurationSeconds(Number(seconds)); return snapshot() })
+  handle('prefs:local-camera', (_e, key: unknown) => {
+    access.requireSettings()
+    const k = str(key, 64)
+    if (k && !session.camera(k)) throw new SafeError('Camera unavailable.')
+    options.setLocalMotionCamera(k, vault.sessionMarker())
+    return snapshot()
+  })
+  handle('prefs:local-camera-get', () => { access.requireView(); return options.localMotionCamera(vault.sessionMarker()) })
+  handle('prefs:alert-cameras', () => {
+    access.requireSettings()
+    return session.cameras.map(c => ({ key: c.key, name: c.name, enabled: options.cameraEnabled(panel(c.key), c.name) }))
+  })
+  handle('prefs:set-alert-cameras', (_e, values: unknown) => {
+    access.requireSettings()
+    if (!values || typeof values !== 'object') throw new SafeError('Invalid request.')
+    for (const c of session.cameras) {
+      const v = (values as Record<string, unknown>)[c.key]
+      if (typeof v === 'boolean') options.put(cameraKey(panel(c.key), c.name), v)
+    }
+    return snapshot()
+  })
+
+  // ---- Alerts, motion test and diagnostics ----
+  handle('alerts:test', (_e, delayed: unknown) => {
+    access.requireSettings()
+    const camera = session.cameras[0]?.name ?? null
+    if (!camera) throw new SafeError('No available cameras.')
+    return alerts.test(camera, !!delayed)
+  })
+  handle('alerts:test-result', () => stores.diagnostics.str('test', 'No result.'))
+  handle('alerts:dismiss', () => alerts.dismissPopup('Dismiss from settings'))
+  handle('motion:test', (_e, open: unknown) => {
+    if (open) {
+      access.requireSettings()
+      if (!options.enabled() || !options.localMotionCamera(vault.sessionMarker())) throw new SafeError('Enable camera notifications and select a local motion camera first.')
+      access.motionTestOpen = true
+      alerts.start()
+    } else { access.motionTestOpen = false; clearTestSample() }
+  })
+  handle('motion:sample', () => {
+    if (!access.motionTestActive()) return null
+    const sample = testSample(vault.sessionMarker(), access.motionTestActive())
+    return sample ? { width: 320, height: 180, pixels: sample.data, boxes: sample.boxes } : null
+  })
+  handle('diag:snapshot', (): DiagnosticsSnapshot => {
+    access.requireSettings()
+    return { values: stores.diagnostics.all(), monitoring: alerts.monitoring(), quietNow: options.quietNow(), pollSeconds: options.pollSeconds(),
+      durationSeconds: options.durationSeconds(), testDurationSeconds: options.testDurationSeconds(), historyLocalTime: options.get('historyLocalTime', false) }
+  })
+  handle('diag:alert-history', () => { access.requireSettings(); return deps.extras.report() })
+  handle('diag:report', async (_e, kind: unknown) => {
+    access.requireSettings()
+    const localTime = options.get('historyLocalTime', false)
+    switch (kind) {
+      case 'recording-health': return vault.use(c => c.recordingDiagnostics())
+      case 'event-capability': return (await vault.use(c => c.overview(localTime))).stats.recordingFields.report()
+      case 'retrieval': return (await vault.use(c => c.overview(localTime))).stats.recordingFields.retrievalReport()
+      case 'smart-drive': return (await vault.use(c => c.overview(localTime))).dvr
+        ? 'Smart Drive service found. Secure recorded playback still requires implementation.'
+        : 'No compatible Smart Drive service reported by Vivint. Live video is available.'
+      default: throw new SafeError('Invalid request.')
+    }
+  })
+  handle('diag:licenses', () => {
+    access.requireSettings()
+    let out = ''
+    // The trimmed LGPL FFmpeg ships its own notices in resources/ffmpeg.
+    for (const dir of [deps.licensesDir, join(deps.licensesDir, '..', 'ffmpeg')]) {
+      try {
+        for (const name of readdirSync(dir).sort()) {
+          if (!name.endsWith('.txt')) continue
+          out += `${name}\n${readFileSync(join(dir, name), 'utf8')}\n\n`
+        }
+      } catch { /* optional directory */ }
+    }
+    if (!out) out = 'See the source repository for license notices.'
+    return out
+  })
+  handle('diag:put', (_e, key: unknown, value: unknown) => {
+    if (!['liveTiming', 'gridTiming', 'shiftTiming', 'shiftBuffer'].includes(String(key)) || typeof value !== 'string') return
+    stores.diagnostics.set(String(key), value.slice(0, 2000))
+  })
+  handle('app:version', () => app.getVersion(), 'viewer')
+
+  // ---- Popup window ----
+  handle('popup:live', event => alerts.popupLiveStream(event.sender.id), 'popup')
+  handle('popup:stream-failed', () => alerts.popupStreamFailed(), 'popup')
+  handle('popup:recorded', event => alerts.popupRecordedLink(event.sender.id), 'popup')
+  handle('popup:remote-status', (_e, token: unknown) => alerts.remoteStatus(str(token, 64)), 'popup')
+  handle('popup:snapshot', event => alerts.popupSnapshot(event.sender.id), 'popup')
+  handle('popup:action', (event, action: unknown) => alerts.popupAction(event.sender.id, action === 'view' ? 'view' : action === 'escape' ? 'escape' : 'dismiss'), 'popup')
+  handle('popup:diag', (event, key: unknown, value: unknown) => alerts.popupDiagnostic(event.sender.id, str(key, 64), typeof value === 'number' ? value : str(value, 200)), 'popup')
+
+  return { releaseMainMedia }
+}

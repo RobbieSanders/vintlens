@@ -1,0 +1,219 @@
+// Ports of LocalMotionDetector, PersonPresence, PersonValidation and LocalClipHandoff.
+// Frames are 8-bit RGB (3 bytes per pixel).
+
+export const WIDTH = 320
+export const HEIGHT = 180
+
+export function luminance(rgb: Uint8Array): Uint8Array {
+  const out = new Uint8Array(rgb.length / 3)
+  for (let i = 0, j = 0; j < out.length; i += 3, j++) out[j] = (77 * rgb[i] + 150 * rgb[i + 1] + 29 * rgb[i + 2]) >> 8
+  return out
+}
+
+export function sameFrame(a: Uint8Array | null, b: Uint8Array): boolean {
+  if (!a || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+export class LocalMotionDetector {
+  private previous: Uint8Array | null = null
+  private current = 0
+  score(): number { return this.current }
+  reset(): void { this.previous = null; this.current = 0 }
+  update(frame: Uint8Array | null, percent: number): boolean {
+    this.current = 0
+    if (!frame || frame.length === 0) { this.reset(); return false }
+    if (!this.previous || this.previous.length !== frame.length) { this.previous = frame.slice(); return false }
+    const histogram = new Int32Array(511)
+    for (let i = 0; i < frame.length; i++) histogram[frame[i] - this.previous[i] + 255]++
+    let count = 0, median = 0
+    for (let i = 0; i < histogram.length; i++) { count += histogram[i]; if (count > frame.length / 2) { median = i - 255; break } }
+    let changed = 0
+    for (let i = 0; i < frame.length; i++) if (Math.abs(frame[i] - this.previous[i] - median) >= 20) changed++
+    this.previous = frame.slice()
+    this.current = Math.trunc((changed * 100) / frame.length)
+    return changed * 100 >= Math.max(1, percent) * frame.length
+  }
+}
+
+export class PersonPresence {
+  private present = false
+  private absentSince = -1
+  private absentFrames = 0
+  observe(person: boolean, now: number): boolean {
+    if (person) {
+      const entered = !this.present
+      this.present = true; this.absentSince = -1; this.absentFrames = 0
+      return entered
+    }
+    if (!this.present) return false
+    if (this.absentSince < 0) this.absentSince = now
+    this.absentFrames++
+    if (this.absentFrames >= 3 && now - this.absentSince >= 8000) { this.present = false; this.absentSince = -1; this.absentFrames = 0 }
+    return false
+  }
+  isPresent(): boolean { return this.present }
+  pause(): void { this.absentSince = -1; this.absentFrames = 0 }
+  reset(): void { this.present = false; this.pause() }
+}
+
+export interface Box { left: number; top: number; right: number; bottom: number; confidence: number }
+
+const width = (b: Box): number => b.right - b.left
+const height = (b: Box): number => b.bottom - b.top
+const cx = (b: Box): number => (b.left + b.right) / 2
+const cy = (b: Box): number => (b.top + b.bottom) / 2
+const clip = (x: number): number => Math.max(0, Math.min(1, x))
+// Java float math is emulated where boundary comparisons depend on single precision.
+const f = Math.fround
+
+export function reject(b: Box, zone: string): string | null {
+  if (![b.left, b.top, b.right, b.bottom].every(Number.isFinite)) return 'Invalid coordinates'
+  if (b.left < -0.25 || b.top < -0.25 || b.right > 1.25 || b.bottom > 1.25) return 'Box far outside frame'
+  const w = f(clip(b.right) - clip(b.left)), h = f(clip(b.bottom) - clip(b.top))
+  if (w <= 0 || h <= 0) return 'Invalid box'
+  if (f(w * h) > f(0.65) || w > f(0.85)) return 'Rejected oversized box'
+  if (w < f(0.015) || h < f(0.03)) return 'Rejected tiny box'
+  if (f(f(w * 320) / f(h * 180)) > f(1.8)) return 'Rejected wide box'
+  const center = (clip(b.top) + clip(b.bottom)) / 2
+  const cutoff = zone === 'Ignore top 35%' ? 0.35 : zone === 'Ignore top 20%' ? 0.2 : 0
+  if (center < cutoff) return 'Outside detection area'
+  return null
+}
+
+export function related(a: Box, b: Box): boolean {
+  const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+  const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+  const intersection = w * h, union = width(a) * height(a) + width(b) * height(b) - intersection
+  if (union > 0 && intersection / union >= 0.15) return true
+  const dx = Math.abs(cx(a) - cx(b)), dy = Math.abs(cy(a) - cy(b))
+  const areaA = width(a) * height(a), areaB = width(b) * height(b)
+  return dx <= Math.max(0.08, Math.max(width(a), width(b)) * 0.65) && dy <= Math.max(0.08, Math.max(height(a), height(b)) * 0.5)
+    && areaA > 0 && areaB > 0 && Math.min(areaA, areaB) / Math.max(areaA, areaB) >= 0.2
+}
+
+function bitCount(n: number): number { let c = 0; while (n) { c += n & 1; n >>>= 1 } return c }
+
+export class Tracker {
+  private static readonly MAX_GAP_MS = 12000
+  private tracks: { box: Box; mask: number }[] = []
+  private last = -1
+  private best = 0
+  static required(mode: string): number { return mode === 'Responsive' ? 1 : mode === 'Strict' ? 3 : 2 }
+  observe(boxes: Box[], now: number, mode = 'Strict'): boolean {
+    if (this.last < 0 || now < this.last || now - this.last > Tracker.MAX_GAP_MS) this.reset()
+    this.last = now
+    const next: { box: Box; mask: number }[] = []
+    this.best = 0
+    const strict = mode === 'Strict'
+    for (const b of boxes) {
+      let mask = 1
+      for (const t of this.tracks) if (related(t.box, b)) {
+        const candidate = ((t.mask << 1) & 31) | 1
+        if (bitCount(candidate) > bitCount(mask)) mask = candidate
+      }
+      next.push({ box: b, mask })
+      this.best = Math.max(this.best, Math.min(Tracker.required(mode), bitCount(mask)))
+    }
+    if (!strict) for (const t of this.tracks) {
+      const shifted = (t.mask << 1) & 31
+      if (shifted !== 0 && !boxes.some(b => related(t.box, b))) next.push({ box: t.box, mask: shifted })
+    }
+    this.tracks = next
+    return this.best >= Tracker.required(mode)
+  }
+  streak(): number { return this.best }
+  reset(): void { this.tracks = []; this.last = -1; this.best = 0 }
+}
+
+/** Letterbox (or center-crop zoom) mapping between the 320x180 frame and the square model input. */
+export class Framing {
+  readonly cropX: number; readonly cropW: number; readonly scale: number
+  readonly padX: number; readonly padY: number; readonly contentW: number; readonly contentH: number
+  constructor(readonly width: number, readonly height: number, readonly outW: number, readonly outH: number, zoom: boolean) {
+    this.cropW = zoom ? Math.min(width, height) : width
+    this.cropX = (width - this.cropW) / 2
+    this.scale = Math.min(outW / this.cropW, outH / height)
+    this.contentW = this.cropW * this.scale
+    this.contentH = height * this.scale
+    this.padX = (outW - this.contentW) / 2
+    this.padY = (outH - this.contentH) / 2
+  }
+  content(x: number, y: number): boolean { return x >= this.padX && x < this.padX + this.contentW && y >= this.padY && y < this.padY + this.contentH }
+  sourceX(x: number): number { return Math.max(this.cropX, Math.min(this.cropX + this.cropW - 1, this.cropX + (x - this.padX) / this.scale)) }
+  sourceY(y: number): number { return Math.max(0, Math.min(this.height - 1, (y - this.padY) / this.scale)) }
+  map(l: number, t: number, r: number, b: number, confidence: number): Box | null {
+    if (![l, t, r, b].every(Number.isFinite) || r <= l || b <= t) return null
+    const x1 = l * this.outW, x2 = r * this.outW, y1 = t * this.outH, y2 = b * this.outH
+    const raw = (x2 - x1) * (y2 - y1)
+    const ix1 = Math.max(x1, this.padX), ix2 = Math.min(x2, this.padX + this.contentW)
+    const iy1 = Math.max(y1, this.padY), iy2 = Math.min(y2, this.padY + this.contentH)
+    if (ix2 <= ix1 || iy2 <= iy1 || ((ix2 - ix1) * (iy2 - iy1)) / raw < 0.6) return null
+    if (((ix2 - ix1) * (iy2 - iy1)) / (this.contentW * this.contentH) > 0.65) return null
+    return {
+      left: (this.cropX + (ix1 - this.padX) / this.scale) / this.width,
+      top: (iy1 - this.padY) / this.scale / this.height,
+      right: (this.cropX + (ix2 - this.padX) / this.scale) / this.width,
+      bottom: (iy2 - this.padY) / this.scale / this.height,
+      confidence
+    }
+  }
+}
+
+/** Grayscale/night enhancement; returns a new buffer and never modifies the input. */
+export function enhance(rgb: Uint8Array, w: number, h: number, enabled: boolean): { pixels: Uint8Array; applied: boolean } {
+  if (!enabled) return { pixels: rgb, applied: false }
+  const pixels = w * h
+  let neutral = 0, n = 0
+  const histogram = new Int32Array(256)
+  for (let i = 0; i < pixels; i += 4) {
+    const r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2]
+    if (Math.max(r, g, b) - Math.min(r, g, b) <= 12) neutral++
+    histogram[(77 * r + 150 * g + 29 * b) >> 8]++
+    n++
+  }
+  if (n === 0 || neutral * 100 < n * 95) return { pixels: rgb, applied: false }
+  let low = 0, high = 255, sum = 0
+  const floor = Math.max(1, Math.trunc(n / 20))
+  while (low < 255 && (sum += histogram[low]) < floor) low++
+  sum = 0
+  while (high > 0 && (sum += histogram[high]) < floor) high--
+  const gain = Math.min(1.18, Math.max(1, 210 / Math.max(1, high - low)))
+  const gray = luminance(rgb), out = new Uint8Array(rgb.length)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, v = gray[i]
+    let total = v * 4, weight = 4
+    if (x > 0 && Math.abs(gray[i - 1] - v) <= 18) { total += gray[i - 1]; weight++ }
+    if (x + 1 < w && Math.abs(gray[i + 1] - v) <= 18) { total += gray[i + 1]; weight++ }
+    if (y > 0 && Math.abs(gray[i - w] - v) <= 18) { total += gray[i - w]; weight++ }
+    if (y + 1 < h && Math.abs(gray[i + w] - v) <= 18) { total += gray[i + w]; weight++ }
+    const value = Math.max(0, Math.min(255, Math.round((total / weight - 128) * gain + 128)))
+    out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = value
+  }
+  return { pixels: out, applied: true }
+}
+
+/** Synchronizes the motion worker's delivery with the popup preview lifecycle. */
+export class LocalClipHandoff {
+  private delivery = ''
+  private pendingRequest = ''
+  private resultPosted = false
+  beginDelivery(key: string): boolean {
+    if (!key || this.delivery !== '') return false
+    this.delivery = key
+    return true
+  }
+  deliveryPending(): boolean { return this.delivery !== '' }
+  finishDelivery(key: string): void { if (this.delivery === key) this.delivery = '' }
+  request(key: string): boolean {
+    if (!key || key !== this.delivery) return false
+    this.pendingRequest = key; this.resultPosted = false
+    return true
+  }
+  requested(key: string): boolean { return !!key && this.pendingRequest !== '' && this.pendingRequest === key }
+  canPoll(key: string): boolean { return this.requested(key) && !this.resultPosted }
+  markResult(key: string): boolean { if (!this.canPoll(key)) return false; this.resultPosted = true; return true }
+  complete(key: string): boolean { if (!this.requested(key)) return false; this.cancelRequest(); return true }
+  cancelRequest(): void { this.pendingRequest = ''; this.resultPosted = false }
+}

@@ -1,0 +1,94 @@
+import { createContext, useContext } from 'react'
+import type { CameraView, EntryResult, HistoryView, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
+
+export type Screen =
+  | { name: 'blank' }
+  | { name: 'loading'; message: string }
+  | { name: 'login'; message: string }
+  | { name: 'mfa'; message: string }
+  | { name: 'enroll'; first: string | null; message: string }
+  | { name: 'pin'; message: string }
+  | { name: 'grid' }
+  | { name: 'list' }
+  | { name: 'single'; camera: CameraView; hd: boolean; audio: boolean; dvr: boolean; returnTo: 'grid' | 'list' | 'exit'; fullscreen?: boolean }
+  | { name: 'manage'; from?: 'settings' }
+  | { name: 'refresh'; from?: 'settings' }
+  | { name: 'activity' }
+  | { name: 'event'; event: HistoryView; download: boolean }
+  | { name: 'recorded'; title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; timings: string; began: number }
+  | { name: 'recordings'; from?: 'settings' }
+  | { name: 'settingsPin'; then: 'settings' | 'manage' | 'changePin' }
+  | { name: 'settings' }
+  | { name: 'changePin'; old: string | null; next: string | null; message: string }
+  | { name: 'renew'; step: 'login' | 'mfa'; message: string; returnTo: 'grid' | 'settings' }
+  | { name: 'setup'; returnTo: 'settings' | 'grid' }
+
+export interface AppContext {
+  screen: Screen
+  go(screen: Screen): void
+  entry(message: string): void
+  apply(result: EntryResult): void
+  lock(message: string): void
+  allCameras: CameraView[]
+  cameras: CameraView[]
+  setAllCameras(cameras: CameraView[]): void
+  prefs: PrefsSnapshot
+  setPrefs(prefs: PrefsSnapshot): void
+  setPref(scope: PrefScope, key: string, value: PrefValue): Promise<void>
+  notificationOnly: boolean
+  overview: OverviewView | null
+  overviewAt: number
+  loadOverview(force: boolean): Promise<OverviewView | null>
+  toast(text: string): void
+  status: string
+  setStatus(text: string): void
+  gridPage: number
+  setGridPage(page: number): void
+  selected: string
+  setSelected(key: string): void
+  openSettings(category?: string): void
+  settingsCategory: string
+  setSettingsCategory(category: string): void
+  capacity(): number
+  preferredHd(camera: CameraView): boolean
+  rememberQuality(camera: CameraView, hd: boolean): void
+  showSingle(camera: CameraView, hd: boolean, returnTo: 'grid' | 'list' | 'exit', fullscreen?: boolean): void
+  leaveSingle(returnTo: 'grid' | 'list' | 'exit'): void
+  transcode: boolean
+  needTranscode(): void
+  /** Days left on the 30-day Vivint sign-in when three or fewer remain, else null. */
+  renewDays: number | null
+  refreshAccess(): void
+}
+
+export const Ctx = createContext<AppContext | null>(null)
+
+export function useApp(): AppContext {
+  const value = useContext(Ctx)
+  if (!value) throw new Error('App context unavailable')
+  return value
+}
+
+export const bool = (map: Record<string, PrefValue>, key: string, fallback: boolean): boolean => (typeof map[key] === 'boolean' ? (map[key] as boolean) : fallback)
+export const num = (map: Record<string, PrefValue>, key: string, fallback: number): number => (typeof map[key] === 'number' ? (map[key] as number) : fallback)
+export const str = (map: Record<string, PrefValue>, key: string, fallback: string): string => (typeof map[key] === 'string' ? (map[key] as string) : fallback)
+
+export function orderCameras(all: CameraView[], layout: Record<string, PrefValue>): CameraView[] {
+  const favorite = (c: CameraView): boolean => bool(layout, 'favorite:' + c.key, false)
+  return [...all].sort((a, b) => (favorite(a) ? 0 : 1) - (favorite(b) ? 0 : 1) || num(layout, 'order:' + a.key, Number.MAX_SAFE_INTEGER) - num(layout, 'order:' + b.key, Number.MAX_SAFE_INTEGER))
+}
+
+const timeFormat = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+const dayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
+const shortTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
+const fullFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' })
+export const wallClock = (time: number): string => (time > 0 ? timeFormat.format(time) : '--:--')
+export const eventTime = (time: number): string => `${dayFormat.format(time)}  ·  ${shortTime.format(time)}`
+export const display = (time: number): string => (time > 0 ? fullFormat.format(time).replace(',', '') : 'None')
+export const hourMinute = (time: number): string => shortTime.format(time)
+export const playbackClock = (ms: number): string => {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+export const minuteLabel = (minute: number): string => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
+export const durationLabel = (seconds: number): string => (seconds < 60 ? `${seconds} seconds` : seconds === 60 ? '1 minute' : `${seconds / 60} minutes`)

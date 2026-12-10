@@ -1,0 +1,101 @@
+name: Build VintLens Windows desktop
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub release for auto-update (requires VINTLENS_UPDATE_REPO variable)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-desktop.yml'
+permissions:
+  contents: write
+env:
+  FFMPEG_VERSION: n7.1.1
+jobs:
+  ffmpeg:
+    # Trimmed LGPL FFmpeg (~10-15 MB) with only what VintLens uses. If this job fails,
+    # the desktop build falls back to the bundled ffmpeg-static binary.
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: ffmpeg-out
+          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v1
+      - name: Build trimmed FFmpeg for Windows x64
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 nasm pkg-config
+          git clone --depth 1 --branch "$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git src
+          cd src
+          ./configure \
+            --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- --pkg-config=pkg-config \
+            --enable-static --disable-shared --extra-ldflags=-static \
+            --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-ffprobe \
+            --enable-network --enable-w32threads \
+            --enable-protocol=tcp,udp,rtp,file,pipe \
+            --enable-demuxer=rtsp,rtp,sdp,mov,hls,rawvideo \
+            --enable-muxer=mp4,hls,rawvideo,null \
+            --enable-decoder=h264,hevc,opus,aac,pcm_mulaw,pcm_alaw \
+            --enable-encoder=aac,rawvideo,h264_mf \
+            --enable-parser=h264,hevc,opus,aac \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
+            --enable-filter=scale,fps,format,null,aresample,anull,aformat \
+            --enable-mediafoundation --enable-d3d11va --enable-dxva2 \
+            --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,h264_dxva2,hevc_dxva2
+          make -j"$(nproc)"
+          x86_64-w64-mingw32-strip ffmpeg.exe
+          mkdir -p ../ffmpeg-out
+          cp ffmpeg.exe ../ffmpeg-out/
+          cp COPYING.LGPLv2.1 ../ffmpeg-out/FFMPEG-LGPL.txt
+          echo "FFmpeg $FFMPEG_VERSION, LGPL 2.1+, built from https://github.com/FFmpeg/FFmpeg/tree/$FFMPEG_VERSION with the configure options in .github/workflows/build-desktop.yml" > ../ffmpeg-out/FFMPEG-SOURCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vintlens-ffmpeg
+          path: ffmpeg-out
+          retention-days: 7
+
+  build:
+    needs: ffmpeg
+    if: always()
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Use trimmed FFmpeg when available
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: vintlens-ffmpeg
+          path: desktop/resources/ffmpeg
+      - name: Install dependencies (downloads FFmpeg fallback, Electron and the AI model)
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build installer
+        env:
+          # Code signing is automatic when these secrets exist (base64 .pfx and its password).
+          CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          VINTLENS_UPDATE_REPO: ${{ vars.VINTLENS_UPDATE_REPO }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run ${{ inputs.publish && 'release' || 'dist' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VintLens-Windows-Installer
+          path: desktop/dist/*.exe
+          if-no-files-found: error
+          retention-days: 14

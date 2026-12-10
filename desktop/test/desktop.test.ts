@@ -1,0 +1,93 @@
+// Tests for desktop-only logic: RTSP relay authentication, live GOP caching and safe reports.
+import { createHash } from 'node:crypto'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store, migrateKeys } from '../src/main/store'
+import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES } from '../src/shared/prefKeys'
+import { describe, expect, it } from 'vitest'
+import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
+import { authorization } from '../src/main/media/rtspRelay'
+import { sanitize } from '../src/shared/reports'
+
+const md5 = (v: string): string => createHash('md5').update(v).digest('hex')
+
+describe('RTSP relay authorization', () => {
+  it('answers Basic challenges', () => {
+    expect(authorization('Basic realm="cam"', 'DESCRIBE', 'rtsp://10.0.0.5/live', 'user', 'p@ss;w', 1)).toBe('Basic ' + Buffer.from('user:p@ss;w').toString('base64'))
+  })
+  it('computes RFC 2617 Digest responses without qop', () => {
+    const header = authorization('Digest realm="IPCAM", nonce="abc123"', 'DESCRIBE', 'rtsp://10.0.0.5:554/Main', 'admin', 'secret', 1)!
+    const expected = md5(`${md5('admin:IPCAM:secret')}:abc123:${md5('DESCRIBE:rtsp://10.0.0.5:554/Main')}`)
+    expect(header).toContain(`response="${expected}"`)
+    expect(header).toContain('uri="rtsp://10.0.0.5:554/Main"')
+    expect(header).not.toContain('qop=')
+  })
+  it('includes qop, nc and cnonce when requested', () => {
+    const header = authorization('Digest realm="r", nonce="n", qop="auth", opaque="o"', 'SETUP', 'rtsp://h/t', 'u', 'p', 2)!
+    const cnonce = /cnonce="([0-9a-f]+)"/.exec(header)![1]
+    expect(header).toContain('nc=00000002')
+    expect(header).toContain('opaque="o"')
+    expect(header).toContain(`response="${md5(`${md5('u:r:p')}:n:00000002:${cnonce}:auth:${md5('SETUP:rtsp://h/t')}`)}"`)
+  })
+  it('refuses unsupported digest algorithms', () => {
+    expect(authorization('Digest realm="r", nonce="n", algorithm=SHA-256', 'DESCRIBE', 'rtsp://h/', 'u', 'p', 1)).toBeNull()
+  })
+})
+
+function box(type: string, ...children: Buffer[]): Buffer {
+  const body = Buffer.concat(children)
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(8 + body.length); header.write(type, 4, 'latin1')
+  return Buffer.concat([header, body])
+}
+function fullBox(type: string, flags: number, payload: Buffer): Buffer {
+  const vf = Buffer.alloc(4); vf.writeUInt32BE(flags & 0xffffff)
+  return box(type, vf, payload)
+}
+const u32 = (...values: number[]): Buffer => { const b = Buffer.alloc(values.length * 4); values.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4)); return b }
+
+describe('live GOP cache', () => {
+  it('detects key frames from trun first-sample flags', () => {
+    const tfhd = fullBox('tfhd', 0x020000, u32(1))
+    const key = box('moof', box('traf', tfhd, fullBox('trun', 0x000005, u32(3, 0, 0x02000000))))
+    const delta = box('moof', box('traf', tfhd, fullBox('trun', 0x000005, u32(3, 0, 0x01010000))))
+    expect(fragmentStartsWithKeyframe(key)).toBe(true)
+    expect(fragmentStartsWithKeyframe(delta)).toBe(false)
+  })
+  it('falls back to tfhd default sample flags', () => {
+    const tfhdKey = fullBox('tfhd', 0x020020, u32(1, 0x02000000))
+    const tfhdDelta = fullBox('tfhd', 0x020020, u32(1, 0x01010000))
+    const trun = fullBox('trun', 0x000001, u32(2, 0))
+    expect(fragmentStartsWithKeyframe(box('moof', box('traf', tfhdKey, trun)))).toBe(true)
+    expect(fragmentStartsWithKeyframe(box('moof', box('traf', tfhdDelta, trun)))).toBe(false)
+  })
+})
+
+describe('preference key migration', () => {
+  it('moves version-suffixed keys to plain names once without overwriting', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-prefs-'))
+    const alerts = new Store(join(dir, 'a.json'))
+    alerts.setMany({ detectionEngine54: 'Live', aiQuality52: 'HD', aiZone: 'Ignore top 20%', aiZone52: 'Full frame' })
+    migrateKeys(alerts, RENAMED_ALERT_KEYS)
+    expect(alerts.str('detectionEngine', '')).toBe('Live')
+    expect(alerts.str('aiQuality', '')).toBe('HD')
+    expect(alerts.str('aiZone', '')).toBe('Ignore top 20%')
+    expect(alerts.has('detectionEngine54') || alerts.has('aiZone52')).toBe(false)
+    const app = new Store(join(dir, 'b.json'))
+    app.setMany({ 'singleHD43:1:10': true, transcodeVideo: false })
+    migrateKeys(app, {}, RENAMED_PREFIXES)
+    expect(app.bool('singleHD:1:10', false)).toBe(true)
+    expect(app.has('singleHD43:1:10')).toBe(false)
+  })
+})
+
+describe('safe report sanitizer', () => {
+  it('replaces camera names and masks identifiers', () => {
+    const text = sanitize('Front Door: First frame · Live monitoring Back Yard · rtsp://10.0.0.5/live · me@example.com · 192.168.1.20:554 · token abcdefghijklmnopqrstuvwxyz0123456789', ['Front Door', 'Back Yard'])
+    expect(text).not.toMatch(/Front Door|Back Yard|rtsp|example\.com|192\.168|abcdefghijklmnop/)
+    expect(text).toMatch(/Camera \d: First frame/)
+    expect(text).toContain('[url]')
+    expect(text).toContain('[email]')
+  })
+})

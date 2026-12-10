@@ -1,0 +1,15 @@
+VintLens for Windows — third-party notices
+
+Vivint API research: https://github.com/natekspencer/vivintpy (MIT, Nathan Spencer). License text in VIVINTPY-MIT.txt.
+
+FFmpeg 6.1.1 (static Windows "essentials" build by www.gyan.dev, distributed via the ffmpeg-static npm package): GPL v3. License text in FFMPEG-GPL.txt. Corresponding source: https://github.com/FFmpeg/FFmpeg/commit/e38092ef93 and build details at https://www.gyan.dev/ffmpeg/builds/. FFmpeg runs as a separate executable; VintLens invokes it as a separate program.
+
+Electron and Chromium: MIT (Electron) and BSD-style and other licenses (Chromium). The packaged app includes LICENSE and LICENSES.chromium.html next to the executable.
+
+hls.js: https://github.com/video-dev/hls.js ; Apache 2.0.
+ONNX Runtime (onnxruntime-node): https://github.com/microsoft/onnxruntime ; MIT.
+SSD MobileNet v1 (ONNX Model Zoo, ssd_mobilenet_v1_12.onnx): https://github.com/onnx/models ; Apache 2.0. Downloaded at install time; not modified.
+gRPC for Node.js (@grpc/grpc-js): https://github.com/grpc/grpc-node ; Apache 2.0.
+React and React DOM: https://github.com/facebook/react ; MIT.
+
+These notices are not a complete audit of every transitive dependency in the packaged application. Review corresponding-source and redistribution requirements (in particular for the GPL FFmpeg binary) before public distribution.

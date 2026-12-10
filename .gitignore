@@ -8,3 +8,10 @@
 *.pfx
 .env
 .env.*
+desktop/node_modules/
+desktop/out/
+desktop/dist/
+desktop/resources/models/
+desktop/resources/*.png
+desktop/resources/*.ico
+desktop/*.tsbuildinfo

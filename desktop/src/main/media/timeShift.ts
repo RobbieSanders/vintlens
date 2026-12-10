@@ -1,0 +1,298 @@
+// Port of TimeShiftRecorder + LiveFrameSource. One FFmpeg process per camera connection:
+// an optional rolling HLS (fMP4) buffer for local DVR / event clips, and an optional
+// newest-frame-only 320x180 RGB output for live local detection.
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { TimeShiftPlaylist } from '../core/timeShiftPlaylist'
+import type { Stream } from '../core/vivint'
+import { FfmpegProcess, hostOf, markDirect, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
+
+export const MIN_FREE = 256 * 1024 * 1024
+export const FRAME_WIDTH = 320
+export const FRAME_HEIGHT = 180
+const FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 3
+
+export interface LiveFrame { pixels: Uint8Array; receivedAt: number; wallTime: number; sequence: number }
+
+export function freeBytes(dir: string): number {
+  try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize) } catch { return Number.MAX_SAFE_INTEGER }
+}
+
+export function deleteTree(dir: string): void {
+  try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
+}
+
+/** Newest-frame-only consumer (LiveFrameSource equivalent). */
+export class LiveFrames {
+  private latest: LiveFrame | null = null
+  private buffer: Buffer = Buffer.alloc(0)
+  private sampledAt = 0
+  private interval: number
+  lastFrameAt = 0
+  received = 0
+  sampled = 0
+  replaced = 0
+  throttled = 0
+  failed = false
+  failure = ''
+
+  constructor(intervalMs: number) { this.interval = Math.max(250, intervalMs) }
+
+  push(chunk: Buffer): void {
+    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk
+    while (this.buffer.length >= FRAME_BYTES) {
+      const frame = this.buffer.subarray(0, FRAME_BYTES)
+      this.buffer = this.buffer.subarray(FRAME_BYTES)
+      this.onFrame(frame)
+    }
+    if (this.buffer.length) this.buffer = Buffer.from(this.buffer)
+  }
+
+  private onFrame(frame: Buffer): void {
+    const now = performance.now()
+    this.received++
+    this.lastFrameAt = now
+    if (this.sampledAt !== 0 && now - this.sampledAt < this.interval) { this.throttled++; return }
+    this.sampledAt = now
+    const sequence = ++this.sampled
+    if (this.latest) this.replaced++
+    this.latest = { pixels: new Uint8Array(frame), receivedAt: now, wallTime: Date.now(), sequence }
+  }
+
+  take(): LiveFrame | null { const f = this.latest; this.latest = null; return f }
+  intervalMs(value?: number): number {
+    if (value !== undefined) this.interval = Math.max(250, Math.min(2000, value))
+    return this.interval
+  }
+}
+
+export interface RecorderOptions {
+  minutes: number
+  motion: boolean
+  live: boolean
+  record: boolean
+  sampleInterval: number
+  transcode: boolean
+  cacheRoot: string
+}
+
+export class TimeShiftRecorder {
+  readonly id = randomUUID()
+  readonly dir: string
+  private readonly index: string
+  private readonly playbackIndex: string
+  private readonly maxSegments: number
+  private readonly retentionMs: number
+  private readonly maxBytes: number
+  private readonly liveMode: boolean
+  private readonly recordEnabled: boolean
+  private readonly process: FfmpegProcess
+  private readonly frames: LiveFrames | null
+  private failed = false
+  private closed = false
+  private readonly createdAt = performance.now()
+  private lastProgress = this.createdAt
+  private lastSequence = -1
+  private available = 0
+  private bytes = 0
+  private windowStartTime = 0
+  private manifestSegments = 0
+  private fileSegments = 0
+  private completed = 0
+  private status = 'Waiting for first completed segment'
+  private healthNote = 'Waiting for first segment'
+  private readonly segmentTimes = new Map<number, number>()
+  private published = ''
+  private latest: string | null = null
+
+  constructor(stream: Stream, options: RecorderOptions) {
+    this.liveMode = options.live
+    this.recordEnabled = options.record
+    const retention = [10, 15, 30, 60].includes(options.minutes) ? options.minutes : 5
+    this.maxSegments = options.motion ? 8 : retention * 20
+    this.retentionMs = options.motion ? 24000 : retention * 60000
+    this.maxBytes = (options.motion ? 32 : Math.max(128, retention * 25)) * 1024 * 1024
+    const parent = join(options.cacheRoot, options.motion ? 'motion-buffer' : 'timeshift')
+    mkdirSync(parent, { recursive: true })
+    if (this.recordEnabled && freeBytes(parent) < MIN_FREE + 32 * 1024 * 1024) throw new Error('Not enough free storage')
+    this.dir = join(parent, this.id)
+    mkdirSync(this.dir)
+    this.index = join(this.dir, 'buffer.m3u8')
+    this.playbackIndex = join(this.dir, 'playback.m3u8')
+    const relayed = usesRelay(stream)
+    const args = rtspInput(stream, { lowLatency: this.liveMode, hardware: this.liveMode })
+    if (this.recordEnabled) {
+      args.push('-map', '0:v:0')
+      if (options.transcode) args.push(...videoEncoderArgs('record'))
+      else args.push('-c:v', 'copy')
+      // Relative names with cwd = private buffer dir: FFmpeg writes init.mp4 relative to cwd.
+      args.push('-an', '-f', 'hls', '-hls_time', options.motion ? '2' : '3', '-hls_list_size', String(this.maxSegments),
+        '-hls_flags', 'delete_segments+independent_segments+temp_file', '-hls_delete_threshold', '2',
+        '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4',
+        '-hls_segment_filename', 'segment-%08d.m4s', 'buffer.m3u8')
+    }
+    if (this.liveMode) {
+      args.push('-map', '0:v:0', '-an', '-vf', `fps=5,scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:flags=bilinear`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1')
+    }
+    if (!this.recordEnabled && !this.liveMode) { deleteTree(this.dir); throw new Error('Recorder has no output') }
+    try {
+      this.process = new FfmpegProcess(args, { stdout: this.liveMode, cwd: this.dir })
+    } catch (e) {
+      deleteTree(this.dir)
+      throw e
+    }
+    this.frames = this.liveMode ? new LiveFrames(options.sampleInterval) : null
+    if (this.frames) this.process.child.stdout?.on('data', (chunk: Buffer) => { if (!this.closed) this.frames!.push(chunk) })
+    this.process.onExit(() => {
+      this.failed = true
+      // A relayed connection that never delivered footage or frames falls back to direct.
+      if (relayed && !this.closed && this.completed === 0 && !(this.frames?.received)) markDirect(hostOf(stream), `no footage through relay (${this.process.lastError() || 'connection ended'})`)
+    })
+  }
+
+  liveFrames(): LiveFrames | null { return this.frames }
+  recordingEnabled(): boolean { return this.recordEnabled }
+  playlist(): string { return this.playbackIndex }
+  latestSegment(): string | null { return this.latest }
+  ready(): boolean { return !this.closed && this.available >= 10000 }
+  windowStart(): number { return this.windowStartTime }
+  availableMs(): number { return this.available }
+  completedSegments(): number { return this.completed }
+  segmentFileCount(): number { return this.fileSegments }
+  bufferBytes(): number { return this.bytes }
+  recordingStatus(): string { return this.status }
+  megabytes(): number { return Math.ceil(this.bytes / 1048576) }
+  failureReason(): string {
+    if (this.failed && !this.closed) {
+      const detail = this.process.lastError()
+      return detail ? `Camera connection ended (${detail})` : this.healthNote
+    }
+    return this.healthNote
+  }
+  report(): string {
+    return `Recorder: ${Math.floor(this.available / 1000)}s · Segments: ${this.manifestSegments}/${this.maxSegments} · Files: ${this.fileSegments} · Storage: ${this.megabytes()} MB / ${this.maxBytes / 1048576} MB · Elapsed: ${Math.floor((performance.now() - this.createdAt) / 1000)}s · ${this.healthNote}`
+  }
+
+  liveHealthy(): boolean {
+    if (this.closed || this.failed || !this.frames) { this.healthNote = 'Live stream stopped'; return false }
+    if (this.frames.failed) { this.healthNote = this.frames.failure; return false }
+    const last = this.frames.lastFrameAt
+    if (performance.now() - (last === 0 ? this.createdAt : last) > 12000) { this.healthNote = 'No fresh live frames for 12 seconds'; return false }
+    return true
+  }
+
+  healthy(): boolean {
+    if (this.closed || this.failed || !this.recordEnabled) { this.healthNote = 'Recorder stopped'; return false }
+    let names: string[]
+    try { names = readdirSync(this.dir) } catch { this.healthNote = 'Buffer directory unavailable'; return false }
+    let total = 0, count = 0
+    const sizes = new Map<string, number>()
+    for (const name of names) {
+      try { const size = statSync(join(this.dir, name)).size; sizes.set(name, size); total += size } catch { /* raced with deletion */ }
+      if (name.endsWith('.m4s')) count++
+    }
+    this.bytes = total; this.fileSegments = count
+    if (this.bytes > this.maxBytes + 64 * 1024 * 1024) { this.healthNote = 'Local DVR storage safety limit reached'; return false }
+    if (freeBytes(this.dir) < MIN_FREE) { this.healthNote = 'Low free storage'; return false }
+    this.status = this.completed > 0 ? 'Completed footage available' : count > 0 ? 'Segment files present; waiting for completed manifest' : 'Waiting for first recorded segment'
+    const indexSize = sizes.get('buffer.m3u8') ?? 0
+    if (indexSize > 0 && indexSize <= 65536) {
+      try {
+        let view = TimeShiftPlaylist.parse(readFileSync(this.index, 'utf8'), this.maxSegments)
+        view = view.retainSuffix(this.retentionMs, this.maxBytes - 16 * 1024 * 1024, name => sizes.get(name) ?? 0)
+        this.manifestSegments = view.segments.length
+        if (!view.segments.length) this.status = 'No usable completed entries in recorder manifest'
+        if (view.segments.length && view.lastSequence >= this.lastSequence) {
+          const complete = view.segments.every(s => (sizes.get(s.name) ?? 0) > 0) && (!view.initSegment || (sizes.get(view.initSegment) ?? 0) > 0)
+          let first = this.segmentTimes.get(view.firstSequence) ?? 0
+          if (first <= 0) {
+            const lastName = view.segments[view.segments.length - 1].name
+            let end = 0
+            try { end = statSync(join(this.dir, lastName)).mtimeMs } catch { end = 0 }
+            first = Math.max(1, (end > 0 ? end : Date.now()) - view.durationMs)
+            for (let i = 0; i < view.segments.length; i++) {
+              const known = this.segmentTimes.get(view.segments[i].sequence)
+              if (known !== undefined) { first = known; for (let j = 0; j < i; j++) first -= view.segments[j].durationMs; break }
+            }
+          }
+          const manifest = view.manifest(Math.round(first))
+          if (!complete) this.status = 'Manifest references incomplete or missing footage'
+          if (complete && manifest !== this.published) {
+            const temp = join(this.dir, 'playback.tmp')
+            writeFileSync(temp, manifest)
+            renameSync(temp, this.playbackIndex)
+            this.published = manifest
+            this.available = view.durationMs
+            this.completed = view.segments.length
+            this.status = 'Completed footage available'
+            this.windowStartTime = Math.round(first)
+            this.latest = join(this.dir, view.segments[view.segments.length - 1].name)
+            let timestamp = first
+            for (const s of view.segments) { this.segmentTimes.set(s.sequence, timestamp); timestamp += s.durationMs }
+            for (const seq of [...this.segmentTimes.keys()]) if (seq < view.firstSequence) this.segmentTimes.delete(seq)
+            for (const name of names) {
+              const seq = TimeShiftPlaylist.sequenceOf(name)
+              if (seq >= 0 && seq < view.firstSequence) {
+                try { if (Date.now() - statSync(join(this.dir, name)).mtimeMs > 15000) rmSync(join(this.dir, name), { force: true }) } catch { /* ignore */ }
+              }
+            }
+            if (view.lastSequence > this.lastSequence) { this.lastSequence = view.lastSequence; this.lastProgress = performance.now(); this.healthNote = 'Recording' }
+          }
+        }
+      } catch {
+        this.status = 'Recorder manifest read/publish failed'
+      }
+    }
+    if (performance.now() - this.lastProgress >= 45000) { this.healthNote = 'No completed segment for 45 seconds'; return false }
+    return true
+  }
+
+  /** Saves the newest `maxMs` of buffered footage as an MP4 (stream copy, no re-encode). */
+  async exportClip(maxMs: number, destination: string): Promise<void> {
+    if (this.closed) throw new Error('Recorder stopped')
+    const view = TimeShiftPlaylist.parse(readFileSync(this.playbackIndex, 'utf8'), this.maxSegments)
+    let total = 0, first = view.segments.length
+    for (let i = view.segments.length - 1; i >= 0; i--) {
+      if (total > 0 && total + view.segments[i].durationMs > maxMs) break
+      total += view.segments[i].durationMs; first = i
+    }
+    const segments = view.segments.slice(first)
+    if (!segments.length) throw new Error('No recorded footage yet')
+    const name = `export-${randomUUID()}.m3u8`
+    const target = Math.max(1, ...segments.map(s => Math.ceil(s.durationMs / 1000)))
+    writeFileSync(join(this.dir, name), `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${target}\n#EXT-X-MEDIA-SEQUENCE:${segments[0].sequence}\n#EXT-X-PLAYLIST-TYPE:VOD\n`
+      + (view.initSegment ? `#EXT-X-MAP:URI="${view.initSegment}"\n` : '') + segments.map(s => `#EXTINF:${(s.durationMs / 1000).toFixed(3)},\n${s.name}\n`).join('') + '#EXT-X-ENDLIST\n')
+    try {
+      const proc = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', name, '-c', 'copy', '-movflags', '+faststart', '-y', destination], { cwd: this.dir })
+      const code = await new Promise<number | null>(resolve => {
+        const timer = setTimeout(() => proc.kill(), 120000)
+        proc.onExit(c => { clearTimeout(timer); resolve(c) })
+      })
+      if (code !== 0) throw new Error('Clip export failed')
+    } finally {
+      rmSync(join(this.dir, name), { force: true })
+    }
+  }
+
+  /** Files the renderer may request from this recorder's private directory. */
+  static servable(name: string): boolean {
+    return name === 'playback.m3u8' || name === 'init.mp4' || /^segment-[0-9]{1,12}\.m4s$/.test(name)
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.process.kill()
+    // Give the killed process a moment to release file handles before deleting.
+    setTimeout(() => deleteTree(this.dir), 500)
+  }
+
+  static clearStale(cacheRoot: string): void {
+    deleteTree(join(cacheRoot, 'timeshift'))
+    deleteTree(join(cacheRoot, 'motion-buffer'))
+    deleteTree(join(cacheRoot, 'popup-clips'))
+    deleteTree(join(cacheRoot, 'event-clips'))
+    if (!existsSync(cacheRoot)) mkdirSync(cacheRoot, { recursive: true })
+  }
+}

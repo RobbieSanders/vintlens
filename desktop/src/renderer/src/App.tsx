@@ -1,0 +1,201 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api, message } from './api'
+import { Ctx, bool, num, orderCameras, type AppContext, type Screen } from './state'
+import type { CameraView, EntryResult, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
+import { Enroll, Login, Mfa, PinScreen, SettingsPin, ChangePin } from './screens/Auth'
+import { Grid, List, Manage, Refresh } from './screens/Cameras'
+import { Single } from './screens/Single'
+import { Activity, EventLoading, Recorded, Recordings } from './screens/Activity'
+import { Settings } from './screens/settings/Settings'
+import { NotificationSetup } from './screens/settings/NotificationSetup'
+import { Renew } from './screens/Renew'
+import { Progress, Heading } from './components/ui'
+
+const EMPTY_PREFS: PrefsSnapshot = { alerts: {}, security: {}, layout: {}, app: {} }
+
+export function App(): React.JSX.Element {
+  const [screen, setScreen] = useState<Screen>({ name: 'loading', message: '' })
+  const [allCameras, setAllCameras] = useState<CameraView[]>([])
+  const [prefs, setPrefs] = useState<PrefsSnapshot>(EMPTY_PREFS)
+  const [notificationOnly, setNotificationOnly] = useState(false)
+  const [overview, setOverview] = useState<OverviewView | null>(null)
+  const [overviewAt, setOverviewAt] = useState(0)
+  const [toastText, setToastText] = useState('')
+  const [status, setStatus] = useState('')
+  const [gridPage, setGridPage] = useState(0)
+  const [selected, setSelected] = useState('')
+  const [settingsCategory, setSettingsCategory] = useState('Cameras')
+  const [sessionUntil, setSessionUntil] = useState(0)
+  const refreshAccess = useCallback(() => { api.accessState().then(s => { if (s.sessionUntil > 0) setSessionUntil(s.sessionUntil) }, () => {}) }, [])
+  const overviewLoading = useRef<Promise<OverviewView | null> | null>(null)
+  const screenRef = useRef(screen)
+  screenRef.current = screen
+  const generation = useRef(0)
+
+  const go = useCallback((next: Screen) => { setStatus(''); setScreen(next) }, [])
+  useEffect(() => { api.screen(screen.name); if (['grid', 'settings'].includes(screen.name)) refreshAccess() }, [screen, refreshAccess])
+
+  const refreshPrefs = useCallback(async () => { try { setPrefs(await api.prefs()) } catch { /* keep previous */ } }, [])
+  useEffect(() => { void refreshPrefs() }, [refreshPrefs])
+
+  const cameras = useMemo(() => orderCameras(allCameras, prefs.layout).filter(c => !bool(prefs.layout, 'hidden:' + c.key, false)), [allCameras, prefs.layout])
+  const capacity = useCallback(() => {
+    const layout = num(prefs.layout, 'layout', 4)
+    return bool(prefs.alerts, 'lowMemory', false) || layout === 1 ? 1 : layout === 9 ? 9 : 4
+  }, [prefs])
+
+  const applyEntry = useCallback((result: EntryResult) => {
+    if (result.state === 'login') { setAllCameras([]); go({ name: 'login', message: result.message }); return }
+    if (result.state === 'pin') { go({ name: 'pin', message: result.message }); return }
+    setAllCameras(result.cameras)
+    setNotificationOnly(result.notificationOnly)
+    void refreshPrefs()
+    const last = typeof prefs.layout.lastCamera === 'string' ? prefs.layout.lastCamera : ''
+    if (last) setSelected(last)
+    if (result.target) {
+      const camera = result.cameras.find(c => c.name === result.target)
+      if (camera) {
+        const hd = bool(prefs.app, `singleHD:${camera.key}`, false)
+        go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo: result.fromNotification ? 'exit' : 'grid' })
+        return
+      }
+    }
+    go({ name: 'grid' })
+  }, [go, prefs, refreshPrefs])
+
+  const entry = useCallback((text: string) => {
+    const gen = ++generation.current
+    setOverview(null); setOverviewAt(0); setNotificationOnly(false)
+    go({ name: 'loading', message: 'Opening your cameras…' })
+    api.entry(text).then(result => { if (gen === generation.current) applyEntry(result) },
+      e => { if (gen === generation.current) go({ name: 'login', message: message(e) }) })
+  }, [applyEntry, go])
+
+  // The main process answers with access:expired, which re-enters the PIN flow.
+  const lock = useCallback((text: string) => {
+    generation.current++
+    go({ name: 'loading', message: '' })
+    api.lock(text).catch(() => entry(text))
+  }, [entry, go])
+
+  // A window started in the background stays blank until it is shown (access:resume).
+  useEffect(() => { void api.shown().then(shown => (shown ? entry('') : go({ name: 'blank' })), () => entry('')) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const off = [
+      api.on('access:expired', payload => {
+        const p = payload as { message: string; exit: boolean }
+        generation.current++
+        setNotificationOnly(false)
+        if (p.exit) go({ name: 'blank' })
+        else entry(p.message)
+      }),
+      api.on('access:suspended', () => { generation.current++; setNotificationOnly(false); go({ name: 'blank' }) }),
+      api.on('access:resume', () => { if (screenRef.current.name === 'blank') entry('') }),
+      api.on('access:notification-entry', () => entry('')),
+      api.on('access:renew-prompt', () => { if (!['blank', 'loading', 'login', 'pin', 'mfa', 'enroll'].includes(screenRef.current.name)) go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' }) }),
+      api.on('access:settings-expired', () => {
+        if (['settings', 'manage', 'changePin'].includes(screenRef.current.name)) go({ name: 'grid' })
+      }),
+      api.on('toast', text => { setToastText(String(text)); window.setTimeout(() => setToastText(''), 6000) })
+    ]
+    return () => off.forEach(f => f())
+  }, [entry, go])
+
+  // User activity keeps the PIN idle timer alive (onUserInteraction equivalent).
+  useEffect(() => {
+    let last = 0
+    const touch = (): void => { const now = Date.now(); if (now - last > 5000) { last = now; api.touch() } }
+    window.addEventListener('mousedown', touch); window.addEventListener('keydown', touch); window.addEventListener('wheel', touch)
+    return () => { window.removeEventListener('mousedown', touch); window.removeEventListener('keydown', touch); window.removeEventListener('wheel', touch) }
+  }, [])
+
+  const loadOverview = useCallback(async (force: boolean): Promise<OverviewView | null> => {
+    if (overviewLoading.current) return overviewLoading.current
+    if (!force && overview && Date.now() - overviewAt < 60000) return overview
+    const gen = generation.current
+    const task = api.overview().then(value => {
+      if (gen !== generation.current) return null
+      setOverview(value); setOverviewAt(Date.now())
+      return value
+    }, () => null).finally(() => { overviewLoading.current = null })
+    overviewLoading.current = task
+    return task
+  }, [overview, overviewAt])
+
+  // "Keep connected" camera (e.g. a slow-starting doorbell) stays warm while cameras can be viewed.
+  const keepKey = typeof prefs.app.keepConnected === 'string' ? prefs.app.keepConnected : ''
+  const keepCamera = allCameras.find(c => c.key === keepKey)
+  const viewing = !notificationOnly && !['blank', 'loading', 'login', 'mfa', 'enroll', 'pin', 'settingsPin', 'renew'].includes(screen.name)
+  // SD (the dashboard quality); an HD camera page starts on it and upgrades.
+  const keepHd = false
+  const keepTranscode = bool(prefs.app, 'transcodeVideo', false)
+  useEffect(() => {
+    if (!keepCamera || !viewing) return
+    const tick = (): void => { if (document.visibilityState === 'visible') void api.prewarm(keepCamera.key, keepHd, keepTranscode, true).catch(() => {}) }
+    // A short delay lets the screen's own cameras connect first.
+    const first = window.setTimeout(tick, 1500)
+    const timer = window.setInterval(tick, 7000)
+    return () => { window.clearTimeout(first); window.clearInterval(timer) }
+  }, [keepCamera, viewing, keepHd, keepTranscode])
+
+  const setPref = useCallback(async (scope: PrefScope, key: string, value: PrefValue) => {
+    try { setPrefs(await api.setPref(scope, key, value)) } catch (e) { setStatus(message(e)) }
+  }, [])
+
+  const context: AppContext = {
+    screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, notificationOnly, overview, overviewAt, loadOverview,
+    toast: text => { setToastText(text); window.setTimeout(() => setToastText(''), 6000) },
+    status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, capacity,
+    openSettings: category => {
+      if (notificationOnly) { void api.hide(); return }
+      if (category) setSettingsCategory(category)
+      void api.accessState().then(state => go(state.settingsUntil > Date.now() ? { name: 'settings' } : { name: 'settingsPin', then: 'settings' }))
+    },
+    preferredHd: camera => bool(prefs.app, `singleHD:${camera.key}`, false),
+    rememberQuality: (camera, hd) => { void setPref('app', `singleHD:${camera.key}`, hd) },
+    showSingle: (camera, hd, returnTo, fullscreen) => go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo, fullscreen }),
+    leaveSingle: returnTo => {
+      if (returnTo === 'exit' || notificationOnly) { go({ name: 'blank' }); void api.hide(); return }
+      go({ name: returnTo === 'list' ? 'list' : 'grid' })
+    },
+    transcode: bool(prefs.app, 'transcodeVideo', false),
+    needTranscode: () => { void setPref('app', 'transcodeVideo', true) },
+    renewDays: sessionUntil > 0 && sessionUntil - Date.now() <= 3 * 86400000 ? Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000)) : null,
+    refreshAccess
+  }
+
+  return (
+    <Ctx.Provider value={context}>
+      <div className="app">
+        <ScreenView screen={screen} />
+        {toastText && <div className="toast" role="status">{toastText}</div>}
+      </div>
+    </Ctx.Provider>
+  )
+}
+
+function ScreenView({ screen }: { screen: Screen }): React.JSX.Element {
+  switch (screen.name) {
+    case 'blank': return <div className="page" />
+    case 'loading': return <div className="page"><Heading title="VintLens" status={screen.message} />{screen.message && <Progress />}</div>
+    case 'login': return <Login message={screen.message} />
+    case 'mfa': return <Mfa message={screen.message} />
+    case 'enroll': return <Enroll first={screen.first} message={screen.message} />
+    case 'pin': return <PinScreen message={screen.message} />
+    case 'settingsPin': return <SettingsPin then={screen.then} />
+    case 'changePin': return <ChangePin old={screen.old} next={screen.next} message={screen.message} />
+    case 'grid': return <Grid />
+    case 'list': return <List />
+    case 'manage': return <Manage from={screen.from} />
+    case 'refresh': return <Refresh from={screen.from} />
+    case 'single': return <Single key={`${screen.camera.key}:${screen.hd}:${screen.audio}:${screen.dvr}`} {...screen} />
+    case 'activity': return <Activity />
+    case 'event': return <EventLoading key={screen.event.id + screen.download} event={screen.event} download={screen.download} />
+    case 'recorded': return <Recorded key={screen.token} {...screen} />
+    case 'recordings': return <Recordings from={screen.from} />
+    case 'settings': return <Settings />
+    case 'renew': return <Renew key={screen.step} {...screen} />
+    case 'setup': return <NotificationSetup returnTo={screen.returnTo} />
+  }
+}

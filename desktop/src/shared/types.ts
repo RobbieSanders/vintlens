@@ -1,0 +1,140 @@
+// Data shapes shared by the main process and renderer windows. No credentials,
+// RTSP addresses or signed media URLs ever cross into the renderer.
+
+export type Quality = 'SD' | 'HD'
+
+export interface CameraView {
+  name: string
+  key: string
+  qualities: Quality[]
+}
+
+export interface HistoryView {
+  id: string
+  kind: string
+  camera: string
+  time: number
+  panel: string
+  device: string
+  system: boolean
+  playable: boolean
+  hasThumbnail: boolean
+}
+
+export interface OverviewView {
+  arm: string
+  dvr: boolean
+  historyAvailable: boolean
+  events: HistoryView[]
+  signature: string
+}
+
+export type EntryResult =
+  | { state: 'login'; message: string }
+  | { state: 'pin'; message: string }
+  | { state: 'open'; cameras: CameraView[]; target: string | null; notificationOnly: boolean; fromNotification: boolean }
+
+export interface AccessState {
+  sessionUntil: number
+  viewUntil: number
+  settingsUntil: number
+  notificationOnly: boolean
+}
+
+export interface StreamRequest {
+  cameraKey: string
+  hd: boolean
+  audio: boolean
+  transcode: boolean
+  lowLatency: boolean
+  purpose: 'grid' | 'single' | 'popup'
+}
+
+export interface StreamHandle {
+  id: string
+  url: string
+  quality: Quality
+  label: string
+}
+
+export interface DvrStatus {
+  healthy: boolean
+  ready: boolean
+  availableMs: number
+  windowStart: number
+  failure: string
+  report: string
+  playlistUrl: string
+  retentionMinutes: number
+}
+
+export interface ClipResult {
+  url: string
+  token: string
+}
+
+export interface ImportedRecording {
+  name: string
+  size: number
+  modified: number
+}
+
+export interface MotionSample {
+  width: number
+  height: number
+  pixels: Uint8Array
+  boxes: DetectionBox[]
+}
+
+export interface DetectionBox {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  confidence: number
+}
+
+export type PrefValue = string | number | boolean
+export type PrefScope = 'alerts' | 'security' | 'layout' | 'app'
+
+export interface PrefsSnapshot {
+  alerts: Record<string, PrefValue>
+  security: Record<string, PrefValue>
+  layout: Record<string, PrefValue>
+  app: Record<string, PrefValue>
+}
+
+export interface PopupPayload {
+  key: string
+  camera: string
+  kind: string
+  title: string
+  arm: string
+  time: number
+  test: boolean
+  interactive: boolean
+  durationMs: number
+  chime: boolean
+  previewMode: string
+  previewAllowed: boolean
+  local: null | {
+    pixels: Uint8Array
+    width: number
+    height: number
+    boxes: DetectionBox[]
+    status: string
+    clipUrl: string | null
+    deferred: boolean
+  }
+  hasHistory: boolean
+}
+
+export interface DiagnosticsSnapshot {
+  values: Record<string, PrefValue>
+  monitoring: boolean
+  quietNow: boolean
+  pollSeconds: number
+  durationSeconds: number
+  testDurationSeconds: number
+  historyLocalTime: boolean
+}

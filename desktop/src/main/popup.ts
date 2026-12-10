@@ -1,0 +1,90 @@
+// Alert popup window (replaces the Android TYPE_APPLICATION_OVERLAY window).
+import { BrowserWindow, screen } from 'electron'
+import type { PopupPayload } from '../shared/types'
+
+export interface PopupLayout { position: string; size: string; interactive: boolean }
+
+export class PopupManager {
+  private window: BrowserWindow | null = null
+  private layout: PopupLayout | null = null
+  private height = 140
+  onClosed: ((owner: number) => void) | null = null
+  onVisibility: ((state: string) => void) | null = null
+
+  constructor(private readonly preload: string, private readonly load: (win: BrowserWindow, page: 'popup') => void) {}
+
+  get active(): boolean { return !!this.window && !this.window.isDestroyed() }
+  get webContentsId(): number { return this.window && !this.window.isDestroyed() ? this.window.webContents.id : -1 }
+
+  private width(size: string): number {
+    const area = screen.getPrimaryDisplay().workArea
+    const fraction = size === 'Small' ? 0.2 : size === 'Large' ? 0.32 : 0.26
+    return Math.min(400, Math.max(220, Math.round(area.width * fraction)))
+  }
+
+  private bounds(width: number, height: number, position: string): Electron.Rectangle {
+    const area = screen.getPrimaryDisplay().workArea
+    const margin = 24
+    const h = Math.min(height, area.height - margin * 2)
+    const x = position.endsWith('left') ? area.x + margin : area.x + area.width - width - margin
+    const y = position.startsWith('Bottom') ? area.y + area.height - h - margin : area.y + margin
+    return { x, y, width, height: h }
+  }
+
+  show(payload: PopupPayload, layout: PopupLayout): boolean {
+    this.close()
+    try {
+      const width = this.width(layout.size)
+      this.layout = layout
+      this.height = 140
+      const win = new BrowserWindow({
+        ...this.bounds(width, this.height, layout.position), frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
+        fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, focusable: layout.interactive, show: false, backgroundColor: '#172130',
+        title: 'VintLens alert', roundedCorners: true,
+        webPreferences: { preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false }
+      })
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.setContentProtection(true)
+      win.setVisibleOnAllWorkspaces(true)
+      if (!layout.interactive) win.setIgnoreMouseEvents(true)
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      win.webContents.on('will-navigate', event => event.preventDefault())
+      const owner = win.webContents.id
+      win.once('ready-to-show', () => {
+        if (win.isDestroyed()) return
+        win.showInactive()
+        this.onVisibility?.('Window reports visible')
+      })
+      win.webContents.once('did-finish-load', () => { if (!win.isDestroyed()) win.webContents.send('popup:payload', payload) })
+      win.on('closed', () => {
+        if (this.window === win) this.window = null
+        this.onVisibility?.('Window reports gone')
+        this.onClosed?.(owner)
+      })
+      this.window = win
+      this.load(win, 'popup')
+      return true
+    } catch {
+      this.window = null
+      return false
+    }
+  }
+
+  resize(height: number): void {
+    const win = this.window
+    if (!win || win.isDestroyed() || !this.layout) return
+    this.height = Math.max(80, Math.min(900, Math.round(height)))
+    win.setBounds(this.bounds(win.getBounds().width, this.height, this.layout.position))
+  }
+
+  send(channel: string, payload?: unknown): void {
+    const win = this.window
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+  }
+
+  close(): void {
+    const win = this.window
+    this.window = null
+    if (win && !win.isDestroyed()) win.destroy()
+  }
+}

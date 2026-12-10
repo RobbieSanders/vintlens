@@ -1,0 +1,116 @@
+// Ports of AlertPreferences and AlertExtras (persistent dedup + local decision history).
+import * as AlertLogic from './core/alertLogic'
+import * as EventTimestamp from './core/eventTimestamp'
+import * as SecurityPolicy from './core/securityPolicy'
+import type { Alert } from './core/vivint'
+import type { Store } from './store'
+
+const minuteOfDay = (): number => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() }
+
+export class AlertPreferences {
+  constructor(readonly prefs: Store) {
+    if (!prefs.bool('manualPopupMigration23', false)) prefs.setMany({ manualPopupMigration23: true, autoView: false, passivePopup: false })
+  }
+  get(key: string, fallback: boolean): boolean { return this.prefs.bool(key, fallback) }
+  text(key: string, fallback: string): string { return this.prefs.str(key, fallback) }
+  put(key: string, value: boolean): void {
+    const values: Record<string, boolean | string> = { [key]: value }
+    if (['doorbell', 'linger', 'person', 'motion'].includes(key)) values.profile = 'Custom'
+    this.prefs.setMany(values)
+  }
+  enabled(): boolean { return this.get('enabled', false) }
+  durationSeconds(): number { return AlertLogic.durationSeconds(this.prefs.num('popupDuration', AlertLogic.DEFAULT_SECONDS)) }
+  durationMs(): number { return this.durationSeconds() * 1000 }
+  testDurationSeconds(): number { const n = Number.parseInt(this.prefs.str('testDuration', '60'), 10); return Number.isNaN(n) ? 60 : AlertLogic.durationSeconds(n) }
+  durationFor(test: boolean): number { return test ? this.testDurationSeconds() : this.durationSeconds() }
+  setDurationSeconds(value: number): void { this.prefs.set('popupDuration', AlertLogic.durationSeconds(value)) }
+  softwarePreview(): boolean { return this.get('softwarePreview', false) }
+  fastPreviewBuffer(): boolean { return this.get('fastPreviewBuffer', false) }
+  realtime(): boolean { return this.get('realtime', false) }
+  pollSeconds(): number { return AlertLogic.pollSeconds(this.prefs.str('pollSeconds', '')) }
+  previewMode(): string { return AlertLogic.previewMode(this.prefs.str('previewMode', '') || null, this.get('livePreview', false)) }
+  previewEnabled(): boolean { return AlertLogic.hasVideo(this.previewMode()) }
+  preferRecording(): boolean { return AlertLogic.prefersRecording(this.previewMode()) }
+  setPreviewMode(value: string): void {
+    const mode = AlertLogic.previewMode(value, this.get('livePreview', false))
+    this.prefs.setMany({ previewMode: mode, livePreview: AlertLogic.hasVideo(mode) })
+  }
+  position(): string { return this.prefs.str('popupPosition', 'Top right') }
+  size(): string { return this.prefs.str('popupSize', 'Medium') }
+  profile(): string { return this.prefs.str('profile', 'Custom') }
+  quietStart(): number { return this.prefs.num('quietStart', 22 * 60) }
+  quietEnd(): number { return this.prefs.num('quietEnd', 7 * 60) }
+  setText(key: string, value: string): void { this.prefs.set(key, value) }
+  setMinute(key: string, minute: number): void { this.prefs.set(key, minute) }
+  applyProfile(name: string): void {
+    const casual = name === 'Casual', security = name === 'Security'
+    this.prefs.setMany({ profile: name, doorbell: true, linger: !casual, person: !casual, motion: security })
+  }
+  cameraEnabled(panelId: string, name: string): boolean { return this.get(AlertLogic.cameraKey(panelId, name), true) }
+  quietNow(): boolean { return this.get('quietEnabled', false) && AlertLogic.quiet(minuteOfDay(), this.quietStart(), this.quietEnd()) }
+  localDetectionEnabled(): boolean { return this.get('localDetectionEnabled', true) }
+  localQuietStart(): number { return this.prefs.num('localQuietStart', 22 * 60) }
+  localQuietEnd(): number { return this.prefs.num('localQuietEnd', 7 * 60) }
+  localQuietNow(): boolean { return this.get('localQuietEnabled', false) && AlertLogic.quiet(minuteOfDay(), this.localQuietStart(), this.localQuietEnd()) }
+  liveDetectionEngine(): boolean { return this.prefs.str('detectionEngine', 'Buffered') === 'Live' }
+  localPreviewMode(): string { const p = this.prefs.str('localPreview', 'Snapshot'); return p === 'Recorded video' || p === 'Text only' ? p : 'Snapshot' }
+  localDetectionMode(): string { return this.prefs.str('localDetectionMode', 'Basic motion') === 'AI person' ? 'AI person' : 'Basic motion' }
+  static isLocalMotion(a: Alert | null): boolean { return !!a && a.key.includes(':local-motion:') }
+  localMotionCamera(session: string): string {
+    return session && AlertLogic.hash(session) === this.prefs.str('localMotionSession', '') ? this.prefs.str('localMotionCamera', '') : ''
+  }
+  setLocalMotionCamera(key: string, session: string): void {
+    this.prefs.setMany({ localMotionCamera: key, localMotionSession: AlertLogic.hash(session) })
+  }
+  localMotionMatches(a: Alert, session: string): boolean {
+    const selected = this.localMotionCamera(session)
+    return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a) && selected !== '' && a.key.startsWith(selected + ':local-motion:') && this.matches(a)
+  }
+  matches(a: Alert): boolean {
+    if (this.get('dnd', false) || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
+    if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
+    const local = AlertPreferences.isLocalMotion(a)
+    return SecurityPolicy.permitted(a.kind, a.arm, this.get('stay', true), this.get('away', true), this.get('disarmed', false),
+      this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
+  }
+}
+
+const KEEP = 24 * 60 * 60 * 1000
+const MAX = 300
+
+export class AlertExtras {
+  constructor(private readonly prefs: Store) {}
+
+  first(key: string, now: number): boolean {
+    const id = AlertLogic.hash(key)
+    const old = this.prefs.raw('seen:' + id)
+    if (typeof old === 'number' && now >= old && now - old < KEEP) return false
+    const live: [string, number][] = []
+    for (const k of this.prefs.keys()) {
+      if (!k.startsWith('seen:')) continue
+      const time = this.prefs.num(k, -1)
+      if (now < time || now - time >= KEEP || time < 0) this.prefs.remove(k)
+      else if (k !== 'seen:' + id) live.push([k, time])
+    }
+    live.sort((a, b) => a[1] - b[1])
+    for (let i = 0; i <= live.length - MAX; i++) this.prefs.remove(live[i][0])
+    this.prefs.set('seen:' + id, now)
+    return true
+  }
+
+  record(kind: string, outcome: string): void {
+    let old: { time: number; kind: string; outcome: string }[] = []
+    try { old = JSON.parse(this.prefs.str('history', '[]')) } catch { old = [] }
+    const next = [{ time: Date.now(), kind, outcome }, ...old.slice(0, 79)]
+    this.prefs.set('history', JSON.stringify(next))
+  }
+
+  report(): string {
+    let list: { time: number; kind: string; outcome: string }[] = []
+    try { list = JSON.parse(this.prefs.str('history', '[]')) } catch { list = [] }
+    const out = list.map(item => `${EventTimestamp.display(item.time)}  ·  ${item.kind}\n${item.outcome}\n\n`).join('')
+    return out || 'No notification decisions recorded yet.'
+  }
+
+  clear(): void { this.prefs.clear() }
+}

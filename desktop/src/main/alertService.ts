@@ -1,0 +1,644 @@
+// Port of AlertService: background monitoring while signed in (system tray replaces the
+// Android foreground service).
+import { Notification, net, type NativeImage } from 'electron'
+import { AlertExtras, AlertPreferences } from './alertPrefs'
+import type { AccessController } from './access'
+import * as AlertLogic from './core/alertLogic'
+import { AlertWindow } from './core/alertLogic'
+import { SafeError } from './core/errors'
+import { safeError, thumbnailUrl } from './core/eventClip'
+import * as EventTimestamp from './core/eventTimestamp'
+import type { Alert, Camera, Ding, RealtimeConfig } from './core/vivint'
+import type { LiveStreamHub } from './media/liveStreams'
+import type { MediaRegistry } from './media/registry'
+import { LocalEventPreview } from './motion/localPreview'
+import { LocalClipHandoff } from './motion/logic'
+import { LocalMotionMonitor } from './motion/monitor'
+import type { PopupManager } from './popup'
+import { RealtimeSubscriber, crossSourceDuplicate, fresh } from './realtime'
+import * as Recordings from './recordings'
+import type { Store } from './store'
+import type { SessionVault } from './vault'
+import type { PopupPayload, StreamHandle } from '../shared/types'
+
+export interface AlertDeps {
+  vault: SessionVault
+  options: AlertPreferences
+  extras: AlertExtras
+  diagnostics: Store
+  security: Store
+  access: AccessController
+  popups: PopupManager
+  live: LiveStreamHub
+  media: MediaRegistry
+  cacheRoot: string
+  icon: NativeImage
+  awake(): boolean
+  transcode(): boolean
+  openCamera(camera: string, lifetimeMs: number): void
+  foregroundToast(text: string): boolean
+  trayStatus(text: string | null): void
+}
+
+const LOCAL_KINDS: Record<string, string> = { 'Person seen': 'Local person detected', 'Motion detected': 'Local motion detected' }
+
+export class AlertService {
+  private readonly alertWindow = new AlertWindow()
+  private activeAlert: Alert | null = null
+  private activePayload: PopupPayload | null = null
+  private activeOverlay = false
+  private notification: Notification | null = null
+  private running = false
+  private started = 0
+  private pollTimer: NodeJS.Timeout | null = null
+  private motionTimer: NodeJS.Timeout | null = null
+  private polling = false
+  private motionBusy = false
+  private failedPolls = 0
+  private nextPollAllowed = 0
+  private lastPollFinished = -1
+  private realtime: RealtimeSubscriber | null = null
+  private validatingDing = false
+  private lastDingCheck = -10000
+  private cameraHintAt = 0
+  private lastHintPoll = -10000
+  private readonly recentPushDoorbells = new Map<string, number>()
+  private readonly recentHistoryDoorbells = new Map<string, number>()
+  private localMotion: LocalMotionMonitor | null = null
+  private localArms = new Map<string, string>()
+  private localArmsAt = 0
+  private localArmsSession = ''
+  private readonly handoff = new LocalClipHandoff()
+  private pendingLocal: LocalEventPreview | null = null
+  private popupClip: string | null = null
+  private popupClipToken: string | null = null
+  private localTimeout: NodeJS.Timeout | null = null
+  private expiry: NodeJS.Timeout | null = null
+  private pendingTest: NodeJS.Timeout | null = null
+  private guardTimer: NodeJS.Timeout | null = null
+  private popupShownAt = 0
+  private previewSession = ''
+  private previewModeAtShow = ''
+  private unsubscribe: (() => void) | null = null
+
+  constructor(private readonly deps: AlertDeps) {
+    deps.popups.onClosed = owner => { deps.live.closeOwner(owner); deps.media.releaseOwner(owner) }
+    deps.popups.onVisibility = state => this.diag('windowVisibility', `${state} · ${EventTimestamp.display(Date.now())}`)
+    this.unsubscribe = deps.options.prefs.onChange(key => setImmediate(() => this.preferencesChanged(key)))
+  }
+
+  private get d(): Store { return this.deps.diagnostics }
+  private get options(): AlertPreferences { return this.deps.options }
+  private diag(key: string, value: string | number | boolean): void { this.d.set(key, value) }
+  monitoring(): boolean { return this.running }
+
+  private preferencesChanged(key: string): void {
+    const active = this.activeAlert
+    if (active && active.key !== 'test' && (!this.options.enabled() || !this.options.matches(active))) this.closePopup('Notification preferences changed')
+    if (AlertPreferences.isLocalMotion(this.activeAlert)) {
+      if (key === 'localPreview' || !this.options.localMotionMatches(this.activeAlert!, this.deps.vault.sessionMarker())) this.closePopup('Local alert preferences changed')
+    } else if (this.activeAlert && (!this.options.previewEnabled() || key === 'previewMode')) this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance')
+    if (key === 'enabled') { if (this.options.enabled()) this.start(); else this.stop() }
+    this.refreshRealtime()
+  }
+
+  // ---- Lifecycle ----
+  start(): void {
+    if (!this.deps.vault.exists() || !this.options.enabled()) { this.stop(); return }
+    if (this.running) { this.refreshRealtime(); return }
+    this.started = Date.now()
+    this.running = true
+    this.deps.trayStatus('Monitoring selected camera events')
+    this.pollTimer = setInterval(() => { void this.pollIfDue() }, 1000)
+    this.localMotion = new LocalMotionMonitor({
+      vault: this.deps.vault, options: this.options, diagnostics: this.d, cacheRoot: this.deps.cacheRoot,
+      visible: () => this.deps.access.visible(), foregroundAllowed: () => this.deps.access.motionForegroundAllowed(),
+      testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode()
+    })
+    this.motionTimer = setInterval(() => { void this.checkLocalMotion() }, 500)
+    this.refreshRealtime()
+  }
+
+  stop(): void {
+    const wasRunning = this.running
+    this.running = false
+    this.stopRealtime()
+    if (this.pollTimer) clearInterval(this.pollTimer)
+    if (this.motionTimer) clearInterval(this.motionTimer)
+    this.pollTimer = null; this.motionTimer = null
+    this.localMotion?.close()
+    this.localMotion = null
+    if (wasRunning) this.closePopup('Monitoring service stopped')
+    if (this.pendingTest) clearTimeout(this.pendingTest)
+    this.pendingTest = null
+    this.deps.trayStatus(null)
+  }
+
+  dispose(): void { this.stop(); this.closePopup('Application closing'); this.unsubscribe?.() }
+
+  /** Computer locked or asleep (SCREEN_OFF), or woke up (SCREEN_ON). */
+  power(awake: boolean): void {
+    if (awake) { this.refreshRealtime(); return }
+    this.stopRealtime()
+    this.closePopup('Computer locked or asleep')
+  }
+
+  // ---- Tests ----
+  test(camera: string | null, delayed: boolean): string {
+    if (!this.deps.vault.exists()) return 'Sign in to VintLens before testing.'
+    if (this.pendingTest) { clearTimeout(this.pendingTest); this.pendingTest = null }
+    if (delayed) {
+      this.pendingTest = setTimeout(() => { this.pendingTest = null; this.runTest(camera) }, 15000)
+      this.diag('test', 'Test scheduled in 15 seconds; switch to another app now.')
+      return 'Test in 15 seconds. Switch to another app now.'
+    }
+    this.runTest(camera)
+    return this.d.str('test', 'No result.')
+  }
+
+  private runTest(camera: string | null): void {
+    if (!camera) this.diag('test', 'No test camera supplied.')
+    else if (!this.deps.awake() || !this.deps.vault.exists()) this.diag('test', 'Computer or session is unavailable.')
+    else if (this.activeAlert && this.activeAlert.key !== 'test') this.diag('test', 'A real alert is already showing. Dismiss it before testing.')
+    else this.showEvent({ key: 'test', camera, kind: 'Test notification', arm: 'Demo', time: Date.now(), history: null })
+  }
+
+  // ---- Real-time ----
+  private refreshRealtime(): void {
+    if (!this.running || !this.options.enabled() || !this.options.realtime() || !this.deps.awake() || !this.deps.vault.exists()) { this.stopRealtime(); return }
+    if (this.realtime) return
+    const source: RealtimeSubscriber = new RealtimeSubscriber(this.deps.vault, {
+      status: message => { if (this.running && this.options.realtime()) this.diag('realtimeState', message) },
+      signals: (messages, dings, visitors) => {
+        if (!this.running || !this.options.realtime()) return
+        this.d.setMany({ realtimeMessages: this.d.num('realtimeMessages', 0) + messages, realtimeDings: this.d.num('realtimeDings', 0) + dings,
+          realtimeVisitors: this.d.num('realtimeVisitors', 0) + visitors, realtimeLast: Date.now() })
+      },
+      doorbell: (src, config, session, ding) => this.queueDing(src, config, session, ding),
+      cameraHint: (src, session, _panel, _device, time) => {
+        if (src !== this.realtime || !this.running || !this.options.realtime() || !fresh(time, Date.now()) || session !== this.deps.vault.sessionMarker()) return
+        this.cameraHintAt = Math.max(this.cameraHintAt, performance.now() + 1)
+        this.diag('realtimeDecision', 'Camera update received; expedited history verification pending')
+      }
+    })
+    this.realtime = source
+    this.diag('realtimeState', 'Starting subscription')
+    source.start()
+  }
+
+  private stopRealtime(): void {
+    this.cameraHintAt = 0
+    const source = this.realtime
+    this.realtime = null
+    source?.close()
+    this.diag('realtimeState', this.options.realtime() ? 'Paused; history fallback' : 'Disabled; history polling')
+  }
+
+  private queueDing(source: RealtimeSubscriber, config: RealtimeConfig, session: string, ding: Ding): void {
+    if (source !== this.realtime || !this.running || this.validatingDing) return
+    this.validatingDing = true
+    void (async () => {
+      try {
+        const now = performance.now()
+        if (source !== this.realtime || !this.running || !this.options.realtime() || !this.deps.awake() || now < this.nextPollAllowed || now - this.lastDingCheck < 5000
+          || !fresh(ding.time, Date.now()) || session !== this.deps.vault.sessionMarker()) return
+        this.lastDingCheck = now
+        const requested = Date.now(), startedAt = performance.now()
+        const a = await this.deps.vault.use(client => client.realtimeDoorbell(config, ding))
+        const received = Date.now(), duration = Math.round(performance.now() - startedAt)
+        if (!a) { this.diag('realtimeDecision', 'Doorbell signal could not be matched to a current authorized camera'); return }
+        if (source !== this.realtime || session !== this.deps.vault.sessionMarker() || !fresh(a.time, received) || a.time < this.started) return
+        if (!this.options.matches(a)) { this.diag('realtimeDecision', 'Doorbell signal filtered by preferences'); return }
+        if (this.crossDuplicate(a, true) || !this.deps.extras.first(a.key, received)) { this.diag('realtimeDecision', 'Doorbell already seen in history or real time'); return }
+        this.diag('realtimeDecision', 'Authorized doorbell signal; submitting popup')
+        if (source === this.realtime && this.options.realtime()) this.deliverReal(a, requested, received, duration, 0, 'PubNub')
+      } catch (e) {
+        if (AlertLogic.rateLimited(e)) this.backoff()
+        this.diag('realtimeDecision', 'Validation failed; history fallback')
+      } finally {
+        this.validatingDing = false
+      }
+    })()
+  }
+
+  private crossDuplicate(a: Alert, push: boolean): boolean {
+    if (a.kind !== 'Doorbell pressed') return false
+    const key = AlertLogic.hash(AlertLogic.panel(a.key) + ':' + a.camera.toLowerCase())
+    const own = push ? this.recentPushDoorbells : this.recentHistoryDoorbells
+    const other = push ? this.recentHistoryDoorbells : this.recentPushDoorbells
+    const now = Date.now()
+    for (const map of [own, other]) for (const [k, v] of map) if (now - v > 600000) map.delete(k)
+    const previous = other.get(key)
+    const duplicate = previous !== undefined && crossSourceDuplicate(previous, a.time)
+    if (!duplicate) own.set(key, a.time)
+    return duplicate
+  }
+
+  // ---- History polling ----
+  private async pollIfDue(): Promise<void> {
+    if (!this.running || this.polling) return
+    const now = performance.now()
+    if (now < this.nextPollAllowed) return
+    const hint = this.cameraHintAt
+    const push = this.options.realtime() && hint > 0 && now - hint <= 45000 && now - this.lastHintPoll >= 5000 && this.deps.awake()
+    if (hint > 0 && now - hint > 45000) this.cameraHintAt = 0
+    if (!push && !AlertLogic.due(this.lastPollFinished, now, this.options.pollSeconds())) return
+    if (push) { this.cameraHintAt = 0; this.lastHintPoll = now }
+    this.polling = true
+    try { await this.poll(push) } finally { this.polling = false; this.lastPollFinished = performance.now() }
+  }
+
+  private async poll(pushHint: boolean): Promise<void> {
+    if (!this.running) return
+    if (!this.options.enabled() || !this.deps.vault.usable()) { this.stop(); return }
+    if (!this.deps.awake()) { this.diag('pollState', 'Paused: computer locked or asleep'); return }
+    if (!net.isOnline()) { this.diag('pollState', 'Network unavailable; waiting to reconnect'); return }
+    try {
+      const requestedAt = Date.now(), requestStart = performance.now()
+      const previousSuccess = this.d.num('lastSuccess', 0)
+      this.d.setMany({ lastAttempt: requestedAt, pollState: pushHint ? 'Checking history after PubNub camera update' : 'Checking history' })
+      const motionSession = this.deps.vault.sessionMarker()
+      const batch = await this.deps.vault.use(client => client.alerts(this.options.get('historyLocalTime', false)))
+      const receivedAt = Date.now(), requestMs = Math.round(performance.now() - requestStart)
+      this.localArms = new Map(batch.cameraArms); this.localArmsSession = motionSession; this.localArmsAt = performance.now()
+      if (!this.running || !this.deps.vault.exists()) return
+      const info: Record<string, string | number> = { pollReport: batch.stats.report(), lastRequestMs: requestMs,
+        pollState: batch.stats.historyResponses === 0 ? 'No compatible history response' : batch.stats.historyFailures > 0 ? 'Partial history response' : 'History retrieved' }
+      if (batch.stats.historyResponses > 0) info.lastSuccess = receivedAt
+      this.d.setMany(info)
+      if (batch.stats.historyResponses === 0) { this.backoff(); return }
+      if (batch.stats.historyFailures > 0) this.backoff()
+      else { this.failedPolls = 0; this.nextPollAllowed = 0; this.diag('retryDelay', 'None') }
+      const events = [...batch.events].sort((a, b) => a.time - b.time)
+      let newest: Alert | null = null
+      let eligible = 0, duplicates = 0, beforeStart = 0, blocked = 0
+      for (const a of events) {
+        if (a.time < this.started) { beforeStart++; continue }
+        if (!this.deps.extras.first(a.key, Date.now())) { duplicates++; continue }
+        if (!this.options.matches(a)) { blocked++; this.deps.extras.record(a.kind, 'Suppressed by notification settings'); continue }
+        if (this.crossDuplicate(a, false)) { duplicates++; continue }
+        eligible++
+        if (!newest) newest = a
+        else if (AlertLogic.prefer(a.kind, a.arm, a.time, newest.kind, newest.arm, newest.time)) { this.deps.extras.record(newest.kind, 'Grouped under higher-priority or newer event'); newest = a }
+        else this.deps.extras.record(a.kind, 'Grouped under higher-priority or newer event')
+      }
+      this.d.setMany({ eligible, filterReport: `Recent matched: ${events.length} · duplicates: ${duplicates} · before start: ${beforeStart} · blocked by settings: ${blocked} · other eligible events grouped: ${Math.max(0, eligible - 1)}` })
+      if (newest) this.deliverReal(newest, requestedAt, receivedAt, requestMs, previousSuccess, pushHint ? 'PubNub-triggered history' : 'History')
+    } catch (e) {
+      this.d.setMany({ pollState: AlertLogic.rateLimited(e) ? 'Vivint rate limit; retry with backoff' : 'History request failed; retry with backoff', eligible: 0 })
+      this.backoff()
+      if (!this.deps.vault.exists()) this.stop()
+    }
+  }
+
+  private backoff(): void {
+    this.failedPolls = Math.min(5, this.failedPolls + 1)
+    const delay = AlertLogic.backoffMs(this.failedPolls)
+    this.nextPollAllowed = performance.now() + delay
+    this.diag('retryDelay', `Backing off ${delay / 1000} seconds`)
+  }
+
+  // ---- Local motion ----
+  private motionBlock(): string {
+    if (!this.running || !this.options.enabled()) return 'Notifications disabled'
+    if (!this.options.localDetectionEnabled()) return 'Local detection disabled'
+    if (this.options.localQuietNow()) return 'Local detection pause schedule'
+    if (!this.deps.awake()) return 'Computer locked or asleep'
+    if (!this.deps.vault.usable()) return 'Vivint session expired'
+    if (!this.deps.access.motionForegroundAllowed()) return 'Camera playback or protected screen open'
+    if (!this.previewAuthorized()) return 'Camera PIN authorization required'
+    if (this.options.get('lowMemory', false) && !this.deps.access.motionTestActive()) return 'Low-memory mode enabled'
+    if (this.activeAlert && !this.deps.access.motionTestActive()) return 'Another notification is active'
+    return ''
+  }
+
+  private async checkLocalMotion(): Promise<void> {
+    const monitor = this.localMotion
+    if (!monitor || this.motionBusy || this.handoff.deliveryPending()) return
+    this.motionBusy = true
+    try {
+      const test = this.deps.access.motionTestActive()
+      const marker = this.deps.vault.sessionMarker()
+      const block = this.motionBlock()
+      const active = this.activeAlert
+      if (active && this.handoff.requested(active.key)) {
+        if (!this.handoff.canPoll(active.key)) return
+        if (!monitor.awaitingLiveClip(block, active, marker)) {
+          if (this.handoff.markResult(active.key)) this.failDeferredLocalClip(active.key, 'Recording request unavailable · Snapshot shown')
+          monitor.pause('Paused · Local preview no longer eligible')
+          return
+        }
+        const ready = monitor.pollLiveClip()
+        if (ready) { if (this.handoff.markResult(active.key)) this.applyDeferredLocalClip(ready); else ready.close() }
+        return
+      }
+      const event = await monitor.tick(block, test, marker === this.localArmsSession ? this.localArms : new Map(), this.localArmsAt)
+      const captured = monitor.takeEventPreview()
+      const live = this.d.str('liveEngine54', '').startsWith('Live')
+      if (event) {
+        if (!this.handoff.beginDelivery(event.key)) { captured?.close(); return }
+        this.pendingLocal = captured
+        try {
+          if (!this.deps.access.motionTestActive() && this.motionBlock() === '' && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker)) {
+            const now = Date.now()
+            this.deliverReal(event, now, now, 0, 0, live ? 'VintLens live detection' : 'VintLens buffered detection')
+          } else this.diag('motionDecision', 'Alert suppressed: settings or authorization changed')
+        } finally {
+          this.pendingLocal = null
+          captured?.close()
+          this.handoff.finishDelivery(event.key)
+        }
+      } else captured?.close()
+    } catch (e) {
+      const active = this.activeAlert
+      if (active && this.handoff.markResult(active.key)) this.failDeferredLocalClip(active.key, 'Recording preparation failed · Snapshot shown')
+      monitor.pause(`Motion analysis failed (${(e as Error)?.name ?? 'Error'})`)
+    } finally {
+      this.motionBusy = false
+    }
+  }
+
+  // ---- Delivery ----
+  private deliverReal(event: Alert, requestedAt: number, receivedAt: number, requestMs: number, previousSuccess: number, source: string): void {
+    const local = AlertPreferences.isLocalMotion(event)
+    if (!this.running || !this.deps.awake() || !this.options.enabled() || !this.options.matches(event) || !this.deps.vault.exists()
+      || (local && !this.options.localMotionMatches(event, this.deps.vault.sessionMarker()))) {
+      this.diag('delivery', 'Event suppressed before popup: service, screen, preferences or session changed')
+      return
+    }
+    if (this.deps.access.visible() && !this.deps.access.foregroundAlertAllowed()) {
+      this.diag('delivery', 'In-app alert withheld on locked or inactive screen')
+      this.deps.extras.record(event.kind, 'Withheld on locked screen')
+      return
+    }
+    const now = performance.now()
+    const panelId = AlertLogic.panel(event.key) || null
+    if (!this.alertWindow.allows(event.kind, event.arm, panelId, now)) {
+      this.diag('priorityDecision', `Suppressed equal/lower-priority ${event.kind} (${event.arm}) · ${Math.ceil(this.alertWindow.remaining(now) / 1000)}s remaining`)
+      this.deps.extras.record(event.kind, 'Suppressed during active priority window')
+      if (local) this.diag('motionDecision', 'Suppressed by active notification priority')
+      return
+    }
+    const replacing = this.activeAlert !== null
+    if (this.showEvent(event)) {
+      if (local) {
+        const prefix = event.kind === 'Person seen' ? 'ai51' : 'basic51'
+        this.d.setMany({ motionDelivered: this.d.num('motionDelivered', 0) + 1, [prefix + 'Delivered']: this.d.num(prefix + 'Delivered', 0) + 1, [prefix + 'Decision']: 'Notification submitted', motionDecision: 'Notification submitted' })
+      }
+      this.deps.extras.record(event.kind, replacing ? 'Replaced previous alert' : 'Displayed or submitted')
+      this.alertWindow.delivered(event.kind, event.arm, panelId, now, this.options.durationMs())
+      this.diag('priorityDecision', `${replacing ? 'Replaced active popup with ' : 'Displayed '}${event.kind} (${event.arm}, priority ${AlertLogic.priority(event.kind, event.arm)}/4)`)
+      const deliveryTime = Date.now()
+      if (source === 'VintLens live detection') this.diag('liveSampleToPopup54', Math.max(0, deliveryTime - event.time))
+      this.d.setMany({
+        eventSource: source,
+        eventLatency: `${EventTimestamp.display(event.time)} → ${EventTimestamp.display(deliveryTime)} · ${Math.max(0, Math.floor((deliveryTime - event.time) / 1000))} seconds from event timestamp to notification submission`,
+        eventTiming: `Event: ${EventTimestamp.display(event.time)}\nPrevious successful history poll: ${EventTimestamp.display(previousSuccess)}\nEvent source: ${source}\nDetecting/validating request began: ${EventTimestamp.display(requestedAt)}\nEvent validated or history received: ${EventTimestamp.display(receivedAt)} · ${requestMs} ms request\nEvent age on receipt: ${Math.max(0, Math.floor((receivedAt - event.time) / 1000))} seconds\nReceipt to popup submission: ${Math.max(0, deliveryTime - receivedAt)} ms`,
+        autoViewState: 'Manual viewing only; camera opens when View live is selected'
+      })
+    } else {
+      this.deps.extras.record(event.kind, 'No notification surface available')
+      if (local) this.diag('motionDecision', 'No notification surface available')
+    }
+  }
+
+  private title(a: Alert): string { return AlertPreferences.isLocalMotion(a) ? (LOCAL_KINDS[a.kind] ?? a.kind) : a.kind }
+
+  previewAuthorized(): boolean {
+    if (!this.deps.awake() || !this.deps.vault.exists()) return false
+    const grant = this.deps.vault.rememberedUntil(this.deps.security.str('mode', 'balanced'), this.deps.security.num('hours', 168))
+    return grant > Date.now() && !(this.deps.security.bool('sleep', false) && !this.deps.access.visible())
+  }
+
+  private localImageAllowed(event: Alert, marker: string): boolean {
+    return this.running && !this.deps.access.visible() && this.previewAuthorized() && !this.options.get('lowMemory', false) && marker !== ''
+      && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker) && this.options.localPreviewMode() !== 'Text only'
+  }
+
+  private showEvent(a: Alert): boolean {
+    const test = a.key === 'test'
+    this.d.setMany({ popupFocus: 'Not yet attached', previewLookup: 'Not yet attempted' })
+    if (!test) this.d.setMany({ previewState: 'No preview started yet', previewSource: this.options.previewMode() })
+    const duration = this.options.durationFor(test) * 1000
+    this.closePopup('Replaced by a new popup')
+    const visible = this.deps.access.visible()
+    const interactive = !this.options.get('passivePopup', false) || (test && visible)
+    let overlayShown = false
+    if (test || this.options.get('overlay', false)) {
+      const payload = this.buildPayload(a, duration, interactive)
+      overlayShown = this.deps.popups.show(payload, { position: this.options.position(), size: this.options.size(), interactive })
+      if (overlayShown) { this.activePayload = payload; this.activeOverlay = true }
+    }
+    let posted = false, toast = false, error = ''
+    if (!overlayShown) {
+      try {
+        if (Notification.isSupported()) {
+          const n = new Notification({ title: 'VintLens: ' + this.title(a), body: `${a.camera} · ${a.arm}`, silent: !this.options.get('chime', false), icon: this.deps.icon, timeoutType: 'never' })
+          n.on('click', () => { this.dismissPopup('View live from system notification'); this.deps.openCamera(a.camera, duration) })
+          n.on('close', () => { if (this.notification === n && this.activeAlert === a) this.dismissPopup('System notification dismiss') })
+          n.show()
+          this.notification = n
+          posted = true
+        }
+      } catch (e) { error = ' · ' + ((e as Error)?.name ?? 'Error') }
+      if (!posted && visible && !test) toast = this.deps.foregroundToast('VintLens: ' + a.kind)
+    }
+    const delivered = overlayShown || posted || toast
+    if (delivered) {
+      this.activeAlert = a
+      this.popupShownAt = performance.now()
+      this.previewSession = this.deps.vault.sessionMarker()
+      this.previewModeAtShow = this.options.previewMode()
+      this.diag('popupOpened', `${EventTimestamp.display(Date.now())} · ${this.options.durationFor(test)} seconds · ${overlayShown ? 'overlay' : posted ? 'system notification' : 'toast'}`)
+      this.expiry = setTimeout(() => {
+        if (this.activeAlert && this.activeAlert.key !== 'test') this.deps.extras.record(this.activeAlert.kind, 'Timed out')
+        this.closePopup('Configured timeout elapsed')
+      }, duration)
+      if (overlayShown) this.startGuard(a)
+    }
+    if (!test) this.diag('delivery', overlayShown ? 'Overlay submitted' : posted ? 'System notification submitted' : toast ? 'In-app toast submitted' : 'No popup submitted; check Windows notification settings')
+    if (test) this.diag('test', `${overlayShown ? 'Popup window shown' : 'Popup window failed'} · ${overlayShown ? 'No duplicate system alert' : posted ? 'System notification submitted' : 'System notification not submitted'}${error} · Timeout ${this.options.durationFor(test)} seconds.`)
+    return delivered
+  }
+
+  private buildPayload(a: Alert, durationMs: number, interactive: boolean): PopupPayload {
+    const visible = this.deps.access.visible()
+    const local = AlertPreferences.isLocalMotion(a)
+    let localPreview: PopupPayload['local'] = null
+    const captured = this.pendingLocal
+    if (local && captured && captured.key === a.key && this.localImageAllowed(a, captured.session)) {
+      const deferred = captured.status.startsWith('Preparing recent recording')
+      let clipUrl: string | null = null
+      if (this.options.localPreviewMode() === 'Recorded video' && captured.clip) clipUrl = this.adoptLocalClip(captured.detachClip())
+      localPreview = { pixels: captured.pixels, width: 320, height: 180, boxes: captured.boxes, status: captured.status, clipUrl, deferred: deferred && this.options.localPreviewMode() === 'Recorded video' }
+      this.diag('previewSource', 'Local detection frame')
+      if (localPreview.deferred) {
+        if (!this.handoff.request(a.key)) {
+          localPreview.deferred = false
+          localPreview.status = 'Recording handoff unavailable · Snapshot shown'
+          this.diag('liveClipStage55', 'Popup handoff unavailable')
+        } else {
+          this.diag('liveClipStage55', 'Popup accepted recording request')
+          this.localTimeout = setTimeout(() => this.failDeferredLocalClip(a.key, 'Recording preparation timed out · Snapshot shown'), 10000)
+        }
+      }
+      this.d.setMany({ localPreview53Status: localPreview.status, previewState: localPreview.status })
+    }
+    return {
+      key: a.key, camera: a.camera, kind: a.kind, title: this.title(a), arm: a.arm, time: a.time, test: a.key === 'test', interactive, durationMs,
+      chime: this.options.get('chime', false), previewMode: a.key === 'test' ? AlertLogic.LIVE : this.options.previewMode(),
+      previewAllowed: !local && this.options.previewEnabled() && this.previewAuthorized() && !visible && !this.options.get('lowMemory', false),
+      local: localPreview, hasHistory: a.history !== null
+    }
+  }
+
+  private adoptLocalClip(file: string | null): string | null {
+    if (!file) return null
+    if (this.popupClip) LocalEventPreview.deleteClip(this.popupClip)
+    if (this.popupClipToken) this.deps.media.unregisterDir(this.popupClipToken)
+    this.popupClip = file
+    const dir = file.substring(0, file.lastIndexOf(file.includes('\\') ? '\\' : '/'))
+    this.popupClipToken = this.deps.media.registerDir(dir, name => name === 'event.m3u8' || name === 'init.mp4' || /^segment-[0-9]{1,12}\.m4s$/.test(name), this.deps.popups.webContentsId)
+    return this.deps.media.dirUrl(this.popupClipToken, 'event.m3u8')
+  }
+
+  private failDeferredLocalClip(key: string, reason: string): void {
+    const event = this.activeAlert
+    if (!event || event.key !== key || !this.handoff.complete(key)) return
+    if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
+    if (!this.localImageAllowed(event, this.deps.vault.sessionMarker())) { this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance'); return }
+    this.d.setMany({ localPreview53Status: reason, previewState: reason, liveClipStage55: reason })
+    this.deps.popups.send('popup:local-clip', { url: null, status: reason })
+  }
+
+  private applyDeferredLocalClip(ready: LocalEventPreview): void {
+    try {
+      const event = this.activeAlert
+      if (!event || event.key !== ready.key || !this.handoff.requested(ready.key) || !this.activeOverlay) return
+      if (!this.localImageAllowed(event, ready.session) || this.options.localPreviewMode() !== 'Recorded video') { this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance'); return }
+      if (!this.handoff.complete(ready.key)) return
+      if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
+      this.d.setMany({ localPreview53Status: ready.status, previewState: ready.status })
+      const url = ready.clip ? this.adoptLocalClip(ready.detachClip()) : null
+      this.deps.popups.send('popup:local-clip', { url, status: ready.status })
+    } finally {
+      ready.close()
+    }
+  }
+
+  /** Stops imagery when privacy or performance conditions change while a popup is open. */
+  private startGuard(a: Alert): void {
+    if (this.guardTimer) clearInterval(this.guardTimer)
+    this.guardTimer = setInterval(() => {
+      if (this.activeAlert !== a) return
+      const local = AlertPreferences.isLocalMotion(a)
+      const ok = local ? this.localImageAllowed(a, this.previewSession)
+        : this.previewAuthorized() && this.options.previewEnabled() && !this.deps.access.visible() && this.previewSession === this.deps.vault.sessionMarker()
+          && (a.key === 'test' || this.options.previewMode() === this.previewModeAtShow)
+      if (!ok) {
+        this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance')
+        this.deps.live.closeOwner(this.deps.popups.webContentsId)
+        this.diag('previewState', 'Stopped for privacy or foreground app performance')
+      }
+    }, 1000)
+  }
+
+  private popupAllowed(): boolean {
+    return this.activeOverlay && !!this.activeAlert && this.activePayload?.previewAllowed === true && this.previewAuthorized() && !this.deps.access.visible()
+  }
+
+  // ---- Popup IPC (called from the popup renderer) ----
+  async popupLiveStream(sender: number): Promise<StreamHandle & { cached: boolean; lookupMs: number }> {
+    const a = this.activeAlert
+    if (sender !== this.deps.popups.webContentsId || !a || !this.popupAllowed()) throw new SafeError('Preview unavailable')
+    const started = performance.now()
+    this.diag('previewState', 'Looking up camera connection')
+    const result = await this.deps.vault.previewInventory()
+    let chosen: Camera['streams'][number] | null = null, matches = 0
+    for (const camera of result.cameras) {
+      if (camera.name.toLowerCase() !== a.camera.toLowerCase()) continue
+      if (a.key !== 'test' && AlertLogic.panel(camera.key) !== AlertLogic.panel(a.key)) continue
+      matches++
+      chosen = camera.streams.find(s => s.label.startsWith('SD')) ?? camera.streams[0] ?? null
+    }
+    const lookupMs = Math.round(performance.now() - started)
+    this.diag('previewLookup', `${result.cached ? 'Memory cache hit' : 'Camera lookup (cache miss or queued refresh)'} · ${lookupMs} ms`)
+    if (matches !== 1 || !chosen || this.activeAlert !== a || !this.popupAllowed()) { this.diag('previewState', 'No unique compatible stream'); throw new SafeError('Preview unavailable') }
+    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode(), lowLatency: this.options.fastPreviewBuffer(), hardware: !this.options.softwarePreview() }, sender)
+    this.diag('previewState', `Connecting · ${this.options.softwarePreview() ? 'software' : 'hardware'} decoder preference · ${this.options.fastPreviewBuffer() ? 'reduced' : 'standard'} buffer`)
+    return { id, url: this.deps.media.liveUrl(id), quality: chosen.label.startsWith('HD') ? 'HD' : 'SD', label: chosen.label, cached: result.cached, lookupMs }
+  }
+
+  popupStreamFailed(): void { this.deps.vault.invalidateCameraInventory() }
+
+  async popupRecordedLink(sender: number): Promise<{ url: string; token: string }> {
+    const a = this.activeAlert
+    if (sender !== this.deps.popups.webContentsId || !a?.history || !this.popupAllowed()) throw new SafeError('Preview unavailable')
+    const session = this.deps.vault.sessionMarker()
+    const allowed = (): boolean => this.activeAlert === a && session === this.deps.vault.sessionMarker() && this.popupAllowed()
+    try {
+      const url = await Recordings.link(this.deps.vault, a.history, allowed, message => this.deps.popups.send('popup:status', message), () => {})
+      if (!allowed()) throw new Error('Playback canceled')
+      const token = this.deps.media.registerRemote(url, sender)
+      return { url: this.deps.media.remoteUrl(token), token }
+    } catch (e) {
+      this.diag('previewState', safeError(e))
+      throw new SafeError(safeError(e))
+    }
+  }
+
+  remoteStatus(token: string): { status: number; blocked: boolean } { return this.deps.media.remoteStatus(token) }
+
+  async popupSnapshot(sender: number): Promise<{ image: string | null; allowed: boolean }> {
+    const a = this.activeAlert
+    if (sender !== this.deps.popups.webContentsId || !a?.history || !this.popupAllowed()) return { image: null, allowed: false }
+    const session = this.deps.vault.sessionMarker()
+    const active = (): boolean => this.activeAlert === a && session === this.deps.vault.sessionMarker() && this.popupAllowed()
+    const began = performance.now()
+    let authorized = false, image: string | null = null
+    try {
+      if (active()) authorized = await this.deps.vault.use(c => c.recordingCameraAllowed(a.history!))
+      if (authorized && active() && thumbnailUrl(a.history.storageProvider, a.history.thumbnail)) image = await Recordings.thumbnail(a.history, active)
+    } catch { /* snapshot is optional */ }
+    if (image) this.d.setMany({ previewSource: 'Event snapshot', previewState: `Snapshot loaded · ${Math.round(performance.now() - began)} ms` })
+    return { image: active() ? image : null, allowed: authorized }
+  }
+
+  popupDiagnostic(sender: number, key: string, value: string | number): void {
+    if (sender !== this.deps.popups.webContentsId) return
+    const allowed = ['previewState', 'previewSource', 'livePlaybackStage55', 'liveClipFirstFrame55', 'localPreview53Status', 'popupFocus']
+    if (allowed.includes(key) && (typeof value === 'string' ? value.length <= 200 : Number.isFinite(value))) this.diag(key, value)
+  }
+
+  popupAction(sender: number, action: 'dismiss' | 'view' | 'escape'): void {
+    if (sender !== this.deps.popups.webContentsId) return
+    const a = this.activeAlert
+    if (action === 'view' && a) {
+      this.dismissPopup('View live button')
+      this.deps.openCamera(a.camera, 30000)
+    } else this.dismissPopup(action === 'escape' ? 'Keyboard Escape' : 'Dismiss button')
+  }
+
+  dismissPopup(reason = 'System notification dismiss'): void {
+    if (this.pendingTest) { clearTimeout(this.pendingTest); this.pendingTest = null }
+    if (this.activeAlert && this.activeAlert.key !== 'test') this.deps.extras.record(this.activeAlert.kind, reason)
+    this.closePopup(reason)
+  }
+
+  private closePopup(reason: string): void {
+    if (this.activeAlert) this.diag('popupClosed', `${reason} · after ${Math.max(0, Math.floor((performance.now() - this.popupShownAt) / 1000))} seconds · ${EventTimestamp.display(Date.now())}`)
+    if (this.expiry) { clearTimeout(this.expiry); this.expiry = null }
+    if (this.guardTimer) { clearInterval(this.guardTimer); this.guardTimer = null }
+    if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
+    this.handoff.cancelRequest()
+    this.deps.popups.close()
+    if (this.popupClipToken) { this.deps.media.unregisterDir(this.popupClipToken); this.popupClipToken = null }
+    if (this.popupClip) { LocalEventPreview.deleteClip(this.popupClip); this.popupClip = null }
+    const n = this.notification
+    this.notification = null
+    if (n) try { n.close() } catch { /* already closed */ }
+    this.activeAlert = null
+    this.activePayload = null
+    this.activeOverlay = false
+  }
+}

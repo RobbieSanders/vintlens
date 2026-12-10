@@ -1,0 +1,294 @@
+import { join } from 'node:path'
+import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session as electronSession } from 'electron'
+import { Updates } from './updates'
+import { AccessController } from './access'
+import { AlertExtras, AlertPreferences } from './alertPrefs'
+import { AlertService } from './alertService'
+import { closeChannel } from './core/historyClipApi'
+import { registerIpc } from './ipc'
+import { LiveStreamHub } from './media/liveStreams'
+import { MediaRegistry, SCHEME } from './media/registry'
+import { TimeShiftRecorder } from './media/timeShift'
+import { RtspRelay } from './media/rtspRelay'
+import { setRelay } from './media/ffmpeg'
+import { PopupManager } from './popup'
+import { AppSession } from './session'
+import { openStores } from './store'
+import { SessionVault } from './vault'
+
+protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
+
+// Camera video has no audio track; keep Chromium from suspending it in occluded windows.
+app.commandLine.appendSwitch('disable-background-media-suspend')
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,BackgroundVideoPauseOptimization')
+const startHidden = process.argv.includes('--background')
+const smoke = !app.isPackaged ? process.env.VINTLENS_SMOKE : undefined
+if (!app.requestSingleInstanceLock()) app.exit(0)
+app.setAppUserModelId('com.gathin.vintlens')
+
+let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let quitting = false
+let awake = true
+
+const resources = (): string => (app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'))
+
+function load(win: BrowserWindow, page: 'index' | 'popup', hash = ''): void {
+  const dev = process.env.ELECTRON_RENDERER_URL
+  if (!app.isPackaged && dev) void win.loadURL(`${dev}/${page}.html${hash ? '#' + hash : ''}`)
+  else void win.loadFile(join(__dirname, `../renderer/${page}.html`), hash ? { hash } : undefined)
+}
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null)
+  const userData = app.getPath('userData')
+  const cacheRoot = join(userData, 'private-cache')
+  TimeShiftRecorder.clearStale(cacheRoot)
+  const stores = openStores(join(userData, 'preferences'))
+  const options = new AlertPreferences(stores.alerts)
+  const extras = new AlertExtras(stores.alertHistory)
+  const vault = new SessionVault(join(userData, 'security_vault.bin'), {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: plain => safeStorage.encryptString(plain),
+    decrypt: data => safeStorage.decryptString(data)
+  })
+  const appSession = new AppSession()
+  // Camera credentials are applied by the local relay instead of FFmpeg command lines.
+  const relay = new RtspRelay()
+  try { await relay.start(); setRelay(relay) } catch { setRelay(null) }
+  const live = new LiveStreamHub()
+  const media = new MediaRegistry(live)
+  const icon = nativeImage.createFromPath(join(resources(), 'icon.png'))
+  const preload = join(__dirname, '../preload/index.js')
+  const popups = new PopupManager(preload, load)
+  const updates = new Updates()
+
+  electronSession.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  electronSession.defaultSession.setPermissionCheckHandler(() => false)
+  protocol.handle(SCHEME, request => media.handle(request))
+
+  const send = (channel: string, payload?: unknown): void => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload)
+  }
+  const windowShown = (): boolean => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+
+  let alerts!: AlertService
+  let releaseMainMedia = (): void => {}
+  const applyLoginItem = (): void => {
+    if (!app.isPackaged) return
+    const enabled = vault.exists() && options.enabled() && options.get('startWithWindows', true)
+    app.setLoginItemSettings({ openAtLogin: enabled, args: ['--background'] })
+  }
+  const access = new AccessController(vault, stores.security, stores.alerts, {
+    startAlerts: () => alerts.start(),
+    stopAlerts: () => alerts.stop(),
+    alertsEnabled: () => options.enabled(),
+    clearAlertHistory: () => extras.clear(),
+    disableAlerts: () => stores.alerts.set('enabled', false),
+    onCamerasLoaded: cameras => appSession.setCameras(cameras),
+    send: (channel, payload) => {
+      if (channel === 'access:expired' || channel === 'access:suspended') { releaseMainMedia(); closePopouts() }
+      send(channel, payload)
+    },
+    hideWindow: () => hideMain()
+  }, () => windowShown() || popouts.size > 0)
+
+  // ---- Pop-out camera windows (always on top, survive minimizing the main window) ----
+  const popouts = new Map<number, { win: BrowserWindow; key: string; hd: boolean }>()
+  function closePopouts(): void { for (const { win } of [...popouts.values()]) if (!win.isDestroyed()) win.destroy() }
+  function openPopout(key: string, hd: boolean): void {
+    if (popouts.size >= 4) { [...popouts.values()][0].win.destroy() }
+    const area = screen.getPrimaryDisplay().workArea
+    const win = new BrowserWindow({
+      width: 520, height: 340, minWidth: 320, minHeight: 220, x: area.x + area.width - 544, y: area.y + 24, alwaysOnTop: true,
+      backgroundColor: '#000000', title: 'VintLens camera', icon, autoHideMenuBar: true, show: false,
+      webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
+    })
+    win.setAlwaysOnTop(true, 'floating')
+    win.setContentProtection(true)
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', event => event.preventDefault())
+    const id = win.webContents.id
+    popouts.set(id, { win, key, hd })
+    win.once('ready-to-show', () => win.show())
+    win.on('closed', () => {
+      popouts.delete(id)
+      live.closeOwner(id)
+      media.releaseOwner(id)
+      // The camera view ends with the last visible VintLens window.
+      if (!popouts.size && !windowShown()) access.suspend('hidden')
+    })
+    load(win, 'index', 'popout')
+  }
+
+  const showMain = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed()) createMain(false)
+    else {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  }
+  const hideMain = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (options.enabled() && vault.exists()) mainWindow.hide()
+    else { quitting = true; app.quit() }
+  }
+
+  alerts = new AlertService({
+    vault, options, extras, diagnostics: stores.diagnostics, security: stores.security, access, popups, live, media, cacheRoot, icon,
+    awake: () => awake,
+    transcode: () => stores.app.bool('transcodeVideo', false),
+    openCamera: (camera, lifetime) => {
+      access.requestCamera(camera, lifetime)
+      const wasShown = windowShown()
+      showMain()
+      if (wasShown) send('access:notification-entry')
+    },
+    foregroundToast: text => { if (!windowShown()) return false; send('toast', text); return true },
+    trayStatus: text => updateTray(text)
+  })
+
+  ;({ releaseMainMedia } = registerIpc({
+    access, alerts, options, extras, vault, stores, session: appSession, live, media, cacheRoot,
+    recordingsDir: join(userData, 'recordings'), licensesDir: join(resources(), 'licenses'),
+    mainWindowId: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : -1),
+    popupId: () => popups.webContentsId,
+    hideMainWindow: () => hideMain(),
+    applyLoginItem,
+    windowShown: () => windowShown() || (!!mainWindow && !mainWindow.isDestroyed() && !startHidden && !mainWindow.isMinimized()),
+    onScreen: name => keepAwake(stores.security.bool('keepAwake', true) && ['grid', 'single', 'recorded'].includes(name)),
+    popoutIds: () => [...popouts.keys()],
+    openPopout,
+    popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
+    updates
+  }))
+
+  updates.onChange = status => { if (status.state === 'ready') updateTray(trayText) }
+  updates.start()
+
+  // ---- 30-day sign-in reminder (last three days, at most once a day) ----
+  const checkRenewal = (): void => {
+    if (!vault.exists()) return
+    const left = vault.sessionEnd() - Date.now()
+    if (left <= 0 || left > 3 * 86400000) return
+    const days = Math.max(1, Math.ceil(left / 86400000))
+    if (!options.enabled() || Date.now() - stores.app.num('renewNoticeAt', 0) < 20 * 3600000 || !Notification.isSupported()) return
+    stores.app.set('renewNoticeAt', Date.now())
+    const n = new Notification({ title: 'VintLens: sign in again soon', body: `Sign in again within ${days} day${days === 1 ? '' : 's'} to keep notifications. Select to renew now.`, icon })
+    n.on('click', () => { showMain(); setTimeout(() => send('access:renew-prompt'), 1500) })
+    n.show()
+  }
+  setTimeout(checkRenewal, 60000)
+  setInterval(checkRenewal, 3600000)
+
+  let awakeBlocker: number | null = null
+  function keepAwake(on: boolean): void {
+    if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start('prevent-display-sleep')
+    else if (!on && awakeBlocker !== null) { powerSaveBlocker.stop(awakeBlocker); awakeBlocker = null }
+  }
+  ipcMain.on('popup:height', (event, height: unknown) => {
+    if (event.sender.id === popups.webContentsId && typeof height === 'number') popups.resize(height)
+  })
+
+  let trayText: string | null = null
+  function updateTray(status: string | null): void {
+    trayText = status
+    if (!tray) return
+    tray.setToolTip(status ? `VintLens · ${status}` : 'VintLens')
+    const ready = updates.status().state === 'ready'
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open VintLens', click: () => showMain() },
+      { label: status ?? 'Notifications off', enabled: false },
+      { label: 'Dismiss active popup', click: () => alerts.dismissPopup('Dismiss from tray') },
+      ...(ready ? [{ label: `Restart to update to ${updates.status().version}`, click: () => { quitting = true; updates.install() } }] : []),
+      { type: 'separator' },
+      { label: 'Quit VintLens', click: () => { quitting = true; app.quit() } }
+    ]))
+  }
+
+  function createMain(hidden: boolean): void {
+    const win = new BrowserWindow({
+      width: 1280, height: 800, minWidth: 960, minHeight: 600, show: false, backgroundColor: '#0b1420', title: 'VintLens', icon,
+      autoHideMenuBar: true,
+      webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
+    })
+    mainWindow = win
+    win.setContentProtection(true)
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(process.env.ELECTRON_RENDERER_URL ?? 'file://')) event.preventDefault() })
+    win.once('ready-to-show', () => { if (!hidden) win.show() })
+    win.on('close', event => {
+      if (quitting) return
+      event.preventDefault()
+      hideMain()
+    })
+    // Minimizing keeps camera access only while a pop-out camera window is open.
+    const suspend = (): void => { if (!popouts.size) access.suspend('hidden') }
+    win.on('hide', suspend)
+    win.on('minimize', suspend)
+    win.on('show', () => send('access:resume'))
+    win.on('restore', () => send('access:resume'))
+    win.webContents.on('render-process-gone', () => { releaseMainMedia(); access.suspend('hidden') })
+    win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) releaseMainMedia() })
+    win.on('closed', () => { releaseMainMedia(); if (mainWindow === win) mainWindow = null })
+    if (smoke) attachSmoke(win)
+    load(win, 'index')
+  }
+
+  // Development-only smoke run: VINTLENS_SMOKE=<png path> captures the first screen and exits.
+  function attachSmoke(win: BrowserWindow): void {
+    win.webContents.on('console-message', event => { process.stdout.write(`[renderer:${event.level}] ${event.message}\n`) })
+    win.webContents.on('preload-error', (_e, path, error) => process.stdout.write(`[preload-error] ${path} ${error.message}\n`))
+    win.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        const image = await win.webContents.capturePage()
+        const { writeFileSync } = await import('node:fs')
+        writeFileSync(smoke!, image.toPNG())
+        process.stdout.write(`[smoke] captured ${smoke}\n`)
+        quitting = true
+        app.quit()
+      }, 4000)
+    })
+  }
+
+  tray = new Tray(nativeImage.createFromPath(join(resources(), 'tray.png')))
+  tray.on('click', () => showMain())
+  updateTray(null)
+
+  const sleep = (): void => {
+    awake = false
+    closePopouts()
+    access.suspend('sleep')
+    alerts.power(false)
+  }
+  const wake = (): void => {
+    awake = true
+    alerts.power(true)
+    if (windowShown()) send('access:resume')
+  }
+  powerMonitor.on('lock-screen', sleep)
+  powerMonitor.on('suspend', sleep)
+  powerMonitor.on('unlock-screen', wake)
+  powerMonitor.on('resume', () => { if (powerMonitor.getSystemIdleState(1) !== 'locked') wake() })
+
+  app.on('second-instance', () => showMain())
+  app.on('before-quit', () => {
+    quitting = true
+    alerts.dispose()
+    live.closeAll()
+    releaseMainMedia()
+    closeChannel()
+    relay.stop()
+    updates.stop()
+    closePopouts()
+    for (const store of Object.values(stores)) store.commit()
+  })
+  app.on('window-all-closed', () => { /* stays in the tray while notifications are enabled */ })
+
+  createMain(startHidden)
+  if (vault.exists() && options.enabled()) alerts.start()
+  applyLoginItem()
+}).catch(() => app.exit(1))

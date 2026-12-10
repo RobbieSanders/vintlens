@@ -1,0 +1,70 @@
+// Port of PersonDetector: talks to the isolated AI utility process.
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { app, utilityProcess, type UtilityProcess } from 'electron'
+import type { Box } from './logic'
+
+export interface DetectionResult {
+  boxes: Box[]
+  confidence: number
+  elapsedMs: number
+  rejected: number
+  validation: string
+  nightState: string
+}
+
+export function modelPath(): string {
+  const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
+  return join(base, 'models', 'ssd_mobilenet_v1_12.onnx')
+}
+
+export class PersonDetector {
+  private child: UtilityProcess | null
+  private dead = false
+  private closed = false
+  private nextId = 1
+  private sentModel = false
+  private pending = new Map<number, { resolve: (r: DetectionResult) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
+
+  constructor() {
+    if (!existsSync(modelPath())) throw new Error('AI model not installed')
+    this.child = utilityProcess.fork(join(__dirname, 'aiWorker.js'), [], { serviceName: 'VintLens AI', stdio: 'ignore' })
+    this.child.on('message', (message: { id: number; result?: { boxes: Box[]; peak: number; rejected: number; validation: string; elapsed: number; nightState: string }; error?: string }) => {
+      const waiter = this.pending.get(message.id)
+      if (!waiter) return
+      this.pending.delete(message.id)
+      clearTimeout(waiter.timer)
+      if (message.error || !message.result) { waiter.reject(new Error(message.error ?? 'Invalid AI response')); return }
+      const r = message.result
+      if (!Array.isArray(r.boxes) || r.boxes.length > 100) { waiter.reject(new Error('Invalid AI response')); return }
+      waiter.resolve({ boxes: r.boxes, confidence: r.peak, elapsedMs: r.elapsed, rejected: r.rejected, validation: r.validation, nightState: r.nightState })
+    })
+    this.child.on('exit', () => this.failed('AI process crashed or disconnected'))
+  }
+
+  private failed(reason: string): void {
+    this.dead = true
+    this.child = null
+    for (const [, waiter] of this.pending) { clearTimeout(waiter.timer); waiter.reject(new Error(reason)) }
+    this.pending.clear()
+  }
+
+  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string): Promise<DetectionResult> {
+    if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 15000)
+      this.pending.set(id, { resolve, reject, timer })
+      this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing })
+      this.sentModel = true
+    })
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    const child = this.child
+    this.failed('AI process closed')
+    child?.kill()
+  }
+}

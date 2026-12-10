@@ -1,0 +1,49 @@
+{
+  "name": "vintlens-desktop",
+  "productName": "VintLens",
+  "version": "0.56.5",
+  "description": "Independent, unofficial Vivint camera viewer for Windows desktop.",
+  "author": "@1TickRob",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "postinstall": "node scripts/fetch-model.mjs && node scripts/make-icons.mjs",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "smoke:media": "node scripts/media-smoke.mjs",
+    "dist": "electron-vite build && electron-builder --win --config electron-builder.config.cjs --publish never",
+    "release": "electron-vite build && electron-builder --win --config electron-builder.config.cjs --publish always"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "electron-updater": "^6.8.11",
+    "ffmpeg-static": "^5.3.0",
+    "hls.js": "^1.7.5",
+    "onnxruntime-node": "^1.31.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true,
+    "esbuild@0.28.2": true,
+    "ffmpeg-static@5.3.0": true,
+    "onnxruntime-node@1.31.1": true,
+    "protobufjs@7.6.6": true
+  }
+}

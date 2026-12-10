@@ -1,0 +1,159 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { markIcon } from '../icons'
+
+export function Button(props: { children: ReactNode; onClick?: () => void; onMouseEnter?: () => void; disabled?: boolean; primary?: boolean; className?: string; title?: string; autoFocus?: boolean }): React.JSX.Element {
+  return (
+    <button type="button" className={`btn${props.primary ? ' primary' : ''}${props.className ? ' ' + props.className : ''}`} onClick={props.onClick} onMouseEnter={props.onMouseEnter} disabled={props.disabled}
+      title={props.title} aria-label={props.title} autoFocus={props.autoFocus}>
+      {props.children}
+    </button>
+  )
+}
+
+export function Toggle(props: { label: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean }): React.JSX.Element {
+  return (
+    <div role="switch" aria-checked={props.checked} tabIndex={props.disabled ? -1 : 0} className={`toggle${props.disabled ? ' disabled' : ''}`}
+      onClick={() => !props.disabled && props.onChange(!props.checked)}
+      onKeyDown={e => { if (!props.disabled && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); props.onChange(!props.checked) } }}>
+      <span>{props.label}</span>
+      <span className={`switch${props.checked ? ' on' : ''}`} />
+    </div>
+  )
+}
+
+export function Section(props: { children: ReactNode }): React.JSX.Element {
+  return <div className="section">{props.children}</div>
+}
+
+export function Hint(props: { children: ReactNode }): React.JSX.Element {
+  return <div className="hint">{props.children}</div>
+}
+
+export function Heading(props: { title: string; status?: string; back?: { label: string; onClick: () => void }; actions?: ReactNode }): React.JSX.Element {
+  return (
+    <>
+      <div className="heading-row">
+        {props.back && <Button className="back" onClick={props.back.onClick} title={props.back.label}>‹ {props.back.label}</Button>}
+        <img src={markIcon} alt="" />
+        <h1>{props.title}</h1>
+        {props.actions}
+        <span className="brand">VINTLENS</span>
+      </div>
+      <div className="status">{props.status ?? ''}</div>
+    </>
+  )
+}
+
+export function Progress(): React.JSX.Element { return <div className="progress" /> }
+export function Spinner(): React.JSX.Element { return <div className="spinner" /> }
+
+export function Dialog(props: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode; wide?: boolean }): React.JSX.Element {
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); props.onClose() } }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [props])
+  return (
+    <div className="backdrop" onMouseDown={e => { if (e.target === e.currentTarget) props.onClose() }}>
+      <div className="dialog glass" role="dialog" aria-label={props.title} style={props.wide ? { width: 'min(860px, 94vw)' } : undefined}>
+        <h4>{props.title}</h4>
+        <div className="body">{props.children}</div>
+        <div className="actions">{props.actions ?? <Button onClick={props.onClose} autoFocus>Close</Button>}</div>
+      </div>
+    </div>
+  )
+}
+
+export function TextDialog(props: { title: string; text: string; onClose: () => void; onRefresh?: () => void }): React.JSX.Element {
+  return (
+    <Dialog title={props.title} onClose={props.onClose} wide actions={<>
+      {props.onRefresh && <Button onClick={props.onRefresh}>Refresh</Button>}
+      <Button onClick={props.onClose} autoFocus>Close</Button>
+    </>}>
+      <pre>{props.text}</pre>
+    </Dialog>
+  )
+}
+
+export function ChoiceDialog(props: { title: string; options: string[]; selected?: string; onChoose: (value: string, index: number) => void; onClose: () => void }): React.JSX.Element {
+  return (
+    <Dialog title={props.title} onClose={props.onClose} actions={<Button onClick={props.onClose}>Cancel</Button>}>
+      {props.options.map((option, i) => (
+        <div key={option} tabIndex={0} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') props.onChoose(option, i) }}>
+          <span>{option === props.selected ? '●' : '○'}</span>{option}
+        </div>
+      ))}
+    </Dialog>
+  )
+}
+
+export function MultiChoiceDialog(props: { title: string; options: string[]; checked: boolean[]; onSave: (checked: boolean[]) => void; onClose: () => void }): React.JSX.Element {
+  const [checked, setChecked] = useState(props.checked)
+  return (
+    <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose}>Cancel</Button><Button primary onClick={() => props.onSave(checked)}>Save</Button></>}>
+      {props.options.map((option, i) => (
+        <div key={option + i} tabIndex={0} className={`choice${checked[i] ? ' selected' : ''}`} onClick={() => setChecked(c => c.map((v, j) => (j === i ? !v : v)))}>
+          <span>{checked[i] ? '☑' : '☐'}</span>{option}
+        </div>
+      ))}
+    </Dialog>
+  )
+}
+
+export function TimeDialog(props: { title: string; minute: number; onSave: (minute: number) => void; onClose: () => void }): React.JSX.Element {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const [value, setValue] = useState(`${pad(Math.floor(props.minute / 60))}:${pad(props.minute % 60)}`)
+  return (
+    <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose}>Cancel</Button>
+      <Button primary onClick={() => { const [h, m] = value.split(':').map(Number); if (Number.isFinite(h) && Number.isFinite(m)) props.onSave(h * 60 + m) }}>Save</Button></>}>
+      <div className="time-input"><input className="field" type="time" value={value} onChange={e => setValue(e.target.value)} autoFocus /></div>
+    </Dialog>
+  )
+}
+
+export function ConfirmDialog(props: { title: string; message: string; confirm: string; onConfirm: () => void; onClose: () => void }): React.JSX.Element {
+  return (
+    <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose} autoFocus>Cancel</Button><Button className="danger" onClick={props.onConfirm}>{props.confirm}</Button></>}>
+      <div className="hint">{props.message}</div>
+    </Dialog>
+  )
+}
+
+/** Six-digit (or verification-code) entry with an on-screen keypad and keyboard digits. */
+export function Keypad(props: { value: string; max: number; onChange: (value: string) => void; disabled?: boolean; label: string }): React.JSX.Element {
+  const { value, max, onChange, disabled } = props
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => {
+      if (disabled || (e.target instanceof HTMLInputElement)) return
+      if (/^[0-9]$/.test(e.key)) { if (value.length < max) onChange(value + e.key); e.preventDefault() }
+      else if (e.key === 'Backspace') { onChange(value.slice(0, -1)); e.preventDefault() }
+      else if (e.key === 'Delete') onChange('')
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [value, max, onChange, disabled])
+  const press = (k: string): void => {
+    if (disabled) return
+    if (k === 'Clear') onChange('')
+    else if (k === '⌫') onChange(value.slice(0, -1))
+    else if (value.length < max) onChange(value + k)
+  }
+  return (
+    <>
+      <div className="pin-display" aria-label={props.label}>{'•'.repeat(value.length) || ' '}</div>
+      <div className="hint">{props.label} · {value.length}/{max}</div>
+      <div className="keypad">
+        {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Clear', '0', '⌫'].map(k => (
+          <Button key={k} onClick={() => press(k)} disabled={disabled} title={k === '⌫' ? 'Delete digit' : k}>{k}</Button>
+        ))}
+      </div>
+    </>
+  )
+}
+
+export function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), intervalMs); return () => window.clearInterval(t) }, [intervalMs])
+  return now
+}

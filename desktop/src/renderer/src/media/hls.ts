@@ -1,0 +1,57 @@
+import Hls, { FetchLoader } from 'hls.js'
+
+export interface HlsOptions {
+  live: boolean
+  liveSyncSeconds?: number
+  onError: (fatal: string) => void
+  onFirstFrame?: () => void
+  onWarning?: (details: string) => void
+}
+
+/** hls.js player for local DVR buffers and local event clips served over vlmedia://. */
+export function attachHls(video: HTMLVideoElement, url: string, options: HlsOptions): () => void {
+  const hls = new Hls({
+    loader: FetchLoader,
+    enableWorker: true,
+    lowLatencyMode: false,
+    liveSyncDuration: options.liveSyncSeconds ?? 8,
+    liveMaxLatencyDuration: options.live ? 60 * 60 : undefined,
+    maxBufferLength: options.live ? 15 : 30,
+    backBufferLength: options.live ? 30 : 60,
+    manifestLoadingMaxRetry: 4,
+    levelLoadingMaxRetry: 4,
+    fragLoadingMaxRetry: 4
+  })
+  let firstFrame = false
+  let recovering = false
+  const onFrame = (): void => {
+    if (firstFrame) return
+    if (video.readyState >= 2 && video.currentTime > 0) { firstFrame = true; options.onFirstFrame?.() }
+  }
+  video.addEventListener('timeupdate', onFrame)
+  // play() issued at MANIFEST_PARSED can be aborted while media attaches; retry once when playable.
+  const onCanPlay = (): void => { if (!firstFrame && video.paused) video.play().catch(() => {}) }
+  video.addEventListener('canplay', onCanPlay, { once: true })
+  hls.on(Hls.Events.ERROR, (_event, data) => {
+    options.onWarning?.(`${data.fatal ? 'fatal ' : ''}${data.type}/${data.details}${data.error ? ' ' + data.error.message : ''}`)
+    if (!data.fatal) return
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) { recovering = true; hls.recoverMediaError(); return }
+    options.onError(String(data.details ?? data.type))
+  })
+  hls.loadSource(url)
+  hls.attachMedia(video)
+  hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}) })
+  // recoverMediaError() re-attaches the media element, which pauses it; resume afterwards.
+  hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+    if (!recovering) return
+    recovering = false
+    video.addEventListener('canplay', () => { video.play().catch(() => {}) }, { once: true })
+  })
+  return () => {
+    video.removeEventListener('timeupdate', onFrame)
+    video.removeEventListener('canplay', onCanPlay)
+    hls.destroy()
+    video.removeAttribute('src')
+    try { video.load() } catch { /* detached */ }
+  }
+}
