@@ -2,6 +2,15 @@ package com.gathin.cameratest;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class SecurityPolicyTest {
+    @Test public void renewNoticeOnlyDuringLastThreeDays(){
+        long now=1000000000L, day=86400000L;
+        assertEquals(0,SecurityPolicy.renewDaysLeft(now+30*day,now));
+        assertEquals(0,SecurityPolicy.renewDaysLeft(now+3*day+1,now));
+        assertEquals(3,SecurityPolicy.renewDaysLeft(now+3*day,now));
+        assertEquals(1,SecurityPolicy.renewDaysLeft(now+60000,now));
+        assertEquals(0,SecurityPolicy.renewDaysLeft(now-1,now));
+        assertEquals(0,SecurityPolicy.renewDaysLeft(0,now));
+    }
     @Test public void rememberedAccessExpiresAndNeverExceedsSession(){
         long now=1000000000L, end=now+SecurityPolicy.SESSION_MS;
         assertEquals(now+168*3600000L,SecurityPolicy.rememberedUntil(now,end,now,"balanced",168,false));

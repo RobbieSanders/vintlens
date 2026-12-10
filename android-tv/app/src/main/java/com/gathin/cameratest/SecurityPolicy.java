@@ -6,6 +6,13 @@ final class SecurityPolicy {
     static final long SESSION_MS=30L*24*60*60*1000;
     static final long IDLE_MS=5L*60*1000;
     static final long LOCKOUT_MS=5L*60*1000;
+    static final long RENEW_NOTICE_MS=3L*24*60*60*1000;
+    /** Whole days left (at least 1) when the 30-day session ends within three days; 0 otherwise. */
+    static int renewDaysLeft(long sessionEnd,long now){
+        long left=sessionEnd-now;
+        if(sessionEnd<=0||left<=0||left>RENEW_NOTICE_MS)return 0;
+        return (int)Math.max(1,(left+86399999L)/86400000L);
+    }
     static boolean valid(long issued,long lastSeen,long now){
         return issued>0 && now>=issued && now>=lastSeen-300000L && now-issued<SESSION_MS;
     }

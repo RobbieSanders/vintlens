@@ -49,7 +49,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         diagnostics=context.getSharedPreferences("alert_diagnostics",Context.MODE_PRIVATE);
         TimeShiftRecorder.clearMotionStale(context.getCacheDir());
         if(diagnostics.getBoolean("liveActive54",false)){
-            if(options.liveDetectionEngine())options.setText("detectionEngine54","Buffered");
+            if(options.liveDetectionEngine())options.setText("detectionEngine","Buffered");
             diagnostics.edit().putBoolean("liveActive54",false).putString("liveEngine54","Buffered · Previous live session ended without cleanup").putString("liveFallback54","Previous live session ended without cleanup; select Live again to retry").commit();
         }
     }
@@ -132,9 +132,9 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(!blocked.isEmpty()){pause("Paused · "+blocked);return null;}
         String mode=options.localDetectionMode();boolean personMode="AI person".equals(mode);
         String identity=marker+":"+key;
-        String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality52","SD"))?"HD":"SD";
-        boolean night=options.get("aiNight53",false);String zone=options.prefs.getString("aiZone52","Full frame");
-        String confirmation=options.prefs.getString("aiConfirmMode53","Balanced"),framing=options.prefs.getString("aiFraming53","Full view");
+        String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality","SD"))?"HD":"SD";
+        boolean night=options.get("aiNight",false);String zone=options.prefs.getString("aiZone","Full frame");
+        String confirmation=options.prefs.getString("aiConfirmMode","Balanced"),framing=options.prefs.getString("aiFraming","Full view");
         boolean wantLive=options.liveDetectionEngine();
         String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+options.prefs.getString("localMotionSensitivity","Normal")+":"+wantLive+":"+options.localPreviewMode();
         if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest||!config.equals(previousAiConfig)){
@@ -361,7 +361,7 @@ final class LocalMotionMonitor implements AutoCloseable {
     private void fallbackAi(Throwable e){
         String detail=e.getMessage();if(detail==null||detail.isEmpty())detail=e.getClass().getSimpleName();if(detail.length()>200)detail=detail.substring(0,200);
         diagnostics.edit().putString("personRuntimeStatus","AI unavailable: "+detail+" · Basic motion restored").putInt("personCount",0).putLong("personInferenceMs",0).apply();
-        if("AI person".equals(options.localDetectionMode()))options.setText("localDetectionMode50","Basic motion");
+        if("AI person".equals(options.localDetectionMode()))options.setText("localDetectionMode","Basic motion");
         error("AI unavailable · "+detail);decision("AI failed · Basic motion restored");pause("AI failed · Basic motion restored");
     }
     void pause(String reason){

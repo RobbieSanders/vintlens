@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 final class AlertPreferences {
     final SharedPreferences prefs;
     AlertPreferences(Context c){
+        PrefsMigration.run(c);
         prefs=c.getApplicationContext().getSharedPreferences("security_alert_options",Context.MODE_PRIVATE);
         synchronized(AlertPreferences.class){
             if(!prefs.getBoolean("manualPopupMigration23",false))
@@ -49,16 +50,16 @@ final class AlertPreferences {
         java.util.Calendar c=java.util.Calendar.getInstance();
         return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
     }
-    boolean localDetectionEnabled(){return get("localDetectionEnabled51",true);}
-    int localQuietStart(){return prefs.getInt("localQuietStart51",22*60);}
-    int localQuietEnd(){return prefs.getInt("localQuietEnd51",7*60);}
+    boolean localDetectionEnabled(){return get("localDetectionEnabled",true);}
+    int localQuietStart(){return prefs.getInt("localQuietStart",22*60);}
+    int localQuietEnd(){return prefs.getInt("localQuietEnd",7*60);}
     boolean localQuietNow(){
         java.util.Calendar now=java.util.Calendar.getInstance();
-        return get("localQuiet51",false)&&AlertExtras.quiet(now.get(java.util.Calendar.HOUR_OF_DAY)*60+now.get(java.util.Calendar.MINUTE),localQuietStart(),localQuietEnd());
+        return get("localQuietEnabled",false)&&AlertExtras.quiet(now.get(java.util.Calendar.HOUR_OF_DAY)*60+now.get(java.util.Calendar.MINUTE),localQuietStart(),localQuietEnd());
     }
-    boolean liveDetectionEngine(){return "Live".equals(prefs.getString("detectionEngine54","Buffered"));}
-    String localPreviewMode(){String p=prefs.getString("localPreview51","Snapshot");return "Recorded video".equals(p)||"Text only".equals(p)?p:"Snapshot";}
-    String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode50","Basic motion"))?"AI person":"Basic motion";}
+    boolean liveDetectionEngine(){return "Live".equals(prefs.getString("detectionEngine","Buffered"));}
+    String localPreviewMode(){String p=prefs.getString("localPreview","Snapshot");return "Recorded video".equals(p)||"Text only".equals(p)?p:"Snapshot";}
+    String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode","Basic motion"))?"AI person":"Basic motion";}
     static boolean isLocalMotion(VivintClient.Alert a){return a!=null&&a.key.contains(":local-motion:");}
     String localMotionCamera(String session){
         return session!=null&&!session.isEmpty()&&AlertExtras.hash(session).equals(prefs.getString("localMotionSession",""))?prefs.getString("localMotionCamera",""):"";

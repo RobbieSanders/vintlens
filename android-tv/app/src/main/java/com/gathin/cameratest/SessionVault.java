@@ -106,6 +106,19 @@ final class SessionVault {
             synchronized(STORAGE){inventory=null;write(d);}
         }finally{Arrays.fill(verifier,(byte)0);}
     }
+    /** Restarts the 30-day session with fresh tokens after a full sign-in, keeping the PIN and session identity. */
+    long renew(VivintClient client)throws Exception{
+        if(client.refresh()==null||client.refresh().isEmpty())throw new Exception("Vivint did not issue a renewable session. Sign in again.");
+        // NETWORK first: an in-flight use() must not write its older tokens over the renewed ones.
+        synchronized(NETWORK){
+            synchronized(STORAGE){
+                JSONObject d=current();long now=System.currentTimeMillis();
+                d.put("issued",now).put("lastSeen",now).put("access",client.access()).put("refresh",client.refresh()).put("accessUntil",client.accessUntil());
+                inventory=null;write(d);
+                return now+SecurityPolicy.SESSION_MS;
+            }
+        }
+    }
     long checkPin(String pin)throws Exception{
         synchronized(STORAGE){
             JSONObject d=current();long now=System.currentTimeMillis(),until=d.optLong("lockedUntil");
