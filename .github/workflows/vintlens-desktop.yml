@@ -1,0 +1,47 @@
+name: VintLens Desktop
+on:
+  push:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/vintlens-desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.6'
+          cache: false
+      - run: mvn -B -f desktop/pom.xml package
+      - name: Package portable Windows application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest 'https://api.adoptium.net/v3/binary/version/jdk-21.0.13.1%2B2/windows/x64/jre/hotspot/normal/eclipse' -OutFile jre.zip
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/videolan.libvlc.windows/3.0.21/videolan.libvlc.windows.3.0.21.nupkg' -OutFile vlc.zip
+          if ((Get-FileHash jre.zip).Hash -ne 'E15EE1E54A5A3B38027A09CEDFA87BC3348D7DD3CE50866DD3D9671D7FFFC6C1') { throw 'JRE checksum mismatch' }
+          if ((Get-FileHash vlc.zip).Hash -ne '814AC28DE8AB1544E98816388858FBF1FEADD386928742885728959B43C1B0AB') { throw 'VLC checksum mismatch' }
+          python desktop/package.py jre.zip vlc.zip VintLens-Windows-x64.zip
+      - name: Smoke test packaged Windows player
+        shell: pwsh
+        run: |
+          Expand-Archive VintLens-Windows-x64.zip -DestinationPath smoke
+          $root = (Resolve-Path smoke/VintLens).Path
+          $env:PATH = "$root/vlc;$env:PATH"
+          $env:VLC_PLUGIN_PATH = "$root/vlc/plugins"
+          & "$root/runtime/bin/java.exe" "-Djna.library.path=$root/vlc" -jar "$root/VintLens.jar" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw 'Windows player failed to initialize' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VintLens-Windows-x64
+          path: VintLens-Windows-x64.zip
+          compression-level: 0
