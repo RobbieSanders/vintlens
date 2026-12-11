@@ -256,6 +256,15 @@ abstract class CameraScreens extends AuthScreens {
     void start(VivintClient.Camera camera,boolean hd,VLCVideoLayout layout,TextView label){
         start(camera,hd,layout,label,0,false);
     }
+    /** Camera-page history kept across pages for diagnostics and safe reports (last 16 lines). */
+    void liveHistory(String line){
+        SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
+        ArrayList<String> lines=new ArrayList<>(Arrays.asList(d.getString("liveHistory","").split("\n")));
+        lines.removeIf(String::isEmpty);
+        lines.add(android.text.format.DateFormat.format("HH:mm:ss",System.currentTimeMillis())+" "+line);
+        while(lines.size()>16)lines.remove(0);
+        d.edit().putString("liveHistory",String.join("\n",lines)).apply();
+    }
     void reconnect(VivintClient.Camera camera,boolean hd,VLCVideoLayout layout,TextView label,int attempt,boolean audio,int id,Slot slot){
         if(id!=videoGeneration||("single".equals(screen)&&shiftReplay))return;
         final int epoch=liveEpoch;
@@ -264,13 +273,16 @@ abstract class CameraScreens extends AuthScreens {
             slot.close();players.remove(slot);
         }
         boolean single="single".equals(screen);
-        if(attempt>=(single?3:2)){
-            if(single)getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("liveTiming","Live video unavailable after "+(attempt+1)+" attempts").apply();
-            if(!single)reportGridTiming(camera,"Unavailable after "+(attempt+1)+" attempts");
-            label.setText(single?"Video unavailable · Try switching quality":"Unavailable · Open camera to retry");label.setVisibility(View.VISIBLE);return;
-        }
+        if(single)liveHistory(camera.name+" · "+(hd?"HD":"SD")+" · attempt "+(attempt+1)+" ended after "+(SystemClock.elapsedRealtime()-liveAttemptAt)+" ms: "
+            +(slot==null?"player could not start":slot.frames?"video stopped":slot.output?"video output but no frames":"no video output"));
         boolean alternate=camera.streams.stream().anyMatch(s->s.label.startsWith(hd?"SD":"HD"));
-        boolean nextHd=single&&hd&&attempt==1&&alternate?false:hd;
+        if(attempt>=(single?3:2)){
+            if(single){getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("liveTiming","Live video unavailable after "+(attempt+1)+" attempts ("+(hd?"HD":"SD")+")").apply();liveHistory(camera.name+" · "+(hd?"HD":"SD")+" unavailable after "+(attempt+1)+" attempts");}
+            if(!single)reportGridTiming(camera,"Unavailable after "+(attempt+1)+" attempts");
+            label.setText(single?(hd&&alternate?"HD video unavailable right now · Press HD to switch to SD":"Video unavailable · Try switching quality"):"Unavailable · Open camera to retry");label.setVisibility(View.VISIBLE);return;
+        }
+        // The chosen quality never changes on its own (SD unless the viewer picked HD).
+        boolean nextHd=hd;
         label.setText(single?"Reconnecting video · "+(nextHd?"HD":"SD")+"…":"Reconnecting ("+(attempt+2)+"/3)…");label.setVisibility(View.VISIBLE);
         if(!single)reportGridTiming(camera,"Retry "+(attempt+2)+" · "+(SystemClock.elapsedRealtime()-gridOpenedAt)+" ms since dashboard opened");
         ViewGroup container=layout.getParent() instanceof ViewGroup?(ViewGroup)layout.getParent():null;
@@ -364,7 +376,8 @@ abstract class CameraScreens extends AuthScreens {
                             label.setText("Video connected"+(slot.audioReady?" · Audio on":""));
                             liveConnected(camera,hd,attempt,false);return;
                         }
-                        if(now-lastFrame>(slot.frames?12000:attempt==0?7000:12000)){
+                        // HD needs longer on cameras that send full pictures several seconds apart.
+                        if(now-lastFrame>(slot.frames?12000:hd?12000:attempt==0?7000:12000)){
                             reconnect(camera,hd,layout,label,attempt,audio,id,slot);return;
                         }
                         playback.postDelayed(this,slot.frames?2000:250);

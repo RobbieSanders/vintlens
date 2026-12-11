@@ -11,6 +11,8 @@ public class SafeReportTest {
         assertTrue(text.matches("(?s).*Camera \\d: First frame.*"));
         assertTrue(text.contains("[url]"));
         assertTrue(text.contains("[email]"));
+        assertTrue(text.matches("[\\x20-\\x7e\\n\\t]*"));
+        assertTrue(text.contains(" | "));
     }
     @Test public void prefsMigrationPlansRenamesAndPrefixes(){
         Set<String> keys=new HashSet<>(Arrays.asList("detectionEngine54","aiQuality52","enabled"));

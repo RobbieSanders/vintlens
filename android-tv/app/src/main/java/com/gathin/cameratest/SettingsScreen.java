@@ -300,7 +300,7 @@ abstract class SettingsScreen extends ActivityScreens {
         showSettings();
     }
     void renderAbout(){
-        root.addView(text("VintLens · Version 0.56.1",22,WHITE));
+        root.addView(text("VintLens · Version 0.56.2",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

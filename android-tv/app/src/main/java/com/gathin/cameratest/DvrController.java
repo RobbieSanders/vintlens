@@ -112,6 +112,7 @@ abstract class DvrController extends CameraScreens {
                 (frameConfirmed?"First displayed frame observed":"Video output ready (frame timing unavailable)")+
                 ": "+Math.max(0,now-liveOpenedAt)+" ms · Current connection: "+Math.max(0,now-liveAttemptAt)+" ms · "+
                 (hd?"HD":"SD")+" · Attempt "+(attempt+1)+" · Network cache "+(attempt==0?500:1000)+" ms").apply();
+            liveHistory(camera.name+" · "+(hd?"HD":"SD")+" · first picture after "+Math.max(0,now-liveOpenedAt)+" ms (attempt "+(attempt+1)+")");
         }
     }
     void beginTimeShift(VivintClient.Camera camera){

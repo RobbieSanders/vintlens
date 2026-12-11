@@ -73,7 +73,7 @@ abstract class DiagnosticsDialogs extends SettingsScreen {
             .setNeutralButton("Refresh report",(dialog,which)->showNotificationDiagnostics()).show();
     }
     String clipReport(SharedPreferences d){
-        return d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")+"\n\nLocal rewind: "+d.getString("shiftTiming","Not tested")+"\nBuffer: "+d.getString("shiftBuffer","Not tested")+"\n\nLive camera: "+d.getString("liveTiming","Not tested")+"\n\nDashboard cameras:\n"+d.getString("gridTiming","Not tested");
+        return d.getString("clipRequestState","No recording requested yet")+"\n\n"+d.getString("clipTiming","No timing yet")+"\n\nLocal rewind: "+d.getString("shiftTiming","Not tested")+"\nBuffer: "+d.getString("shiftBuffer","Not tested")+"\n\nLive camera: "+d.getString("liveTiming","Not tested")+"\n\nRecent camera pages:\n"+d.getString("liveHistory","None yet")+"\n\nDashboard cameras:\n"+d.getString("gridTiming","Not tested");
     }
     String notificationReport(SharedPreferences d){
         long attempt=d.getLong("lastAttempt",0),success=d.getLong("lastSuccess",0);

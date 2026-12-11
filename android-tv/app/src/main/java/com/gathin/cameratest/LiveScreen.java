@@ -42,6 +42,7 @@ abstract class LiveScreen extends DvrController {
         activeCamera=camera;activeHd=hd;activeAudio=audio;dvrEnabled=enableDvr&&!notificationOnly;controlsHidden=false;
         liveOpenedAt=SystemClock.elapsedRealtime();liveTimingReported=false;
         getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("liveTiming","Connecting to live camera").apply();
+        liveHistory("Opening "+camera.name+" · "+(hd?"HD":"SD")+(enableDvr?" · DVR":""));
         ignoreConfirmUntil=SystemClock.uptimeMillis()+250;
         LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);bar.setPadding(dp(4),dp(4),dp(4),dp(4));bar.setBackground(glass());singleBar=bar;
         Button prev=tool(bar,"‹ Prev",()->stepCamera(-1));prev.setEnabled(!notificationOnly);prev.setFocusable(!notificationOnly);prev.setContentDescription("Previous camera");
