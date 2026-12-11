@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, app, protocol } from 'electron'
-import { ffmpegPath, relayStatus, setRelay, usesRelay } from '../../src/main/media/ffmpeg'
+import { detectHardwareEncoder, ffmpegPath, relayStatus, setRelay, usesRelay } from '../../src/main/media/ffmpeg'
 import { LiveStreamHub } from '../../src/main/media/liveStreams'
 import { MediaRegistry, SCHEME } from '../../src/main/media/registry'
 import { RtspRelay } from '../../src/main/media/rtspRelay'
@@ -48,6 +48,7 @@ function ffmpegCommandLines(): string {
 app.whenReady().then(async () => {
   const relay = new RtspRelay()
   await relay.start()
+  if (process.env.SMOKE_TRANSCODE) log(`conversion encoder: ${(await detectHardwareEncoder()) ?? 'software'}`)
   setRelay(relay)
   const hub = new LiveStreamHub()
   const media = new MediaRegistry(hub)

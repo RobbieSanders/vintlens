@@ -481,6 +481,16 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('diag:put', (_e, key: unknown, value: unknown) => {
     if (!['liveTiming', 'gridTiming', 'shiftTiming', 'shiftBuffer'].includes(String(key)) || typeof value !== 'string') return
     stores.diagnostics.set(String(key), value.slice(0, 2000))
+    // Camera-page history survives opening the next camera (last 16 distinct lines).
+    if (key === 'liveTiming') {
+      const history = stores.diagnostics.str('liveHistory', '').split('\n').filter(Boolean)
+      const stamp = new Date().toLocaleTimeString('en-US', { hour12: false })
+      for (const line of value.split('\n').filter(Boolean)) {
+        if (history.length && history[history.length - 1].slice(9) === line.slice(0, 300)) continue
+        history.push(`${stamp} ${line.slice(0, 300)}`)
+      }
+      stores.diagnostics.set('liveHistory', history.slice(-16).join('\n'))
+    }
   })
   handle('app:version', () => app.getVersion(), 'viewer')
 

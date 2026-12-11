@@ -5,7 +5,7 @@ import { app, screen } from 'electron'
 import type { AlertExtras, AlertPreferences } from './alertPrefs'
 import type { AccessController } from './access'
 import type { AlertService } from './alertService'
-import { ffmpegPath, relayStatus, relayTrace } from './media/ffmpeg'
+import { encoderStatus, ffmpegPath, relayStatus, relayTrace } from './media/ffmpeg'
 import type { AppSession } from './session'
 import type { Stores } from './store'
 import type { SessionVault } from './vault'
@@ -48,7 +48,7 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
     `Windows: ${osVersion()} (build ${release()}, ${process.arch})`,
     `CPU: ${cpu[0]?.model?.trim() ?? 'Unknown'} · ${cpu.length} logical cores · RAM ${gib(totalmem())} total, ${gib(freemem())} free`,
     `Displays: ${screen.getAllDisplays().length} · primary ${primary.size.width}x${primary.size.height} @ ${primary.scaleFactor}x`,
-    `Video decoding: H.264 ${d.renderer.h264 ? 'supported' : 'unknown'} · HEVC ${d.renderer.hevc ? 'supported' : 'not supported'} · compatibility mode ${yes(stores.app.bool('transcodeVideo', false))}`,
+    `Video decoding: H.264 ${d.renderer.h264 ? 'supported' : 'unknown'} · HEVC ${d.renderer.hevc ? 'supported' : 'not supported'} · compatibility mode ${yes(stores.app.bool('transcodeVideo', false))} · conversion encoder ${encoderStatus()}`,
     `FFmpeg build: ${trimmed ? 'VintLens trimmed (LGPL)' : 'ffmpeg-static (GPL)'}`,
     `Camera password relay: ${relayStatus()}`,
     '',

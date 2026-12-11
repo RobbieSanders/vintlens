@@ -161,7 +161,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
           outputAt = performance.now()
           if (!frames) latest.current.onLabel('Waiting for video…', true)
         }
-      }, single ? 1.2 : 2)
+        // Converted video arrives in bursts; a tight live-latency limit would keep skipping ahead.
+      }, transcode ? 3 : single ? 1.2 : 2)
       player = mse
       element.muted = !props.audio
       element.volume = props.audio ? 1 : 0

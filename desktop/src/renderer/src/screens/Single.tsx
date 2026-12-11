@@ -43,7 +43,7 @@ export function Single(props: Props): React.JSX.Element {
   const floating = bool(app.prefs.security, 'floatingControls', false)
   const retention = status?.retentionMinutes ?? 5
 
-  useEffect(() => { void api.putDiagnostic('liveTiming', 'Connecting to live camera') }, [])
+  useEffect(() => { void api.putDiagnostic('liveTiming', `Opening ${camera.name} · ${props.hd ? 'HD' : 'SD'}`) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const stopDvr = useCallback(() => {
     detach.current?.(); detach.current = null

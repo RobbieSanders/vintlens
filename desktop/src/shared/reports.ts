@@ -48,7 +48,7 @@ export function notificationReport(d: DiagnosticsSnapshot): string {
 
 export function clipReport(d: DiagnosticsSnapshot): string {
   return `${v(d, 'clipRequestState', 'No recording requested yet')}\n\n${v(d, 'clipTiming', 'No timing yet')}\n\nLocal rewind: ${v(d, 'shiftTiming', 'Not tested')}\nBuffer: ${v(d, 'shiftBuffer', 'Not tested')}`
-    + `\n\nLive camera: ${v(d, 'liveTiming', 'Not tested')}\n\nDashboard cameras:\n${v(d, 'gridTiming', 'Not tested')}`
+    + `\n\nLive camera: ${v(d, 'liveTiming', 'Not tested')}\n\nRecent camera pages:\n${v(d, 'liveHistory', 'None yet')}\n\nDashboard cameras:\n${v(d, 'gridTiming', 'Not tested')}`
 }
 
 export function engineReport(d: DiagnosticsSnapshot, live: boolean): string {

@@ -79,8 +79,41 @@ function availableEncoders(): Set<string> {
   return encoders
 }
 
-/** H.264 encoder for compatibility mode: x264 when present (GPL build), else Windows Media Foundation. */
+// Hardware H.264 encoder that actually works on this PC (driver present), found once in the
+// background at startup: NVIDIA NVENC, then AMD AMF, then Intel Quick Sync.
+let hardwareEncoder: string | null = null
+const HARDWARE_ARGS: Record<string, string[]> = {
+  h264_nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'll', '-zerolatency', '1', '-rc', 'cbr', '-b:v', '8M'],
+  h264_amf: ['-c:v', 'h264_amf', '-usage', 'lowlatency', '-b:v', '8M'],
+  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-low_power', '1', '-b:v', '8M']
+}
+export async function detectHardwareEncoder(): Promise<string | null> {
+  for (const name of Object.keys(HARDWARE_ARGS)) {
+    if (!availableEncoders().has(name)) continue
+    const ok = await new Promise<boolean>(resolve => {
+      const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-frames:v', '15',
+        '-pix_fmt', 'nv12', ...HARDWARE_ARGS[name], '-f', 'null', '-'], { stdio: 'ignore', windowsHide: true })
+      const timer = setTimeout(() => { p.kill(); resolve(false) }, 8000)
+      p.on('exit', code => { clearTimeout(timer); resolve(code === 0) })
+      p.on('error', () => { clearTimeout(timer); resolve(false) })
+    })
+    if (ok) { hardwareEncoder = name; return name }
+  }
+  return null
+}
+export function encoderStatus(): string { return hardwareEncoder ? `${hardwareEncoder} (hardware)` : availableEncoders().has('libx264') ? 'libx264 (software)' : 'h264_mf' }
+
+/**
+ * H.264 encoder for compatibility mode. Live conversion prefers a working hardware encoder,
+ * caps the picture at 1920 pixels wide and never uses B-frames; otherwise x264 (GPL build) or
+ * Windows Media Foundation.
+ */
 export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
+  if (purpose === 'live') {
+    const scale = ['-vf', "scale='min(1920,iw)':-2", '-g', '30', '-bf', '0']
+    if (hardwareEncoder) return [...HARDWARE_ARGS[hardwareEncoder], '-pix_fmt', 'nv12', ...scale]
+    if (availableEncoders().has('libx264')) return ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', ...scale]
+  }
   if (availableEncoders().has('libx264')) {
     return purpose === 'live'
       ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30', '-bf', '0']
