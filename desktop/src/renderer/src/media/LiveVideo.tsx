@@ -133,12 +133,28 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       decodedTried = true
       element.style.display = 'none'; canvasEl.style.display = 'block'
       let frames = false, lastFrame = performance.now()
+      // Smoothness over the first 3 s of pictures (same rule as the background HD check); a freeze
+      // over 1 s decides at once.
+      let firstShown = 0, shown = 0, maxGap = 0, judged = false
+      const judge = (now: number): void => {
+        if (judged || !props.hd || !firstShown) return
+        const frozen = maxGap > 1000
+        if (!frozen && now - firstShown < 3000) return
+        judged = true
+        const fps = shown / Math.max(1, (now - firstShown) / 1000)
+        if (!frozen && fps >= 8 && maxGap <= 750) return
+        record(`HD too choppy in TV-style playback (${fps.toFixed(1)} pictures/s, longest pause ${Math.round(maxGap)} ms); HD hidden for this camera`)
+        void api.streamHdUnavailable(props.camera.key).then(view => { if (view && !disposed) latest.current.onHdUnavailable?.(view) }, () => {})
+      }
       const raw = new RawPlayer(canvasEl, url, {
         failed: () => { noteError(id, attempt); reconnect(attempt) },
         ended: () => { noteError(id, attempt); reconnect(attempt) },
         ready: () => { if (!frames) latest.current.onLabel('Waiting for video…', true) },
         frame: () => {
-          lastFrame = performance.now()
+          const now = performance.now()
+          if (firstShown) { shown++; maxGap = Math.max(maxGap, now - lastFrame) } else firstShown = now
+          lastFrame = now
+          judge(now)
           if (frames) return
           frames = true
           mainShown = true
@@ -156,6 +172,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       const monitor = (): void => {
         if (disposed || player !== raw) return
         const now = performance.now()
+        // A long freeze also counts against smoothness.
+        if (frames) { maxGap = Math.max(maxGap, now - lastFrame); judge(now) }
         if (now - lastFrame > (frames ? 12000 : 15000)) {
           if (!frames) record(`Attempt ${attempt + 1} (${quality}, TV-style): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${raw.info()}`)
           reconnect(attempt)

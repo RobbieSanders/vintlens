@@ -152,7 +152,9 @@ export function rtspUrl(stream: Stream): string {
 //    keyframes), so it is converted to standard H.264.
 // Streams are keyed by a hash of address and user name; no address is stored.
 export type HdStatus = 'ok' | 'decode' | 'unavailable'
-export interface StreamFix { long?: boolean; probe?: number; convert?: boolean; hd?: HdStatus; at: number }
+export interface StreamFix { long?: boolean; probe?: number; convert?: boolean; hd?: HdStatus; hdv?: number; at: number }
+// Raised when the HD rules change, so older results are checked again (2: must be smooth).
+const HD_RULES = 2
 let fixes: Record<string, StreamFix> = {}
 let saveFixes: (value: Record<string, StreamFix>) => void = () => {}
 const FIX_DAYS = 30
@@ -183,9 +185,9 @@ export function needsConversion(stream: Stream): boolean { return !!fixes[fixKey
 export function markConversion(stream: Stream): void { updateFix(stream, { convert: true }, 'cannot be shown directly; converted') }
 export function clearStreamFixes(): void { fixes = {}; saveFixes(fixes) }
 /** Result of the background HD check (or of HD failing every way when someone tried it). */
-export function hdStatus(stream: Stream): HdStatus | undefined { return fixes[fixKey(stream)]?.hd }
+export function hdStatus(stream: Stream): HdStatus | undefined { const f = fixes[fixKey(stream)]; return f?.hdv === HD_RULES ? f.hd : undefined }
 export function setHdStatus(stream: Stream, status: HdStatus): void {
-  updateFix(stream, status === 'decode' ? { hd: status, convert: true } : { hd: status },
+  updateFix(stream, status === 'decode' ? { hd: status, hdv: HD_RULES, convert: true } : { hd: status, hdv: HD_RULES, convert: status === 'unavailable' ? undefined : false },
     status === 'ok' ? 'plays normally' : status === 'decode' ? 'needs TV-style playback' : 'does not work; HD hidden for this camera')
 }
 export function streamFixSummary(): string {

@@ -8,10 +8,12 @@ import { fragmentStartsWithKeyframe } from './liveStreams'
 
 // Cameras send a complete picture every 1-4 s normally; 12 s leaves room for slow ones.
 const COPY_MS = 12000
-// TV-style check: first picture within 10 s, then at least 3 pictures per second for 6 s.
+// TV-style check: first picture within 10 s, then smooth pictures for 3 s.
 const DECODE_MS = 10000
-const WINDOW_MS = 6000
-const MIN_FPS = 3
+const WINDOW_MS = 3000
+// Smooth, not just playing: at least 8 pictures per second and no pause longer than 0.75 s.
+export const MIN_FPS = 8
+export const MAX_GAP_MS = 750
 
 export interface HdCheck { result: Promise<HdStatus | null>; cancel(): void }
 
@@ -64,19 +66,22 @@ function decodeCheck(stream: Stream, cancelled: () => boolean): { result: Promis
   const args = [...rtspInput(stream, { lowLatency: false, hardware: true }), '-map', '0:v:0', '-an',
     '-vf', "scale='min(640,iw)':-2", '-pix_fmt', 'yuv420p', '-f', 'yuv4mpegpipe', 'pipe:1']
   const process = new FfmpegProcess(args, { stdout: true })
-  // Smooth enough to watch: at least MIN_FPS pictures per second over WINDOW_MS after the first.
-  let frames = 0, firstAt = 0, settled = false
+  // Smooth enough to watch: MIN_FPS pictures per second and no gap over MAX_GAP_MS, for WINDOW_MS.
+  let frames = 0, firstAt = 0, lastAt = 0, maxGap = 0, settled = false
   let resolve!: (v: boolean | null) => void
   const result = new Promise<boolean | null>(r => { resolve = r })
   const finish = (v: boolean | null): void => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(window); process.kill(); resolve(cancelled() ? null : v) }
   let window: NodeJS.Timeout | undefined
-  const enough = (): boolean => frames >= MIN_FPS * (WINDOW_MS / 1000)
+  const enough = (): boolean => frames >= MIN_FPS * (WINDOW_MS / 1000) && maxGap <= MAX_GAP_MS
   const timer = setTimeout(() => finish(false), DECODE_MS)
   process.child.stdout!.on('data', (chunk: Buffer) => {
     // Each picture starts with "FRAME"; counting markers is enough for a check.
     for (let i = chunk.indexOf('FRAME'); i >= 0; i = chunk.indexOf('FRAME', i + 5)) {
-      if (!firstAt) { firstAt = Date.now(); clearTimeout(timer); window = setTimeout(() => finish(enough()), WINDOW_MS); continue }
+      const now = Date.now()
+      if (!firstAt) { firstAt = lastAt = now; clearTimeout(timer); window = setTimeout(() => finish(enough()), WINDOW_MS); continue }
+      maxGap = Math.max(maxGap, now - lastAt); lastAt = now
       frames++
+      if (maxGap > 1000) { finish(false); return }
     }
   })
   process.onExit(() => finish(firstAt > 0 && enough()))

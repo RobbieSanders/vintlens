@@ -369,10 +369,26 @@ abstract class CameraScreens extends AuthScreens {
                 playback.postDelayed(new Runnable(){
                     long previous=-1;
                     long lastFrame=began;
+                    // HD smoothness: 3 s after the first picture, at least 8 pictures/s and no freeze over 1 s.
+                    long firstAt=0,firstCount=0,maxGap=0;boolean judged=!hd;
                     @Override public void run(){
                         if(id!=videoGeneration||slot.closed)return;
                         long displayed=displayedPictures(slot);
                         long now=SystemClock.uptimeMillis();
+                        if(slot.frames&&!judged){
+                            maxGap=Math.max(maxGap,now-lastFrame);
+                            if(firstAt==0){firstAt=now;firstCount=Math.max(0,displayed);}
+                            if(maxGap>1000||now-firstAt>=3000){
+                                judged=true;
+                                double fps=(Math.max(0,displayed)-firstCount)/Math.max(1.0,(now-firstAt)/1000.0);
+                                if(maxGap>1000||fps<8){
+                                    liveHistory(camera.name+" · HD too choppy ("+String.format(java.util.Locale.US,"%.1f",fps)+" pictures/s); HD hidden for this camera");
+                                    markHdUnavailable(camera);
+                                    Toast.makeText(CameraScreens.this,"HD is too choppy on this camera. Showing SD.",Toast.LENGTH_LONG).show();
+                                    showSingle(camera,false,audio,false);return;
+                                }
+                            }
+                        }
                         if(displayed>0&&displayed!=previous){
                             lastFrame=now;
                             if(!slot.frames){slot.frames=true;liveConnected(camera,hd,attempt,true);}
@@ -389,7 +405,7 @@ abstract class CameraScreens extends AuthScreens {
                         if(now-lastFrame>(slot.frames?12000:hd?12000:attempt==0?7000:12000)){
                             reconnect(camera,hd,layout,label,attempt,audio,id,slot);return;
                         }
-                        playback.postDelayed(this,slot.frames?2000:250);
+                        playback.postDelayed(this,slot.frames&&judged?2000:250);
                     }
                 },250);
             }else playback.postDelayed(new Runnable(){

@@ -18,9 +18,9 @@ const server = spawn(join(tools, 'mediamtx.exe'), [join(tools, 'mediamtx.yml')],
 await sleep(1500)
 const publish = (path, extra, rate = 15) => spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `testsrc=size=1280x720:rate=${rate}`,
   '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '30', ...extra, '-f', 'rtsp', '-rtsp_transport', 'tcp', `rtsp://127.0.0.1:8554/${path}`], { stdio: 'ignore' })
-const pubs = [publish('normal', []), publish('intra', ['-x264-params', 'intra-refresh=1:keyint=30']), publish('choppy', ['-x264-params', 'intra-refresh=1:keyint=30'], 2)]
+const pubs = [publish('normal', []), publish('intra', ['-x264-params', 'intra-refresh=1:keyint=30']), publish('choppy', ['-x264-params', 'intra-refresh=1:keyint=30'], 2), publish('jerky', ['-x264-params', 'intra-refresh=1:keyint=30'], 5)]
 await sleep(3000)
-for (const path of ['normal', 'intra', 'choppy', 'dead']) {
+for (const path of ['normal', 'intra', 'jerky', 'choppy', 'dead']) {
   const started = Date.now()
   const status = await checkHdStream({ label: 'HD', address: `rtsp://127.0.0.1:8554/${path}`, username: '', password: '' }).result
   console.log(`${path}: ${status} after ${Date.now() - started} ms`)
