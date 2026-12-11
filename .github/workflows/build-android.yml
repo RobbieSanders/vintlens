@@ -7,7 +7,7 @@ on:
       - 'android-tv/**'
       - '.github/workflows/build-android.yml'
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
