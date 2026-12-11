@@ -22,9 +22,6 @@ const LINGER_MS = 10000
 // automatically when a camera refuses a session (RTSP 453/503) through the relay.
 const DEFAULT_PER_HOST = 5
 const MIN_PER_HOST = 2
-// A connection that has produced no video after this long while idle warm connections share
-// its host may be waiting for a free session: those idle connections are released.
-const STALL_MS = 4000
 // The "keep connected" camera is refreshed by the main window every few seconds while it is
 // visible and unlocked; without refreshes it closes after this long.
 const KEEP_MS = 20000
@@ -62,6 +59,8 @@ interface Source {
   startedAt: number
   initAt: number
   videoAt: number
+  /** Set when the app closes the connection itself (not a camera or relay failure). */
+  stopping: boolean
 }
 
 /** True when the first sample of the fragment's first track is a sync (key) frame. */
@@ -144,7 +143,10 @@ export class LiveStreamHub {
   }
 
   /** Stops idle warm connections that could make a new connection to this camera wait. */
-  private makeRoom(stream: Stream, keep: string): void {
+  private makeRoom(stream: Stream, keep: string, camera: string): void {
+    // Vivint cameras refuse or stall a second quality while one is open (HD next to SD
+    // fails with "Error opening output files"), so other qualities of this camera close first.
+    if (camera) for (const s of [...this.sources.values()]) if (s.key !== keep && s.camera === camera && !s.consumers.size) this.stopSource(s)
     this.trim(hostOf(stream), keep, this.limitFor(hostOf(stream)))
   }
 
@@ -184,7 +186,7 @@ export class LiveStreamHub {
   }
 
   private spawn(stream: Stream, options: LiveOptions, key: string, camera: string): Source {
-    this.makeRoom(stream, key)
+    this.makeRoom(stream, key, camera)
     const args = [...rtspInput(stream, { lowLatency: options.lowLatency, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
     if (options.transcode) args.push(...videoEncoderArgs('live'))
     else args.push('-c:v', 'copy')
@@ -194,23 +196,16 @@ export class LiveStreamHub {
     const source: Source = {
       key, process: new FfmpegProcess(args, { stdout: true }), pending: Buffer.alloc(0), init: [], initDone: false, moof: null,
       gop: [], gopBytes: 0, consumers: new Set(), linger: null, exited: false,
-      host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0
+      host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0, stopping: false
     }
     source.process.child.stdout!.on('data', (chunk: Buffer) => this.ingest(source, chunk))
-    const stall = setTimeout(() => {
-      if (source.exited || source.videoAt) return
-      const idle = [...this.sources.values()].filter(s => s.host === source.host && s !== source && !s.consumers.size)
-      if (!idle.length) return
-      this.note(`slow start with ${idle.length} warm connection(s) open; released them`)
-      for (const s of idle) this.stopSource(s)
-    }, STALL_MS)
-    source.process.onExit(() => clearTimeout(stall))
     const relayed = usesRelay(stream)
     source.process.onExit(() => {
       source.exited = true
       const error = source.process.lastError() || 'camera connection ended'
-      // A relayed connection that never produced video falls back to a direct connection.
-      if (relayed && !source.initDone) markDirect(hostOf(stream), `no video through relay (${error})`)
+      // A relayed connection that failed by itself before producing video falls back to a
+      // direct connection. Connections the app closed on purpose say nothing about the relay.
+      if (relayed && !source.initDone && !source.stopping) markDirect(hostOf(stream), `no video through relay (${error})`)
       for (const consumer of source.consumers) this.remember(consumer.id, error)
       if (this.sources.get(key) === source) this.sources.delete(key)
       if (source.linger) clearTimeout(source.linger)
@@ -307,7 +302,9 @@ export class LiveStreamHub {
       return
     }
     // Speculative prewarming only uses a free session; it never closes another connection
-    // (the keep-connected camera may replace an idle one).
+    // (the keep-connected camera may replace an idle one), and never opens a second quality
+    // of a camera that is already connected.
+    if (camera && [...this.sources.values()].some(s => s.camera === camera && !s.exited)) return
     const open = [...this.sources.values()].filter(s => s.host === host && !s.exited)
     if (open.length >= this.limitFor(host) && (!keep || !open.some(s => !s.consumers.size))) return
     const id = this.open(stream, options, owner, camera)
@@ -356,6 +353,7 @@ export class LiveStreamHub {
   private stopSource(source: Source): void {
     if (source.linger) { clearTimeout(source.linger); source.linger = null }
     if (this.sources.get(source.key) === source) this.sources.delete(source.key)
+    source.stopping = true
     source.process.kill()
   }
 

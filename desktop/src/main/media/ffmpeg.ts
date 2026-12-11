@@ -31,6 +31,7 @@ function note(line: string): void {
 }
 export function relayTrace(): string { return trace.length ? trace.join('\n') : 'No relay activity yet' }
 
+let relayRestarting = false
 export function setRelay(value: RtspRelay | null): void {
   relay = value
   if (!value) return
@@ -94,6 +95,12 @@ export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
  * credentials are embedded in the URL (VLC :rtsp-user / :rtsp-pwd equivalent).
  */
 export function rtspUrl(stream: Stream): string {
+  // A stopped relay is restarted in the background; this connection goes direct meanwhile.
+  if (relay && !relay.ready && !relayRestarting) {
+    relayRestarting = true
+    note('relay was stopped; restarting')
+    relay.start().catch(() => note('relay restart failed')).finally(() => { relayRestarting = false })
+  }
   if (relay && usesRelay(stream)) return relay.register(stream)
   const url = new URL(stream.address)
   url.username = stream.username
@@ -147,10 +154,11 @@ export class FfmpegProcess {
     else this.exitListeners.push(listener)
   }
 
-  /** Last FFmpeg error line with any credentials or addresses removed. */
+  /** Last FFmpeg error lines (up to three, newest last) with any credentials or addresses removed. */
   lastError(): string {
-    const line = this.stderrTail.trim().split(/\r?\n/).filter(Boolean).pop() ?? ''
-    return line.replace(/rtsp:\/\/\S+/gi, 'rtsp://…').replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '…').slice(0, 160)
+    const lines = [...new Set(this.stderrTail.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean))].slice(-3)
+    return lines.join(' / ').replace(/rtsp:\/\/\S+/gi, 'rtsp://…').replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '…')
+      .replace(/ @ 0x?[0-9a-f]+\]/gi, ']').slice(0, 320)
   }
 
   kill(): void {

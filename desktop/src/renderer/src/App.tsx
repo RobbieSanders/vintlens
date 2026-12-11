@@ -10,6 +10,7 @@ import { Settings } from './screens/settings/Settings'
 import { NotificationSetup } from './screens/settings/NotificationSetup'
 import { Renew } from './screens/Renew'
 import { Progress, Heading } from './components/ui'
+import { clearStills } from './media/LiveVideo'
 
 const EMPTY_PREFS: PrefsSnapshot = { alerts: {}, security: {}, layout: {}, app: {} }
 
@@ -65,6 +66,7 @@ export function App(): React.JSX.Element {
 
   const entry = useCallback((text: string) => {
     const gen = ++generation.current
+    clearStills()
     setOverview(null); setOverviewAt(0); setNotificationOnly(false)
     go({ name: 'loading', message: 'Opening your cameras…' })
     api.entry(text).then(result => { if (gen === generation.current) applyEntry(result) },
@@ -74,6 +76,7 @@ export function App(): React.JSX.Element {
   // The main process answers with access:expired, which re-enters the PIN flow.
   const lock = useCallback((text: string) => {
     generation.current++
+    clearStills()
     go({ name: 'loading', message: '' })
     api.lock(text).catch(() => entry(text))
   }, [entry, go])
@@ -86,11 +89,12 @@ export function App(): React.JSX.Element {
       api.on('access:expired', payload => {
         const p = payload as { message: string; exit: boolean }
         generation.current++
+        clearStills()
         setNotificationOnly(false)
         if (p.exit) go({ name: 'blank' })
         else entry(p.message)
       }),
-      api.on('access:suspended', () => { generation.current++; setNotificationOnly(false); go({ name: 'blank' }) }),
+      api.on('access:suspended', () => { generation.current++; clearStills(); setNotificationOnly(false); go({ name: 'blank' }) }),
       api.on('access:resume', () => { if (screenRef.current.name === 'blank') entry('') }),
       api.on('access:notification-entry', () => entry('')),
       api.on('access:renew-prompt', () => { if (!['blank', 'loading', 'login', 'pin', 'mfa', 'enroll'].includes(screenRef.current.name)) go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' }) }),

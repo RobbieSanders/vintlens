@@ -17,6 +17,22 @@ export interface LiveVideoProps {
   onFirstFrame?: (detail: { hd: boolean; attempt: number; confirmed: boolean; attemptMs: number; source: string }) => void
 }
 
+// Last displayed picture per camera, shown instantly while live video starts. Memory only;
+// cleared whenever camera access ends (lock, sleep, sign-out, window hidden).
+const stills = new Map<string, string>()
+export function clearStills(): void { stills.clear() }
+function rememberStill(key: string, video: HTMLVideoElement): void {
+  if (!video.videoWidth || video.readyState < 2) return
+  try {
+    const scale = Math.min(1, 960 / video.videoWidth)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale)
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+    stills.set(key, canvas.toDataURL('image/jpeg', 0.75))
+    if (stills.size > 24) stills.delete(stills.keys().next().value!)
+  } catch { /* frame unavailable */ }
+}
+
 type FrameVideo = HTMLVideoElement & { requestVideoFrameCallback?: (callback: () => void) => number }
 
 /** Calls `callback` when the element presents its next video frame (falls back to `playing`). */
@@ -34,12 +50,12 @@ function onNextFrame(element: HTMLVideoElement, callback: () => void): () => voi
 
 /**
  * Live camera tile/page player with the TV app's bounded reconnect behaviour.
- * The quality never changes on its own: HD stays HD across retries. When HD is requested
- * and the camera's SD stream is already connected, SD is shown until HD's first frame.
+ * The quality never changes on its own: HD stays HD across retries. The camera's last
+ * picture (kept in memory only, cleared on lock) is shown until the first live frame.
  */
 export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
   const video = useRef<HTMLVideoElement>(null)
-  const preview = useRef<HTMLVideoElement>(null)
+  const still = useRef<HTMLImageElement>(null)
   const latest = useRef(props)
   latest.current = props
 
@@ -55,37 +71,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     let cancelFrame: (() => void) | null = null
     const later = (fn: () => void, ms: number): void => { timers.push(window.setTimeout(fn, ms)) }
     const clearTimers = (): void => { timers.forEach(t => window.clearTimeout(t)); timers = [] }
-
-    // ---- SD stand-in while HD connects (only when SD is already connected) ----
-    let previewPlayer: MsePlayer | null = null
-    let previewId: string | null = null
-    let cancelPreviewFrame: (() => void) | null = null
-    const stopPreview = (): void => {
-      cancelPreviewFrame?.(); cancelPreviewFrame = null
-      previewPlayer?.stop(); previewPlayer = null
-      if (previewId) void api.closeStream(previewId)
-      previewId = null
-      if (preview.current) preview.current.style.visibility = 'hidden'
-    }
-    const startPreview = async (): Promise<void> => {
-      const p = latest.current, target = preview.current
-      if (!single || !p.hd || !p.camera.qualities.includes('SD') || !target) return
-      try {
-        if (!(await api.streamIsOpen(p.camera.key, false, p.transcode)) || disposed || mainShown) return
-        const handle = await api.openStream({ cameraKey: p.camera.key, hd: false, audio: false, transcode: p.transcode, lowLatency: true, purpose: 'single' })
-        if (disposed || mainShown) { void api.closeStream(handle.id); return }
-        previewId = handle.id
-        target.muted = true
-        const mse = new MsePlayer(target, handle.url, { unsupported: stopPreview, failed: stopPreview, ended: stopPreview, ready: () => {} }, 1.2)
-        previewPlayer = mse
-        mse.start()
-        cancelPreviewFrame = onNextFrame(target, () => {
-          if (disposed || mainShown || previewPlayer !== mse) return
-          target.style.visibility = 'visible'
-          latest.current.onLabel('Showing SD while HD connects…', true)
-        })
-      } catch { stopPreview() }
-    }
+    const hideStill = (): void => { if (still.current) still.current.style.display = 'none' }
+    if (still.current) still.current.style.display = stills.has(props.camera.key) ? 'block' : 'none'
 
     const teardown = (): void => {
       clearTimers()
@@ -109,13 +96,12 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       teardown()
       const p = latest.current
       if (attempt >= (single ? 3 : 2)) {
-        stopPreview()
         if (single) void api.putDiagnostic('liveTiming', `Live video unavailable after ${attempt + 1} attempts (${quality})`)
         else p.onTiming?.(`Unavailable after ${attempt + 1} attempts`)
         p.onLabel(single ? (p.hd && p.camera.qualities.includes('SD') ? 'HD video unavailable right now · Press HD to switch to SD, or More › Reconnect' : 'Video unavailable · More › Reconnect') : 'Unavailable · Open camera to retry', true)
         return
       }
-      if (!previewPlayer) p.onLabel(single ? `Reconnecting video · ${quality}…` : `Reconnecting (${attempt + 2}/3)…`, true)
+      p.onLabel(single ? `Reconnecting video · ${quality}…` : `Reconnecting (${attempt + 2}/3)…`, true)
       if (!single) p.onTiming?.(`Retry ${attempt + 2}`)
       later(() => { if (!disposed) void start(attempt + 1) }, single ? 350 : 500)
     }
@@ -132,7 +118,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         if (disposed) return
         const text = e instanceof Error ? e.message : ''
         if (text.includes('PIN authorization')) return
-        if (text === 'Unavailable') { stopPreview(); latest.current.onLabel(single ? `${props.camera.name} · Unavailable` : 'Unavailable', true); latest.current.onTiming?.('No compatible stream'); return }
+        if (text === 'Unavailable') { latest.current.onLabel(single ? `${props.camera.name} · Unavailable` : 'Unavailable', true); latest.current.onTiming?.('No compatible stream'); return }
         reconnect(attempt)
         return
       }
@@ -150,7 +136,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         lastFrame = performance.now()
         const attemptMs = Math.round(lastFrame - attemptStarted)
         mainShown = true
-        stopPreview()
+        hideStill()
         liveLabel()
         void api.streamTiming(id).then(source => source, () => '').then(source => {
           if (!disposed) latest.current.onFirstFrame?.({ hd, attempt, confirmed, attemptMs, source })
@@ -161,13 +147,13 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
           if (disposed) return
           teardown()
           if (!transcode) { latest.current.onNeedTranscode(); latest.current.onLabel('Switching to video compatibility mode…', true); later(() => start(attempt, true), 200) }
-          else { stopPreview(); latest.current.onLabel(single ? 'Video format not supported on this computer' : 'Unsupported video', true) }
+          else latest.current.onLabel(single ? 'Video format not supported on this computer' : 'Unsupported video', true)
         },
         failed: () => { noteError(id, attempt); reconnect(attempt) },
         ended: () => { noteError(id, attempt); reconnect(attempt) },
         ready: () => {
           output = true
-          if (!frames && !previewPlayer) latest.current.onLabel('Waiting for video…', true)
+          if (!frames) latest.current.onLabel('Waiting for video…', true)
         }
       }, single ? 1.2 : 2)
       player = mse
@@ -204,21 +190,21 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     }
 
     latest.current.onLabel('Connecting…', true)
-    void startPreview()
     const initial = window.setTimeout(() => { void start(0) }, props.delayMs ?? 0)
     return () => {
       disposed = true
       window.clearTimeout(initial)
+      // The last picture is shown instantly the next time this camera opens.
+      if (mainShown) rememberStill(props.camera.key, element)
       teardown()
-      stopPreview()
     }
     // A new connection is made whenever the camera, quality or audio choice changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.camera.key, props.hd, props.audio, props.mode])
 
+  const picture = stills.get(props.camera.key)
   return <>
     <video ref={video} className="live-video" autoPlay playsInline muted={!props.audio} disablePictureInPicture />
-    {props.mode === 'single' && props.hd &&
-      <video ref={preview} className="live-video live-preview" autoPlay playsInline muted disablePictureInPicture style={{ visibility: 'hidden' }} />}
+    <img ref={still} className="live-video live-still" alt="" src={picture} style={{ display: picture ? 'block' : 'none' }} />
   </>
 }

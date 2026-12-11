@@ -61,6 +61,14 @@ What won't help: the trimmed FFmpeg build (smaller download only), a different p
 - **#5:** safe reports show, for each camera, whether it used a warm connection or a new one (with stream-ready and first-video times), plus a "LIVE CONNECTIONS" section.
 - **#6 (partial):** dashboard stagger reduced to 25 ms per tile.
 
+## Corrected in 0.56.6 (from the owner's 0.56.5 report)
+
+- **The SD stand-in broke HD.** These cameras refuse or stall HD while the same camera's SD stream is open (FFmpeg: "Error opening output files: Invalid argument"). The stand-in is removed, and other qualities of a camera close before a new one opens again (as in 0.56.3/0.56.4). Instead, the **last picture** of each camera (memory only, cleared on lock) is shown instantly until live video starts. Prewarming never opens a second quality of a connected camera.
+- **The relay was being switched off by mistake.** Connections closed on purpose before their first frame were counted as relay failures. Because every camera shares the panel's address, one such close moved all cameras to slower direct connections. Only real failures count now. A stopped relay restarts by itself, and shutdown cleanup runs in `will-quit` instead of the cancellable `before-quit`.
+- **The 4-second "slow start" release is removed.** Cold starts of 3–6 s are normal for these cameras, so it kept closing useful warm connections.
+- **Dashboard stagger is back to 100 ms.**
+- FFmpeg errors in reports now include the last three lines.
+
 Still open: #4 (keep every dashboard stream warm on camera pages once the limit is known), #6 probe tuning, #7 last-frame stills.
 
 ## How to verify each change

@@ -275,8 +275,10 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', () => { if (powerMonitor.getSystemIdleState(1) !== 'locked') wake() })
 
   app.on('second-instance', () => showMain())
-  app.on('before-quit', () => {
-    quitting = true
+  // before-quit can be cancelled (a window may keep the app in the tray), so shutdown cleanup
+  // runs in will-quit, which only fires when the app really exits.
+  app.on('before-quit', () => { quitting = true })
+  app.on('will-quit', () => {
     alerts.dispose()
     live.closeAll()
     releaseMainMedia()

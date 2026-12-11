@@ -113,7 +113,7 @@ button, input, select { font: inherit; }
 .tile .name { height: 28px; display: flex; align-items: center; padding: 0 9px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile.empty { align-items: center; justify-content: center; color: var(--muted); cursor: default; }
 .live-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-.live-preview { pointer-events: none; }
+.live-still { pointer-events: none; }
 .caption { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; background: rgba(12, 22, 32, .6); padding: 6px; font-size: 13px; pointer-events: none; }
 .stage { flex: 1; position: relative; background: #000; border-radius: var(--radius); overflow: hidden; min-height: 0; }
 .stage.floating .controls { position: absolute; left: 12px; right: 12px; bottom: 12px; }

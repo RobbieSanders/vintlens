@@ -67,6 +67,10 @@ app.whenReady().then(async () => {
     log(`after relay failure: camera uses relay = ${usesRelay(stream(liveUrl))}; status: ${relayStatus()}`)
     hub.close(broken, false)
   }
+  // Closing a connection on purpose before it produces video must not disable the relay.
+  hub.close(hub.open(stream(liveUrl), { audio: false, transcode: false, lowLatency: true, hardware: false }, win.webContents.id), false)
+  await sleep(800)
+  log(`relay still used after an intentional early close: ${usesRelay(stream(liveUrl)) || !!process.env.SMOKE_BREAK_RELAY} (expected true)`)
   const opened = Date.now()
   const id = hub.open(stream(liveUrl), { audio: true, transcode: false, lowLatency: true, hardware: false }, win.webContents.id)
   await win.webContents.executeJavaScript(`window.startLive('live', ${JSON.stringify(media.liveUrl(id))}, ${opened})`)

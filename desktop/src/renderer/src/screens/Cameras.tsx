@@ -31,7 +31,7 @@ function Tile(props: { camera: CameraView; local: number; selected: boolean; onO
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
       onKeyDown={e => { if (e.key === 'Enter') props.onOpen(e.altKey); if (e.key === 'ContextMenu') props.onOptions(video()) }}>
       <div className="frame" ref={frame}>
-        <LiveVideo camera={props.camera} hd={false} audio={false} mode="grid" transcode={app.transcode} delayMs={props.local * 25}
+        <LiveVideo camera={props.camera} hd={false} audio={false} mode="grid" transcode={app.transcode} delayMs={props.local * 100}
           onLabel={(text, visible) => setCaption({ text, visible })} onNeedTranscode={app.needTranscode} onTiming={props.onTiming}
           onFirstFrame={d => props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))} />
         {caption.visible && caption.text && <div className="caption">{caption.text}</div>}
