@@ -178,7 +178,7 @@ export function App(): React.JSX.Element {
     <Ctx.Provider value={context}>
       <div className="app">
         <ScreenView screen={screen} />
-        {toastText && <div className="toast" role="status">{toastText}</div>}
+        {toastText && <div key={toastText} className="toast" role="status">{toastText}</div>}
       </div>
     </Ctx.Provider>
   )

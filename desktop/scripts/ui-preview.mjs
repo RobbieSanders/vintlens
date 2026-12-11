@@ -40,6 +40,7 @@ const steps = [
   { shot: 'grid' },
   { click: 'Settings' }, { shot: 'settings-cameras' },
   { click: 'Playback' }, { shot: 'settings-playback' },
+  { click: 'Check HD on all cameras again' }, { shot: 'toast' },
   { click: 'Notifications' }, { shot: 'settings-notifications' },
   { click: 'Set up notifications' }, { shot: 'setup-1' },
   { click: 'Next' }, { shot: 'setup-2' },
