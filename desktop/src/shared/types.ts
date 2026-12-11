@@ -56,6 +56,8 @@ export interface StreamHandle {
   url: string
   quality: Quality
   label: string
+  /** True when this camera stream is converted to standard H.264 (remembered compatibility fix). */
+  converted?: boolean
 }
 
 export interface DvrStatus {

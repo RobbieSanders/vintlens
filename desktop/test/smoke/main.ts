@@ -31,6 +31,8 @@ function camera(path: string, audio: boolean): string {
   // A 2-second keyframe interval, typical of IP cameras, makes cold starts measurable.
   // SMOKE_HEVC=1 publishes H.265, as some newer cameras do for HD.
   args.push('-c:v', process.env.SMOKE_HEVC ? 'libx265' : 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '30', '-pix_fmt', 'yuv420p')
+  // SMOKE_INTRA=1: periodic intra refresh, no keyframes after the first (like some HD cameras).
+  if (process.env.SMOKE_INTRA) args.push('-x264-params', 'intra-refresh=1:keyint=30')
   if (audio) args.push('-c:a', 'aac')
   args.push('-f', 'rtsp', '-rtsp_transport', 'tcp', url)
   servers.push(spawn(ffmpegPath(), args, { stdio: 'ignore', windowsHide: true }))

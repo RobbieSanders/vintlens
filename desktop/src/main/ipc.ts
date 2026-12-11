@@ -16,6 +16,7 @@ import { validId } from './core/historyClipApi'
 import { trusted } from './core/eventClip'
 import type { Stream } from './core/vivint'
 import type { LiveStreamHub } from './media/liveStreams'
+import { clearStreamFixes, markConversion, needsConversion } from './media/ffmpeg'
 import type { MediaRegistry } from './media/registry'
 import { TimeShiftRecorder } from './media/timeShift'
 import { clearTestSample, testSample } from './motion/monitor'
@@ -130,8 +131,9 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!camera) throw new SafeError('Camera unavailable.')
     const stream = selectStream(camera.streams, !!request.hd)
     if (!stream) throw new SafeError('Unavailable')
-    const id = live.open(stream, { audio: !!request.audio, transcode: !!request.transcode, lowLatency: !!request.lowLatency, deepProbe: !!request.deepProbe, hardware: true }, event.sender.id, camera.key)
-    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label }
+    const converted = !!request.transcode || needsConversion(stream)
+    const id = live.open(stream, { audio: !!request.audio, transcode: converted, lowLatency: !!request.lowLatency, deepProbe: !!request.deepProbe, hardware: true }, event.sender.id, camera.key)
+    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label, converted }
     return handleOut
   }, 'viewer')
   handle('stream:prewarm', (event, cameraKey: unknown, hd: unknown, transcode: unknown, keep: unknown) => {
@@ -140,7 +142,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (keep && (!fromMain(event) || !access.visible())) return
     const camera = session.camera(str(cameraKey, 64))
     const stream = camera && selectStream(camera.streams, !!hd)
-    if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !!transcode, lowLatency: true, hardware: true }, event.sender.id, camera.key, !!keep)
+    if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !!transcode || needsConversion(stream), lowLatency: true, hardware: true }, event.sender.id, camera.key, !!keep)
   }, 'viewer')
   ipcMain.handle('stream:close', (event, id: unknown) => {
     if (typeof id !== 'string' || !(fromMain(event) || fromPopup(event) || fromPopout(event))) return
@@ -148,6 +150,13 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   handle('stream:error', (_e, id: unknown) => live.lastError(str(id, 64)), 'viewer')
   handle('stream:timing', (_e, id: unknown) => live.timing(str(id, 64)), 'viewer')
+  // The renderer received this stream but could not show it: convert it from now on.
+  handle('stream:needs-conversion', (_e, cameraKey: unknown, hd: unknown) => {
+    const camera = session.camera(str(cameraKey, 64))
+    const stream = camera && selectStream(camera.streams, !!hd)
+    if (stream) markConversion(stream)
+  }, 'viewer')
+  handle('stream:clear-fixes', () => { access.requireSettings(); clearStreamFixes() })
   // True when this camera's stream is already connected (the camera page can start on it instantly).
   handle('stream:is-open', (_e, cameraKey: unknown, hd: unknown, transcode: unknown) => {
     if (!access.canView()) return false

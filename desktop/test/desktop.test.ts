@@ -7,7 +7,7 @@ import { Store, migrateKeys } from '../src/main/store'
 import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES } from '../src/shared/prefKeys'
 import { describe, expect, it } from 'vitest'
 import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
-import { isFormatError, markLongProbe, needsLongProbe } from '../src/main/media/ffmpeg'
+import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsConversion, needsLongProbe, setStreamFixStore, type StreamFix } from '../src/main/media/ffmpeg'
 import { authorization } from '../src/main/media/rtspRelay'
 import { sanitize } from '../src/shared/reports'
 
@@ -105,5 +105,30 @@ describe('stream probing', () => {
     markLongProbe(hd)
     expect(needsLongProbe(hd)).toBe(true)
     expect(needsLongProbe({ ...hd, address: 'rtsp://camera/sd', label: 'SD' })).toBe(false)
+  })
+})
+
+describe('per-camera stream fixes', () => {
+  it('lengthen the probe step by step, persist, and never store the address', () => {
+    let saved: Record<string, StreamFix> = {}
+    setStreamFixStore({}, v => { saved = v })
+    const hd = { label: 'HD', address: 'rtsp://10.1.2.3/hd', username: 'viewer', password: 'p' }
+    markLongProbe(hd); expect(longProbeSeconds(hd)).toBe(2.5)
+    markLongProbe(hd); expect(longProbeSeconds(hd)).toBe(6)
+    markLongProbe(hd); markLongProbe(hd); expect(longProbeSeconds(hd)).toBe(10)
+    markConversion(hd); expect(needsConversion(hd)).toBe(true)
+    expect(JSON.stringify(saved)).not.toMatch(/10\.1\.2\.3|viewer/)
+    setStreamFixStore(saved, () => {})
+    expect(needsConversion(hd)).toBe(true)
+    expect(needsLongProbe({ ...hd, address: 'rtsp://10.1.2.3/sd', label: 'SD' })).toBe(false)
+  })
+  it('expire after 30 days so a fixed camera is re-checked', () => {
+    const hd = { label: 'HD', address: 'rtsp://cam/hd', username: 'u', password: 'p' }
+    let saved: Record<string, StreamFix> = {}
+    setStreamFixStore({}, v => { saved = v })
+    markConversion(hd)
+    for (const fix of Object.values(saved)) fix.at -= 31 * 86400000
+    setStreamFixStore(saved, () => {})
+    expect(needsConversion(hd)).toBe(false)
   })
 })

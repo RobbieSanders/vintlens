@@ -1,3 +1,4 @@
+import { api, message } from '../../api'
 import { Button, Hint, Section, Toggle } from '../../components/ui'
 import { bool, num, useApp } from '../../state'
 import type { Kit } from './kit'
@@ -16,6 +17,8 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
     <Button className="block" onClick={() => kit.ask({ title: 'Keep a camera connected', options: ['Off', ...app.allCameras.map(c => c.name)], selected: keepName,
       apply: (_v, i) => kit.set('app', 'keepConnected', i === 0 ? '' : app.allCameras[i - 1].key) })}>Keep connected: {keepName}</Button>
     <Hint>Keeps one camera's video connection open while VintLens is on screen, so a slow-starting camera such as a doorbell appears almost instantly. It uses one of your Vivint system's video connections and a little network bandwidth; it closes when VintLens is minimized, hidden or locked.</Hint>
+    <Button className="block" onClick={() => { void api.clearStreamFixes().then(() => app.toast('Per-camera video fixes cleared. They are learned again if needed.'), e => app.setStatus(message(e))) }}>Reset per-camera video fixes</Button>
+    <Hint>Some cameras need a longer start-up or conversion for one quality (for example an HD stream this computer cannot show directly). VintLens learns this automatically and remembers it for 30 days; reset after a camera firmware update.</Hint>
     <Hint>Float controls places controls over the video instead of below it. Compatibility mode converts camera video to H.264 when this computer cannot decode the camera format directly; it uses more CPU and is turned on automatically when needed.</Hint>
     <Section>Local DVR</Section>
     <Button className="block" onClick={() => kit.ask({ title: 'Local DVR retention', options: ['5 minutes', '10 minutes', '15 minutes', '30 minutes', '60 minutes'], selected: `${retention} minutes`,

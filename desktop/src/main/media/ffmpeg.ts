@@ -6,6 +6,7 @@ import { join, sep } from 'node:path'
 import ffmpegStatic from 'ffmpeg-static'
 import type { Stream } from '../core/vivint'
 import type { RtspRelay } from './rtspRelay'
+import { createHash } from 'node:crypto'
 
 let cachedPath: string | null = null
 let relay: RtspRelay | null = null
@@ -141,14 +142,45 @@ export function rtspUrl(stream: Stream): string {
   return url.toString()
 }
 
-// Streams FFmpeg could not identify with a short probe (kept for this app session).
-const longProbe = new Set<string>()
-const streamId = (stream: Stream): string => `${stream.address}|${stream.username}`
-export function needsLongProbe(stream: Stream): boolean { return longProbe.has(streamId(stream)) }
+// Per-stream workarounds learned from real failures, remembered across restarts:
+//  - long: the stream describes itself (SPS) only every second or two, so a short probe fails.
+//  - convert: the stream arrives but Chromium cannot show it (e.g. intra-refresh H.264 without
+//    keyframes), so it is converted to standard H.264.
+// Streams are keyed by a hash of address and user name; no address is stored.
+export interface StreamFix { long?: boolean; probe?: number; convert?: boolean; at: number }
+let fixes: Record<string, StreamFix> = {}
+let saveFixes: (value: Record<string, StreamFix>) => void = () => {}
+const FIX_DAYS = 30
+export function setStreamFixStore(initial: Record<string, StreamFix>, save: (value: Record<string, StreamFix>) => void): void {
+  const now = Date.now()
+  // Re-checked monthly in case a camera firmware update fixed the stream.
+  fixes = Object.fromEntries(Object.entries(initial ?? {}).filter(([, f]) => f && now - f.at < FIX_DAYS * 86400000))
+  saveFixes = save
+}
+const fixKey = (stream: Stream): string => createHash('sha256').update(`vintlens-stream|${stream.address}|${stream.username}`).digest('hex').slice(0, 24)
+function updateFix(stream: Stream, change: Partial<StreamFix>, message: string): void {
+  const key = fixKey(stream), current = fixes[key]
+  if (current && Object.entries(change).every(([k, v]) => current[k as keyof StreamFix] === v)) return
+  fixes = { ...fixes, [key]: { ...current, ...change, at: Date.now() } }
+  saveFixes(fixes)
+  note(`${stream.label.startsWith('HD') ? 'HD' : 'SD'} stream ${message}; remembered`)
+}
+/** Probe length in seconds for streams that needed a longer one, else 0. */
+export function longProbeSeconds(stream: Stream): number { const f = fixes[fixKey(stream)]; return f?.long ? f.probe ?? 2.5 : 0 }
+export function needsLongProbe(stream: Stream): boolean { return longProbeSeconds(stream) > 0 }
+/** Each failure with the stream unidentified lengthens its probe: 2.5 s, 6 s, then 10 s. */
 export function markLongProbe(stream: Stream): void {
-  if (longProbe.has(streamId(stream))) return
-  longProbe.add(streamId(stream))
-  note(`${stream.label.startsWith('HD') ? 'HD' : 'SD'} stream needed a longer probe (picture size arrives late); using it from now on`)
+  const current = longProbeSeconds(stream)
+  const probe = current === 0 ? 2.5 : current < 6 ? 6 : 10
+  updateFix(stream, { long: true, probe }, `needs a ${probe} s probe (picture size arrives late)`)
+}
+export function needsConversion(stream: Stream): boolean { return !!fixes[fixKey(stream)]?.convert }
+export function markConversion(stream: Stream): void { updateFix(stream, { convert: true }, 'cannot be shown directly; converted') }
+export function clearStreamFixes(): void { fixes = {}; saveFixes(fixes) }
+export function streamFixSummary(): string {
+  const all = Object.values(fixes)
+  if (!all.length) return 'None'
+  return `${all.filter(f => f.convert).length} stream(s) converted, ${all.filter(f => f.long).length} with longer probe (${all.filter(f => f.long).map(f => `${f.probe ?? 2.5} s`).join(', ')})`
 }
 /** True when FFmpeg failed because it could not identify the stream, not because of the network. */
 export function isFormatError(error: string): boolean {
@@ -170,7 +202,9 @@ export function rtspInput(stream: Stream, options: InputOptions = {}): string[] 
   // Some HD streams only describe themselves (SPS: picture size) with keyframes several seconds
   // apart; a short probe then fails with "Could not write header (incorrect codec parameters)".
   // A long probe always costs several seconds, so it is used only for streams that needed it.
-  const [duration, size] = needsLongProbe(stream) ? ['10000000', '20000000'] : options.deepProbe ? ['3000000', '5000000'] : options.lowLatency ? ['500000', '500000'] : ['1000000', '2000000']
+  // Such streams have described themselves within 1–3 s in practice; 2.5 s keeps HD quick.
+  const probe = longProbeSeconds(stream)
+  const [duration, size] = probe ? [String(Math.round(probe * 1000000)), String(Math.round(probe * 2000000))] : options.deepProbe ? ['3000000', '5000000'] : options.lowLatency ? ['500000', '500000'] : ['1000000', '2000000']
   args.push('-fflags', '+nobuffer+genpts', '-flags', 'low_delay', '-analyzeduration', duration, '-probesize', size)
   args.push('-i', rtspUrl(stream))
   return args

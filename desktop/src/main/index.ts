@@ -10,7 +10,7 @@ import { LiveStreamHub } from './media/liveStreams'
 import { MediaRegistry, SCHEME } from './media/registry'
 import { TimeShiftRecorder } from './media/timeShift'
 import { RtspRelay } from './media/rtspRelay'
-import { detectHardwareEncoder, setRelay } from './media/ffmpeg'
+import { detectHardwareEncoder, setRelay, setStreamFixStore, type StreamFix } from './media/ffmpeg'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
 import { openStores } from './store'
@@ -58,6 +58,10 @@ app.whenReady().then(async () => {
   // Camera credentials are applied by the local relay instead of FFmpeg command lines.
   const relay = new RtspRelay()
   try { await relay.start(); setRelay(relay) } catch { setRelay(null) }
+  // Per-camera stream workarounds (longer probe, conversion) learned from earlier failures.
+  let savedFixes: Record<string, StreamFix> = {}
+  try { savedFixes = JSON.parse(stores.app.str('streamFixes', '{}')) as Record<string, StreamFix> } catch { /* start fresh */ }
+  setStreamFixStore(savedFixes, value => stores.app.set('streamFixes', JSON.stringify(value)))
   // Finds a working hardware H.264 encoder for compatibility conversion (background, once).
   void detectHardwareEncoder().catch(() => null)
   const live = new LiveStreamHub()

@@ -17,9 +17,6 @@ export interface LiveVideoProps {
   onFirstFrame?: (detail: { hd: boolean; attempt: number; confirmed: boolean; attemptMs: number; source: string }) => void
 }
 
-// Camera streams that connect but cannot be shown directly are converted for this session.
-const convertStreams = new Set<string>()
-
 // Last displayed picture per camera, shown instantly while live video starts. Memory only;
 // cleared whenever camera access ends (lock, sleep, sign-out, window hidden).
 const stills = new Map<string, string>()
@@ -91,7 +88,6 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (single) void api.putDiagnostic('liveTiming', log.slice(-6).join('\n'))
       else latest.current.onTiming?.(line)
     }
-    const convertKey = `${props.camera.key}:${props.hd}`
     // Records why a connection ended (sanitized FFmpeg error).
     const noteError = (id: string, attempt: number): void => {
       void api.streamError(id).then(error => { if (error) record(`Attempt ${attempt + 1} (${quality}) ended: ${error}`) }, () => {})
@@ -111,7 +107,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       later(() => { if (!disposed) void start(attempt + 1) }, single ? 350 : 500)
     }
 
-    const start = async (attempt: number, transcode = latest.current.transcode || convertStreams.has(convertKey)): Promise<void> => {
+    const start = async (attempt: number, transcode = latest.current.transcode): Promise<void> => {
       if (disposed) return
       const attemptStarted = performance.now()
       const hd = props.hd
@@ -128,6 +124,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         return
       }
       if (disposed) { void api.closeStream(handle.id); return }
+      // The main process converts streams it remembers as not directly playable.
+      if (handle.converted) transcode = true
       const id = handle.id
       streamId = id
       let frames = false, output = false, outputAt = 0, previous = -1, lastFrame = performance.now()
@@ -201,7 +199,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
             // The stream arrives but this computer cannot show it: convert this camera's stream to
             // standard H.264 (compatibility mode for this camera only, for this session).
             if (output && !transcode) {
-              convertStreams.add(convertKey)
+              void api.streamNeedsConversion(props.camera.key, hd).catch(() => {})
               record(`Converting this camera's ${quality} stream for compatibility`)
               latest.current.onLabel(`Converting ${quality} video for this computer…`, true)
               teardown()
