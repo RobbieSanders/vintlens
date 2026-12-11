@@ -45,7 +45,7 @@ npm run dev          # start with hot reload
 - **Local detection:** basic motion or AI person detection on one camera, using the Live or Buffered engine, with snapshot or recorded-clip previews and a pause schedule.
 - **Diagnostics:**
   - Every TV report, plus **Copy safe report**: app version, Windows and hardware summary, settings and diagnostics, copied to the clipboard. Camera names are replaced with numbers; addresses, e-mails, URLs and IDs are masked.
-- **Per-camera compatibility:** streams that start slowly or cannot be shown directly (for example intra-refresh H.264 or H.265 on PCs without support) are detected automatically and get a longer start-up or conversion to standard H.264, for that stream only, remembered for 30 days (Settings › Playback › Reset per-camera video fixes). Conversion uses a hardware encoder verified on the PC (NVIDIA, AMD or Intel via Windows), else software, and is capped at 1080p.
+- **Per-camera compatibility:** streams that start slowly or cannot be shown directly (for example intra-refresh H.264 or H.265 on PCs without support) are detected automatically and get a longer start-up or **TV-style playback** for that stream only: FFmpeg decodes the camera video itself, as VLC does on the TV, and the pictures are drawn straight into the window (no audio in this mode). Remembered for 30 days (Settings › Playback › Reset per-camera video fixes). Alert previews and the DVR convert such streams to standard H.264 instead, using a hardware encoder verified on the PC (NVIDIA, AMD or Intel via Windows) or software, capped at 1080p.
 - **Updates:** automatic once releases are published to GitHub (see below).
 
 ## Navigation

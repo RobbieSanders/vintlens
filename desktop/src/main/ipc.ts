@@ -131,9 +131,11 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!camera) throw new SafeError('Camera unavailable.')
     const stream = selectStream(camera.streams, !!request.hd)
     if (!stream) throw new SafeError('Unavailable')
-    const converted = !!request.transcode || needsConversion(stream)
-    const id = live.open(stream, { audio: !!request.audio, transcode: converted, lowLatency: !!request.lowLatency, deepProbe: !!request.deepProbe, hardware: true }, event.sender.id, camera.key)
-    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label, converted }
+    // Streams this computer's player could not show are decoded TV-style (as VLC does).
+    const decoded = needsConversion(stream)
+    const converted = !decoded && !!request.transcode
+    const id = live.open(stream, { audio: !decoded && !!request.audio, transcode: converted, decode: decoded, lowLatency: !!request.lowLatency, deepProbe: !!request.deepProbe, hardware: true }, event.sender.id, camera.key)
+    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label, converted, decoded }
     return handleOut
   }, 'viewer')
   handle('stream:prewarm', (event, cameraKey: unknown, hd: unknown, transcode: unknown, keep: unknown) => {
@@ -142,7 +144,8 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (keep && (!fromMain(event) || !access.visible())) return
     const camera = session.camera(str(cameraKey, 64))
     const stream = camera && selectStream(camera.streams, !!hd)
-    if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !!transcode || needsConversion(stream), lowLatency: true, hardware: true }, event.sender.id, camera.key, !!keep)
+    const decoded = !!stream && needsConversion(stream)
+    if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !decoded && !!transcode, decode: decoded, lowLatency: true, hardware: true }, event.sender.id, camera.key, !!keep)
   }, 'viewer')
   ipcMain.handle('stream:close', (event, id: unknown) => {
     if (typeof id !== 'string' || !(fromMain(event) || fromPopup(event) || fromPopout(event))) return

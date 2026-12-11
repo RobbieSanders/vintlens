@@ -202,8 +202,12 @@ export function Single(props: Props): React.JSX.Element {
     return () => { window.clearTimeout(timer); window.removeEventListener('mousemove', wake); window.removeEventListener('keydown', wake) }
   }, [fullscreen])
 
-  const currentVideo = (): HTMLVideoElement | null =>
-    dvrEnabled ? video.current : (stage.current?.querySelector('video.live-video:not([data-dvr])') as HTMLVideoElement | null)
+  const currentVideo = (): HTMLVideoElement | HTMLCanvasElement | null => {
+    if (dvrEnabled) return video.current
+    const decoded = stage.current?.querySelector('canvas.live-canvas') as HTMLCanvasElement | null
+    if (decoded && decoded.style.display === 'block') return decoded
+    return stage.current?.querySelector('video.live-video:not([data-dvr])') as HTMLVideoElement | null
+  }
   const snapshot = (): void => { void saveSnapshot(currentVideo(), camera.name).then(app.setStatus) }
   const popout = (): void => { api.popout(camera.key, liveHd).catch(e => app.setStatus(message(e))) }
   const saveClip = (seconds: number): void => {

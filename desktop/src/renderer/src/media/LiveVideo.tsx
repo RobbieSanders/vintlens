@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { api } from '../api'
 import type { CameraView } from '../../../shared/types'
 import { MsePlayer } from './mse'
+import { RawPlayer } from './rawPlayer'
 
 export interface LiveVideoProps {
   camera: CameraView
@@ -20,13 +21,15 @@ export interface LiveVideoProps {
 // cleared whenever camera access ends (lock, sleep, sign-out, window hidden).
 const stills = new Map<string, string>()
 export function clearStills(): void { stills.clear() }
-function rememberStill(key: string, video: HTMLVideoElement): void {
-  if (!video.videoWidth || video.readyState < 2) return
+function rememberStill(key: string, source: HTMLVideoElement | HTMLCanvasElement): void {
+  const width = source instanceof HTMLVideoElement ? source.videoWidth : source.width
+  const height = source instanceof HTMLVideoElement ? source.videoHeight : source.height
+  if (!width || (source instanceof HTMLVideoElement && source.readyState < 2)) return
   try {
-    const scale = Math.min(1, 960 / video.videoWidth)
+    const scale = Math.min(1, 960 / width)
     const canvas = document.createElement('canvas')
-    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale)
-    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+    canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale)
+    canvas.getContext('2d')?.drawImage(source, 0, 0, canvas.width, canvas.height)
     stills.set(key, canvas.toDataURL('image/jpeg', 0.75))
     if (stills.size > 24) stills.delete(stills.keys().next().value!)
   } catch { /* frame unavailable */ }
@@ -55,6 +58,7 @@ function onNextFrame(element: HTMLVideoElement, callback: () => void): () => voi
 export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
   const video = useRef<HTMLVideoElement>(null)
   const still = useRef<HTMLImageElement>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
   const latest = useRef(props)
   latest.current = props
 
@@ -63,7 +67,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     const single = props.mode === 'single'
     const quality = props.hd ? 'HD' : 'SD'
     let disposed = false
-    let player: MsePlayer | null = null
+    let player: MsePlayer | RawPlayer | null = null
     let streamId: string | null = null
     let mainShown = false
     let timers: number[] = []
@@ -106,6 +110,53 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       later(() => { if (!disposed) void start(attempt + 1) }, single ? 350 : 500)
     }
 
+    /** Moves this camera stream to TV-style decoding (remembered), as the TV's VLC player does. */
+    const switchToDecoding = (attempt: number, reason: string): void => {
+      void api.streamNeedsConversion(props.camera.key, props.hd).catch(() => {})
+      record(`${reason}; switching this camera's ${quality} stream to TV-style decoding`)
+      latest.current.onLabel(`Switching ${quality} to TV-style playback…`, true)
+      teardown()
+      later(() => { if (!disposed) void start(attempt) }, 250)
+    }
+
+    // TV-style playback: FFmpeg decodes the stream and pictures are drawn on a canvas.
+    const startDecoded = (url: string, id: string, attempt: number, attemptStarted: number): void => {
+      const canvasEl = canvas.current!
+      element.style.display = 'none'; canvasEl.style.display = 'block'
+      let frames = false, lastFrame = performance.now()
+      const raw = new RawPlayer(canvasEl, url, {
+        failed: () => { noteError(id, attempt); reconnect(attempt) },
+        ended: () => { noteError(id, attempt); reconnect(attempt) },
+        ready: () => { if (!frames) latest.current.onLabel('Waiting for video…', true) },
+        frame: () => {
+          lastFrame = performance.now()
+          if (frames) return
+          frames = true
+          mainShown = true
+          hideStill()
+          if (single) latest.current.onLabel(`Live · TV-style playback${props.audio ? ' (no audio for this camera)' : ''}`, true)
+          else latest.current.onLabel('', false)
+          const attemptMs = Math.round(lastFrame - attemptStarted)
+          void api.streamTiming(id).then(s => s, () => '').then(source => {
+            if (!disposed) latest.current.onFirstFrame?.({ hd: props.hd, attempt, confirmed: true, attemptMs, source: `TV-style decoding${source ? ` · ${source}` : ''}` })
+          })
+        }
+      })
+      player = raw
+      raw.start()
+      const monitor = (): void => {
+        if (disposed || player !== raw) return
+        const now = performance.now()
+        if (now - lastFrame > (frames ? 12000 : 15000)) {
+          if (!frames) record(`Attempt ${attempt + 1} (${quality}, TV-style): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${raw.info()}`)
+          reconnect(attempt)
+          return
+        }
+        later(monitor, 1000)
+      }
+      later(monitor, 1000)
+    }
+
     const start = async (attempt: number, transcode = latest.current.transcode): Promise<void> => {
       if (disposed) return
       const attemptStarted = performance.now()
@@ -127,6 +178,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (handle.converted) transcode = true
       const id = handle.id
       streamId = id
+      const canvasEl = canvas.current!
+      if (handle.decoded) { startDecoded(handle.url, id, attempt, attemptStarted); return }
+      element.style.display = ''; canvasEl.style.display = 'none'
       let frames = false, output = false, outputAt = 0, previous = -1, lastFrame = performance.now()
       const liveLabel = (): void => {
         if (single) latest.current.onLabel('Live' + (props.audio ? (mse.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
@@ -147,15 +201,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       const mse = new MsePlayer(element, handle.url, {
         unsupported: () => {
           if (disposed) return
-          teardown()
-          // Only this camera stream is converted (remembered); other cameras keep direct playback.
-          if (!transcode) {
-            void api.streamNeedsConversion(props.camera.key, hd).catch(() => {})
-            record(`Format not supported on this computer (${mse.codecs.join(',') || 'unknown'}); converting this camera's ${quality} stream`)
-            latest.current.onLabel(`Converting ${quality} video for this computer…`, true)
-            later(() => start(attempt, true), 200)
-          }
-          else latest.current.onLabel(single ? 'Video format not supported on this computer' : 'Unsupported video', true)
+          // Only this camera stream changes (remembered); other cameras keep direct playback.
+          switchToDecoding(attempt, `Format not supported by this computer's player (${mse.codecs.join(',') || 'unknown'})`)
         },
         failed: () => { noteError(id, attempt); reconnect(attempt) },
         ended: () => { noteError(id, attempt); reconnect(attempt) },
@@ -201,16 +248,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
             const state = mse.info()
             void api.streamTiming(id).then(s => s, () => '').then(server =>
               record(`Attempt ${attempt + 1} (${quality}${transcode ? ', converted' : ''}): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${state}${server ? ` · ${server}` : ''}`))
-            // The stream arrives but this computer cannot show it: convert this camera's stream to
-            // standard H.264 (compatibility mode for this camera only, for this session).
-            if (output && !transcode) {
-              void api.streamNeedsConversion(props.camera.key, hd).catch(() => {})
-              record(`Converting this camera's ${quality} stream for compatibility`)
-              latest.current.onLabel(`Converting ${quality} video for this computer…`, true)
-              teardown()
-              later(() => { if (!disposed) void start(attempt, true) }, 300)
-              return
-            }
+            // The stream arrives but this computer's player cannot show it (e.g. no keyframes):
+            // decode it the way the TV does, for this camera stream only.
+            if (output && !transcode) { switchToDecoding(attempt, 'Video arrives but the player shows no picture'); return }
           }
           reconnect(attempt)
           return
@@ -226,7 +266,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       disposed = true
       window.clearTimeout(initial)
       // The last picture is shown instantly the next time this camera opens.
-      if (mainShown) rememberStill(props.camera.key, element)
+      if (mainShown) rememberStill(props.camera.key, player instanceof RawPlayer && canvas.current ? canvas.current : element)
       teardown()
     }
     // A new connection is made whenever the camera, quality or audio choice changes.
@@ -236,6 +276,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
   const picture = stills.get(props.camera.key)
   return <>
     <video ref={video} className="live-video" autoPlay playsInline muted={!props.audio} disablePictureInPicture />
+    <canvas ref={canvas} className="live-video live-canvas" style={{ display: 'none' }} />
     <img ref={still} className="live-video live-still" alt="" src={picture} style={{ display: picture ? 'block' : 'none' }} />
   </>
 }

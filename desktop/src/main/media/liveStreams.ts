@@ -13,6 +13,8 @@ export interface LiveOptions {
   transcode: boolean
   lowLatency: boolean
   deepProbe?: boolean
+  /** Decode in FFmpeg and send raw pictures (TV-style fallback). */
+  decode?: boolean
   hardware: boolean
 }
 
@@ -62,6 +64,9 @@ interface Source {
   videoAt: number
   /** Set when the app closes the connection itself (not a camera or relay failure). */
   stopping: boolean
+  /** TV-style decoded pictures (YUV4MPEG) instead of fragmented MP4. */
+  raw: boolean
+  frameBytes: number
 }
 
 /** True when the first sample of the fragment's first track is a sync (key) frame. */
@@ -113,7 +118,7 @@ export class LiveStreamHub {
   private consumers = new Map<string, Consumer>()
 
   private sourceKey(stream: Stream, options: LiveOptions): string {
-    return [stream.address, stream.username, options.audio, options.transcode].join('|')
+    return [stream.address, stream.username, options.audio, options.transcode, !!options.decode].join('|')
   }
 
   private limits = new Map<string, number>()
@@ -207,18 +212,28 @@ export class LiveStreamHub {
 
   private spawn(stream: Stream, options: LiveOptions, key: string, camera: string): Source {
     this.makeRoom(stream, key, camera)
-    const args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
-    if (options.transcode) args.push(...videoEncoderArgs('live'))
-    else args.push('-c:v', 'copy')
-    if (options.audio) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k')
-    else args.push('-an')
-    args.push('-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', '-flush_packets', '1', 'pipe:1')
+    let args: string[]
+    if (options.decode) {
+      // TV-style playback (what VLC does): FFmpeg decodes the camera video itself, which works
+      // for streams Chromium's player cannot start (no keyframes, unusual formats). Pictures go
+      // to the window as raw YUV frames (YUV4MPEG), capped at 1920 px wide. No audio.
+      args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.hardware }), '-map', '0:v:0', '-an',
+        '-vf', "scale='min(1920,iw)':-2:flags=fast_bilinear", '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-f', 'yuv4mpegpipe', 'pipe:1']
+    } else {
+      args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
+      if (options.transcode) args.push(...videoEncoderArgs('live'))
+      else args.push('-c:v', 'copy')
+      if (options.audio) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k')
+      else args.push('-an')
+      args.push('-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', '-flush_packets', '1', 'pipe:1')
+    }
     const source: Source = {
       key, process: new FfmpegProcess(args, { stdout: true }), pending: Buffer.alloc(0), init: [], initDone: false, moof: null,
       gop: [], gopBytes: 0, consumers: new Set(), linger: null, exited: false,
-      host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0, stopping: false
+      host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0, stopping: false,
+      raw: !!options.decode, frameBytes: 0
     }
-    source.process.child.stdout!.on('data', (chunk: Buffer) => this.ingest(source, chunk))
+    source.process.child.stdout!.on('data', (chunk: Buffer) => (source.raw ? this.ingestRaw(source, chunk) : this.ingest(source, chunk)))
     const relayed = usesRelay(stream)
     source.process.onExit(() => {
       source.exited = true
@@ -269,6 +284,38 @@ export class LiveStreamHub {
     source.pending = offset < buffer.length ? Buffer.from(buffer.subarray(offset)) : Buffer.alloc(0)
   }
 
+  /**
+   * YUV4MPEG: a header line ("YUV4MPEG2 W.. H.. ..."), then "FRAME\n" + width*height*1.5 bytes
+   * per picture. The header and the latest picture are cached so new viewers see it at once.
+   */
+  private ingestRaw(source: Source, chunk: Buffer): void {
+    let buffer = source.pending.length ? Buffer.concat([source.pending, chunk]) : chunk
+    let offset = 0
+    if (!source.initDone) {
+      const end = buffer.indexOf(0x0a)
+      if (end < 0) { source.pending = Buffer.from(buffer); return }
+      const header = buffer.toString('latin1', 0, end)
+      const w = Number(/ W(\d+)/.exec(header)?.[1]), h = Number(/ H(\d+)/.exec(header)?.[1])
+      if (!w || !h) { source.process.kill(); return }
+      source.frameBytes = w * h + 2 * (Math.ceil(w / 2) * Math.ceil(h / 2))
+      source.init = [Buffer.from(buffer.subarray(0, end + 1))]
+      source.initDone = true; source.initAt = Date.now()
+      this.broadcast(source, source.init[0])
+      offset = end + 1
+    }
+    while (true) {
+      const lineEnd = buffer.indexOf(0x0a, offset)
+      if (lineEnd < 0 || buffer.length - (lineEnd + 1) < source.frameBytes) break
+      const frame = buffer.subarray(offset, lineEnd + 1 + source.frameBytes)
+      offset = lineEnd + 1 + source.frameBytes
+      if (!source.videoAt) source.videoAt = Date.now()
+      const copy = Buffer.from(frame)
+      source.gop = [copy]; source.gopBytes = copy.length
+      this.broadcast(source, copy)
+    }
+    source.pending = offset < buffer.length ? Buffer.from(buffer.subarray(offset)) : Buffer.alloc(0)
+  }
+
   private broadcast(source: Source, data: Buffer): void {
     for (const consumer of source.consumers) this.push(consumer, data)
   }
@@ -276,6 +323,8 @@ export class LiveStreamHub {
   private push(consumer: Consumer, data: Buffer): void {
     const controller = consumer.controller
     if (!controller || consumer.closed) return
+    // Raw pictures: a viewer that falls behind skips pictures instead (always shows the latest).
+    if (consumer.source.raw && consumer.source.initDone && data !== consumer.source.init[0] && (controller.desiredSize ?? 0) < -2 * consumer.source.frameBytes) return
     // A viewer that cannot keep up is disconnected rather than slowing the shared camera feed.
     if ((controller.desiredSize ?? 0) < -MAX_CONSUMER_BACKLOG) { this.close(consumer.id); return }
     try { controller.enqueue(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) } catch { this.close(consumer.id) }

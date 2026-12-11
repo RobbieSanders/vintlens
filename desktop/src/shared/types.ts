@@ -58,6 +58,8 @@ export interface StreamHandle {
   label: string
   /** True when this camera stream is converted to standard H.264 (remembered compatibility fix). */
   converted?: boolean
+  /** True when FFmpeg decodes this stream and sends raw pictures (TV-style fallback). */
+  decoded?: boolean
 }
 
 export interface DvrStatus {

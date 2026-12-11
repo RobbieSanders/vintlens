@@ -88,6 +88,11 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript(`window.startLive('join', ${JSON.stringify(media.liveUrl(second))}, ${joined})`)
   log(`camera connections after second viewer: ${hub.count()} (expected 1)`)
 
+  // 2b. TV-style fallback: FFmpeg decodes, raw pictures are drawn on a canvas.
+  const decodedAt = Date.now()
+  const decodedId = hub.open(stream(liveUrl), { audio: false, transcode: false, decode: true, lowLatency: true, hardware: true }, win.webContents.id)
+  await win.webContents.executeJavaScript(`window.startRaw('raw', ${JSON.stringify(media.liveUrl(decodedId))}, ${decodedAt})`)
+
   // 3. DVR + live detection frames on one connection: RTSP -> HLS (fMP4) + raw RGB frames.
   const cache = mkdtempSync(join(tmpdir(), 'vl-smoke-'))
   const dvrUrl = camera('dvr', false)

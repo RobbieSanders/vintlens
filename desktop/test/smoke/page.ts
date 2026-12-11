@@ -1,10 +1,11 @@
 import { attachHls } from '../../src/renderer/src/media/hls'
 import { MsePlayer } from '../../src/renderer/src/media/mse'
+import { RawPlayer } from '../../src/renderer/src/media/rawPlayer'
 
 const state: Record<string, unknown> = { dvrFrames: 0, dvrError: null, dvrSeekable: 0, dvrSeekOk: false }
 const players: Record<string, MsePlayer> = {}
 
-declare global { interface Window { startLive(name: string, url: string, openedAt: number): void; startDvr(url: string): void; report(): unknown } }
+declare global { interface Window { startLive(name: string, url: string, openedAt: number): void; startRaw(name: string, url: string, openedAt: number): void; startDvr(url: string): void; report(): unknown } }
 
 window.startLive = (name, url, openedAt) => {
   const video = document.getElementById(name) as HTMLVideoElement
@@ -20,6 +21,20 @@ window.startLive = (name, url, openedAt) => {
   const timer = window.setInterval(() => {
     if (player.frames() > 0) { state[name + 'FirstFrameMs'] = Date.now() - openedAt; window.clearInterval(timer) }
   }, 20)
+}
+
+const raws: Record<string, RawPlayer> = {}
+window.startRaw = (name, url, openedAt) => {
+  const canvas = document.createElement('canvas')
+  document.body.appendChild(canvas)
+  const player = new RawPlayer(canvas, url, {
+    failed: reason => { state[name + 'Error'] = reason },
+    ended: () => { state[name + 'Error'] = state[name + 'Error'] ?? 'ended' },
+    ready: () => {},
+    frame: () => { if (!state[name + 'FirstFrameMs']) { state[name + 'FirstFrameMs'] = Date.now() - openedAt; state[name + 'Size'] = `${canvas.width}x${canvas.height}` } }
+  })
+  raws[name] = player
+  player.start()
 }
 
 window.startDvr = url => {
@@ -43,6 +58,7 @@ window.startDvr = url => {
 
 window.report = () => {
   for (const [name, player] of Object.entries(players)) { state[name + 'Frames'] = player.frames(); state[name + 'HasAudio'] = player.hasAudio() }
+  for (const [name, player] of Object.entries(raws)) state[name + 'Frames'] = player.frames()
   const dvrVideo = document.getElementById('dvr') as HTMLVideoElement
   state.dvrFrames = dvrVideo.getVideoPlaybackQuality().totalVideoFrames
   state.dvrSeekable = dvrVideo.seekable.length ? Number((dvrVideo.seekable.end(0) - dvrVideo.seekable.start(0)).toFixed(1)) : 0
