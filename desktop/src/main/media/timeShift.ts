@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { join } from 'node:path'
 import { TimeShiftPlaylist } from '../core/timeShiftPlaylist'
 import type { Stream } from '../core/vivint'
-import { FfmpegProcess, hostOf, markDirect, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
+import { FfmpegProcess, hostOf, isFormatError, markDirect, markLongProbe, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
 
 export const MIN_FREE = 256 * 1024 * 1024
 export const FRAME_WIDTH = 320
@@ -147,7 +147,10 @@ export class TimeShiftRecorder {
     this.process.onExit(() => {
       this.failed = true
       // A relayed connection that never delivered footage or frames falls back to direct.
-      if (relayed && !this.closed && this.completed === 0 && !(this.frames?.received)) markDirect(hostOf(stream), `no footage through relay (${this.process.lastError() || 'connection ended'})`)
+      const error = this.process.lastError() || 'connection ended'
+      const nothing = !this.closed && this.completed === 0 && !(this.frames?.received)
+      if (nothing && isFormatError(error)) markLongProbe(stream)
+      else if (relayed && nothing) markDirect(hostOf(stream), `no footage through relay (${error})`)
     })
   }
 

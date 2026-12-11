@@ -35,7 +35,7 @@ function camera(path: string, audio: boolean): string {
   servers.push(spawn(ffmpegPath(), args, { stdio: 'ignore', windowsHide: true }))
   return url
 }
-const stream = (address: string) => ({ label: 'SD', address, username: 'viewer', password: PASSWORD })
+const stream = (address: string) => ({ label: process.env.SMOKE_LABEL ?? 'SD', address, username: 'viewer', password: PASSWORD })
 const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
 function ffmpegCommandLines(): string {

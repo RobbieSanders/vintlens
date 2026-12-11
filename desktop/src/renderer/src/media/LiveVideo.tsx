@@ -181,7 +181,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
           return
         }
         // HD takes longer to deliver its first keyframe than SD on most cameras.
-        const firstLimit = attempt === 0 ? (hd ? 10000 : single ? 7000 : 8000) : 12000
+        // HD may need up to 10 s of stream analysis when the camera's keyframes are far apart.
+        const firstLimit = hd ? 15000 : attempt === 0 ? (single ? 7000 : 8000) : 12000
         const limit = frames ? (single ? 12000 : 15000) : firstLimit
         if (now - lastFrame > limit) { reconnect(attempt); return }
         later(monitor, frames ? 2000 : 500)

@@ -7,6 +7,7 @@ import { Store, migrateKeys } from '../src/main/store'
 import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES } from '../src/shared/prefKeys'
 import { describe, expect, it } from 'vitest'
 import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
+import { isFormatError, markLongProbe, needsLongProbe } from '../src/main/media/ffmpeg'
 import { authorization } from '../src/main/media/rtspRelay'
 import { sanitize } from '../src/shared/reports'
 
@@ -89,5 +90,20 @@ describe('safe report sanitizer', () => {
     expect(text).toMatch(/Camera \d: First frame/)
     expect(text).toContain('[url]')
     expect(text).toContain('[email]')
+  })
+})
+
+describe('stream probing', () => {
+  it('treats an unidentified stream as a format error, not a relay failure', () => {
+    expect(isFormatError('[out#0/mp4] Could not write header (incorrect codec parameters ?): Invalid argument / Error opening output file pipe:1. / Error opening output files: Invalid argument')).toBe(true)
+    expect(isFormatError('Error opening input files: Invalid data found when processing input')).toBe(false)
+    expect(isFormatError('Connection refused')).toBe(false)
+  })
+  it('remembers streams that need a long probe', () => {
+    const hd = { label: 'HD', address: 'rtsp://camera/hd', username: 'u', password: 'p' }
+    expect(needsLongProbe(hd)).toBe(false)
+    markLongProbe(hd)
+    expect(needsLongProbe(hd)).toBe(true)
+    expect(needsLongProbe({ ...hd, address: 'rtsp://camera/sd', label: 'SD' })).toBe(false)
   })
 })

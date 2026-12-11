@@ -108,6 +108,20 @@ export function rtspUrl(stream: Stream): string {
   return url.toString()
 }
 
+// Streams FFmpeg could not identify with a short probe (kept for this app session).
+const longProbe = new Set<string>()
+const streamId = (stream: Stream): string => `${stream.address}|${stream.username}`
+export function needsLongProbe(stream: Stream): boolean { return longProbe.has(streamId(stream)) }
+export function markLongProbe(stream: Stream): void {
+  if (longProbe.has(streamId(stream))) return
+  longProbe.add(streamId(stream))
+  note(`${stream.label.startsWith('HD') ? 'HD' : 'SD'} stream needed a longer probe (picture size arrives late); using it from now on`)
+}
+/** True when FFmpeg failed because it could not identify the stream, not because of the network. */
+export function isFormatError(error: string): boolean {
+  return /codec parameters|write header|dimensions not set|matches no streams/i.test(error)
+}
+
 export interface InputOptions {
   lowLatency?: boolean
   /** Last-resort probing for streams FFmpeg could not identify with the normal limits. */
@@ -120,7 +134,10 @@ export function rtspInput(stream: Stream, options: InputOptions = {}): string[] 
   if (options.hardware) args.push('-hwaccel', 'auto')
   // Probing stops as soon as every stream is understood; the limits only matter when a large
   // HD keyframe arrives late. Retries escalate so a big HD stream is not cut off mid-probe.
-  const [duration, size] = options.deepProbe ? ['3000000', '5000000'] : options.lowLatency ? ['500000', '500000'] : ['1000000', '2000000']
+  // Some HD streams only describe themselves (SPS: picture size) with keyframes several seconds
+  // apart; a short probe then fails with "Could not write header (incorrect codec parameters)".
+  // A long probe always costs several seconds, so it is used only for streams that needed it.
+  const [duration, size] = needsLongProbe(stream) ? ['10000000', '20000000'] : options.deepProbe ? ['3000000', '5000000'] : options.lowLatency ? ['500000', '500000'] : ['1000000', '2000000']
   args.push('-fflags', '+nobuffer+genpts', '-flags', 'low_delay', '-analyzeduration', duration, '-probesize', size)
   args.push('-i', rtspUrl(stream))
   return args

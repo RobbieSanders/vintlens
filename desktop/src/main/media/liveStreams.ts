@@ -6,7 +6,7 @@
 // from the cached init segment plus the most recent keyframe group (GOP).
 import { randomUUID } from 'node:crypto'
 import type { Stream } from '../core/vivint'
-import { FfmpegProcess, hostOf, markDirect, onCameraRefused, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
+import { FfmpegProcess, hostOf, isFormatError, markDirect, markLongProbe, onCameraRefused, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
 
 export interface LiveOptions {
   audio: boolean
@@ -225,7 +225,11 @@ export class LiveStreamHub {
       const error = source.process.lastError() || 'camera connection ended'
       // A relayed connection that failed by itself before producing video falls back to a
       // direct connection. Connections the app closed on purpose say nothing about the relay.
-      if (relayed && !source.initDone && !source.stopping) markDirect(hostOf(stream), `no video through relay (${error})`)
+      // Stream-format errors (FFmpeg could not identify the video) are not relay problems; the
+      // next connection to this stream probes longer instead.
+      const formatError = !source.initDone && !source.stopping && isFormatError(error)
+      if (formatError) markLongProbe(stream)
+      if (relayed && !source.initDone && !source.stopping && !formatError) markDirect(hostOf(stream), `no video through relay (${error})`)
       for (const consumer of source.consumers) this.remember(consumer.id, error)
       if (this.sources.get(key) === source) this.sources.delete(key)
       if (source.linger) clearTimeout(source.linger)
