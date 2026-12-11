@@ -60,7 +60,7 @@ export function selectStream(streams: Stream[], hd: boolean): Stream | null {
 
 export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   const { access, alerts, options, vault, stores, session, live, media } = deps
-  const recorders = new Map<string, { recorder: TimeShiftRecorder; token: string; owner: number }>()
+  const recorders = new Map<string, { recorder: TimeShiftRecorder; token: string; owner: number; camera: string }>()
   const files = new Map<string, { path: string; temporary: boolean }>()
   let clipRequest = 0
   let thumbnailRequest = 0
@@ -130,7 +130,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!camera) throw new SafeError('Camera unavailable.')
     const stream = selectStream(camera.streams, !!request.hd)
     if (!stream) throw new SafeError('Unavailable')
-    const id = live.open(stream, { audio: !!request.audio, transcode: !!request.transcode, lowLatency: !!request.lowLatency, hardware: true }, event.sender.id, camera.key)
+    const id = live.open(stream, { audio: !!request.audio, transcode: !!request.transcode, lowLatency: !!request.lowLatency, deepProbe: !!request.deepProbe, hardware: true }, event.sender.id, camera.key)
     const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label }
     return handleOut
   }, 'viewer')
@@ -230,7 +230,9 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('update:install', () => deps.updates.install())
 
   // ---- Local DVR ----
-  handle('dvr:start', (event, cameraKey: unknown, hd: unknown, transcode: unknown) => {
+  // Prewarming must not reopen a camera whose DVR recorder holds its stream.
+  live.cameraBusy = key => [...recorders.values()].some(entry => entry.camera === key)
+  handle('dvr:start', async (event, cameraKey: unknown, hd: unknown, transcode: unknown) => {
     access.requireView()
     if (access.notificationOnly) throw new SafeError('DVR unavailable in notification view.')
     const camera = session.camera(str(cameraKey, 64))
@@ -239,14 +241,17 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!stream) throw new SafeError('No compatible camera stream')
     for (const [id, entry] of recorders) if (entry.owner === event.sender.id) { entry.recorder.close(); recorders.delete(id) }
     let recorder: TimeShiftRecorder
-    live.freeFor(stream)
+    // Vivint cameras allow one stream at a time per camera: the page's live connection (and any
+    // warm connection to this camera) must be fully closed before the recorder connects.
+    await live.releaseCamera(camera.key, event.sender.id)
+    access.requireView()
     try {
       recorder = new TimeShiftRecorder(stream, { minutes: bufferMinutes(), motion: false, live: false, record: true, sampleInterval: 1000, transcode: !!transcode, cacheRoot: deps.cacheRoot })
     } catch (e) {
       throw new SafeError(e instanceof Error && e.message === 'Not enough free storage' ? 'Not enough free storage' : 'Could not start local recorder')
     }
     const token = media.registerDir(recorder.dir, TimeShiftRecorder.servable, event.sender.id)
-    recorders.set(recorder.id, { recorder, token, owner: event.sender.id })
+    recorders.set(recorder.id, { recorder, token, owner: event.sender.id, camera: camera.key })
     return recorder.id
   })
   handle('dvr:status', (_e, id: unknown): DvrStatus => {

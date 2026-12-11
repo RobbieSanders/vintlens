@@ -54,7 +54,7 @@ jobs:
           name: VintLens-Android-APK
           path: VintLens-v*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 5
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/home-security.p12"

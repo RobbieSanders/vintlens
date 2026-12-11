@@ -47,6 +47,7 @@ export interface StreamRequest {
   audio: boolean
   transcode: boolean
   lowLatency: boolean
+  deepProbe?: boolean
   purpose: 'grid' | 'single' | 'popup'
 }
 

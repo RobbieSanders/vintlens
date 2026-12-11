@@ -110,14 +110,18 @@ export function rtspUrl(stream: Stream): string {
 
 export interface InputOptions {
   lowLatency?: boolean
+  /** Last-resort probing for streams FFmpeg could not identify with the normal limits. */
+  deepProbe?: boolean
   hardware?: boolean
 }
 
 export function rtspInput(stream: Stream, options: InputOptions = {}): string[] {
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-rtsp_transport', 'tcp', '-timeout', '10000000']
   if (options.hardware) args.push('-hwaccel', 'auto')
-  args.push('-fflags', '+nobuffer+genpts', '-flags', 'low_delay',
-    '-analyzeduration', options.lowLatency ? '500000' : '1000000', '-probesize', options.lowLatency ? '500000' : '1000000')
+  // Probing stops as soon as every stream is understood; the limits only matter when a large
+  // HD keyframe arrives late. Retries escalate so a big HD stream is not cut off mid-probe.
+  const [duration, size] = options.deepProbe ? ['3000000', '5000000'] : options.lowLatency ? ['500000', '500000'] : ['1000000', '2000000']
+  args.push('-fflags', '+nobuffer+genpts', '-flags', 'low_delay', '-analyzeduration', duration, '-probesize', size)
   args.push('-i', rtspUrl(stream))
   return args
 }

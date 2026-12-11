@@ -113,7 +113,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (!single) latest.current.onTiming?.(`Connecting · Attempt ${attempt + 1}`)
       let handle
       try {
-        handle = await api.openStream({ cameraKey: props.camera.key, hd, audio: props.audio, transcode, lowLatency: attempt === 0, purpose: props.mode })
+        handle = await api.openStream({ cameraKey: props.camera.key, hd, audio: props.audio, transcode, lowLatency: attempt === 0, deepProbe: attempt >= 2, purpose: props.mode })
       } catch (e) {
         if (disposed) return
         const text = e instanceof Error ? e.message : ''

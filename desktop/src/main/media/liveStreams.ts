@@ -12,6 +12,7 @@ export interface LiveOptions {
   audio: boolean
   transcode: boolean
   lowLatency: boolean
+  deepProbe?: boolean
   hardware: boolean
 }
 
@@ -179,6 +180,25 @@ export class LiveStreamHub {
     return `new connection: stream ready ${s.initAt ? s.initAt - s.startedAt : '?'} ms, first video ${s.videoAt ? s.videoAt - s.startedAt : '?'} ms`
   }
 
+  /** Set by the IPC layer: true while a DVR recorder holds this camera's stream. */
+  cameraBusy: (camera: string) => boolean = () => false
+
+  /**
+   * Closes every connection to a camera that is idle or watched only by `owner` (the page
+   * switching to DVR) and resolves once those FFmpeg processes have exited (at most 2 s).
+   */
+  releaseCamera(camera: string, owner: number): Promise<void> {
+    const exits: Promise<void>[] = []
+    for (const source of [...this.sources.values()]) {
+      if (source.camera !== camera || [...source.consumers].some(c => c.owner !== owner)) continue
+      for (const consumer of [...source.consumers]) this.end(consumer)
+      exits.push(new Promise(resolve => source.process.onExit(() => resolve())))
+      this.stopSource(source)
+    }
+    if (!exits.length) return Promise.resolve()
+    return Promise.race([Promise.all(exits).then(() => {}), new Promise<void>(resolve => setTimeout(resolve, 2000))])
+  }
+
   /** Releases idle warm connections to a camera's host, e.g. before the DVR recorder connects. */
   freeFor(stream: Stream): void {
     const host = hostOf(stream)
@@ -187,7 +207,7 @@ export class LiveStreamHub {
 
   private spawn(stream: Stream, options: LiveOptions, key: string, camera: string): Source {
     this.makeRoom(stream, key, camera)
-    const args = [...rtspInput(stream, { lowLatency: options.lowLatency, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
+    const args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
     if (options.transcode) args.push(...videoEncoderArgs('live'))
     else args.push('-c:v', 'copy')
     if (options.audio) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k')
@@ -304,7 +324,7 @@ export class LiveStreamHub {
     // Speculative prewarming only uses a free session; it never closes another connection
     // (the keep-connected camera may replace an idle one), and never opens a second quality
     // of a camera that is already connected.
-    if (camera && [...this.sources.values()].some(s => s.camera === camera && !s.exited)) return
+    if (camera && (this.cameraBusy(camera) || [...this.sources.values()].some(s => s.camera === camera && !s.exited))) return
     const open = [...this.sources.values()].filter(s => s.host === host && !s.exited)
     if (open.length >= this.limitFor(host) && (!keep || !open.some(s => !s.consumers.size))) return
     const id = this.open(stream, options, owner, camera)
