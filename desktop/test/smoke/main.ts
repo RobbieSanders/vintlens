@@ -29,7 +29,8 @@ function camera(path: string, audio: boolean): string {
   const args = ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=15']
   if (audio) args.push('-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000')
   // A 2-second keyframe interval, typical of IP cameras, makes cold starts measurable.
-  args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '30', '-pix_fmt', 'yuv420p')
+  // SMOKE_HEVC=1 publishes H.265, as some newer cameras do for HD.
+  args.push('-c:v', process.env.SMOKE_HEVC ? 'libx265' : 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '30', '-pix_fmt', 'yuv420p')
   if (audio) args.push('-c:a', 'aac')
   args.push('-f', 'rtsp', '-rtsp_transport', 'tcp', url)
   servers.push(spawn(ffmpegPath(), args, { stdio: 'ignore', windowsHide: true }))
@@ -62,17 +63,17 @@ app.whenReady().then(async () => {
     // Reproduces a relay that drops every connection; the first attempt must fail and switch
     // the camera to a direct connection, as the renderer's reconnect then does.
     (relay as unknown as { accept: (s: { destroy(): void }) => void }).accept = socket => socket.destroy()
-    const broken = hub.open(stream(liveUrl), { audio: true, transcode: false, lowLatency: true, hardware: false }, win.webContents.id)
+    const broken = hub.open(stream(liveUrl), { audio: true, transcode: !!process.env.SMOKE_TRANSCODE, lowLatency: true, hardware: false }, win.webContents.id)
     await sleep(3000)
     log(`after relay failure: camera uses relay = ${usesRelay(stream(liveUrl))}; status: ${relayStatus()}`)
     hub.close(broken, false)
   }
   // Closing a connection on purpose before it produces video must not disable the relay.
-  hub.close(hub.open(stream(liveUrl), { audio: false, transcode: false, lowLatency: true, hardware: false }, win.webContents.id), false)
+  hub.close(hub.open(stream(liveUrl), { audio: false, transcode: !!process.env.SMOKE_TRANSCODE, lowLatency: true, hardware: false }, win.webContents.id), false)
   await sleep(800)
   log(`relay still used after an intentional early close: ${usesRelay(stream(liveUrl)) || !!process.env.SMOKE_BREAK_RELAY} (expected true)`)
   const opened = Date.now()
-  const id = hub.open(stream(liveUrl), { audio: true, transcode: false, lowLatency: true, hardware: false }, win.webContents.id)
+  const id = hub.open(stream(liveUrl), { audio: true, transcode: !!process.env.SMOKE_TRANSCODE, lowLatency: true, hardware: false }, win.webContents.id)
   await win.webContents.executeJavaScript(`window.startLive('live', ${JSON.stringify(media.liveUrl(id))}, ${opened})`)
   await sleep(3000)
   const lines = ffmpegCommandLines()
@@ -80,7 +81,7 @@ app.whenReady().then(async () => {
 
   // 2. Second viewer of the same camera (camera switch) joins the shared, warm connection.
   const joined = Date.now()
-  const second = hub.open(stream(liveUrl), { audio: true, transcode: false, lowLatency: true, hardware: false }, win.webContents.id)
+  const second = hub.open(stream(liveUrl), { audio: true, transcode: !!process.env.SMOKE_TRANSCODE, lowLatency: true, hardware: false }, win.webContents.id)
   await win.webContents.executeJavaScript(`window.startLive('join', ${JSON.stringify(media.liveUrl(second))}, ${joined})`)
   log(`camera connections after second viewer: ${hub.count()} (expected 1)`)
 
@@ -88,7 +89,7 @@ app.whenReady().then(async () => {
   const cache = mkdtempSync(join(tmpdir(), 'vl-smoke-'))
   const dvrUrl = camera('dvr', false)
   await sleep(2500)
-  const recorder = new TimeShiftRecorder(stream(dvrUrl), { minutes: 5, motion: false, live: true, record: true, sampleInterval: 500, transcode: false, cacheRoot: cache })
+  const recorder = new TimeShiftRecorder(stream(dvrUrl), { minutes: 5, motion: false, live: true, record: true, sampleInterval: 500, transcode: !!process.env.SMOKE_TRANSCODE, cacheRoot: cache })
   let started = false, startedAt = 0
   for (let i = 0; i < 45; i++) {
     await sleep(1000)

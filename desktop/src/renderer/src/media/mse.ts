@@ -81,6 +81,7 @@ export class MsePlayer {
   private timer: number | null = null
   private stopped = false
   private started = false
+  private appended = 0
   private objectUrl = ''
   codecs: string[] = []
 
@@ -93,6 +94,16 @@ export class MsePlayer {
   }
 
   hasAudio(): boolean { return this.codecs.some(c => c.startsWith('mp4a') || c === 'opus') }
+
+  receivedBytes(): number { return this.appended }
+
+  /** One-line player state for diagnostics (no video content). */
+  info(): string {
+    const v = this.video, ranges: string[] = []
+    try { for (let i = 0; i < v.buffered.length; i++) ranges.push(`${v.buffered.start(i).toFixed(1)}-${v.buffered.end(i).toFixed(1)}s`) } catch { /* detached */ }
+    const size = v.videoWidth ? `${v.videoWidth}x${v.videoHeight}` : 'no picture size'
+    return `codecs ${this.codecs.join(',') || 'not received'} · ${Math.round(this.appended / 1024)} KB received · buffered ${ranges.join(' ') || 'none'} · at ${v.currentTime.toFixed(1)}s · ready state ${v.readyState} · ${size}${v.error ? ` · decoder error ${v.error.code}${v.error.message ? ` (${v.error.message.slice(0, 80)})` : ''}` : ''}`
+  }
 
   private async run(): Promise<void> {
     let response: Response
@@ -171,6 +182,7 @@ export class MsePlayer {
     let offset = 0
     for (const c of this.queue) { data.set(c, offset); offset += c.length }
     this.queue = []
+    this.appended += data.length
     try {
       buffer.appendBuffer(data)
     } catch (e) {

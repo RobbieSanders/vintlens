@@ -22,11 +22,13 @@ jobs:
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
+      # The build cache (not artifact storage) carries ffmpeg.exe to the Windows job.
       - uses: actions/cache@v4
         id: cache
         with:
           path: ffmpeg-out
-          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v1
+          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v2
+          enableCrossOsArchive: true
       - name: Build trimmed FFmpeg for Windows x64
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -55,11 +57,6 @@ jobs:
           cp ffmpeg.exe ../ffmpeg-out/
           cp COPYING.LGPLv2.1 ../ffmpeg-out/FFMPEG-LGPL.txt
           echo "FFmpeg $FFMPEG_VERSION, LGPL 2.1+, built from https://github.com/FFmpeg/FFmpeg/tree/$FFMPEG_VERSION with the configure options in .github/workflows/build-desktop.yml" > ../ffmpeg-out/FFMPEG-SOURCE.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vintlens-ffmpeg
-          path: ffmpeg-out
-          retention-days: 1
 
   build:
     needs: ffmpeg
@@ -73,12 +70,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Use trimmed FFmpeg when available
-        uses: actions/download-artifact@v4
+      - name: Restore trimmed FFmpeg when available
+        uses: actions/cache/restore@v4
         continue-on-error: true
         with:
-          name: vintlens-ffmpeg
-          path: desktop/resources/ffmpeg
+          path: ffmpeg-out
+          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v2
+          enableCrossOsArchive: true
+      - name: Use trimmed FFmpeg when available
+        shell: pwsh
+        run: |
+          if (Test-Path ../ffmpeg-out/ffmpeg.exe) {
+            New-Item -ItemType Directory -Force resources/ffmpeg | Out-Null
+            Copy-Item ../ffmpeg-out/* resources/ffmpeg/
+            'Using the trimmed LGPL FFmpeg'
+          } else { 'Trimmed FFmpeg unavailable; using ffmpeg-static' }
       - name: Install dependencies (downloads FFmpeg fallback, Electron and the AI model)
         run: npm ci
       - name: Typecheck
@@ -93,9 +99,19 @@ jobs:
           VINTLENS_UPDATE_REPO: ${{ vars.VINTLENS_UPDATE_REPO }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run ${{ inputs.publish && 'release' || 'dist' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VintLens-Windows-Installer
-          path: desktop/dist/*.exe
-          if-no-files-found: error
-          retention-days: 5
+      # Releases do not count against Actions artifact storage. One prerelease per version;
+      # rebuilding the same version replaces its installer.
+      - name: Publish installer as a GitHub release
+        if: ${{ !inputs.publish }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "desktop-v$version"
+          $exe = Get-ChildItem dist -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw 'No installer was built' }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create $tag --title "VintLens for Windows $version" --notes "Built from $env:GITHUB_SHA" --prerelease --target $env:GITHUB_SHA }
+          gh release upload $tag $exe.FullName --clobber

@@ -17,6 +17,9 @@ export interface LiveVideoProps {
   onFirstFrame?: (detail: { hd: boolean; attempt: number; confirmed: boolean; attemptMs: number; source: string }) => void
 }
 
+// Camera streams that connect but cannot be shown directly are converted for this session.
+const convertStreams = new Set<string>()
+
 // Last displayed picture per camera, shown instantly while live video starts. Memory only;
 // cleared whenever camera access ends (lock, sleep, sign-out, window hidden).
 const stills = new Map<string, string>()
@@ -81,14 +84,17 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (streamId) void api.closeStream(streamId)
       streamId = null
     }
-    // Records why a connection ended (sanitized FFmpeg error) for diagnostics and safe reports.
+    // Per-attempt record for diagnostics and safe reports (camera page: the whole sequence).
+    const log: string[] = []
+    const record = (line: string): void => {
+      log.push(line)
+      if (single) void api.putDiagnostic('liveTiming', log.slice(-6).join('\n'))
+      else latest.current.onTiming?.(line)
+    }
+    const convertKey = `${props.camera.key}:${props.hd}`
+    // Records why a connection ended (sanitized FFmpeg error).
     const noteError = (id: string, attempt: number): void => {
-      void api.streamError(id).then(error => {
-        if (!error) return
-        const text = `Attempt ${attempt + 1} (${quality}) ended: ${error}`
-        if (single) void api.putDiagnostic('liveTiming', text)
-        else latest.current.onTiming?.(text)
-      }, () => {})
+      void api.streamError(id).then(error => { if (error) record(`Attempt ${attempt + 1} (${quality}) ended: ${error}`) }, () => {})
     }
 
     const reconnect = (attempt: number): void => {
@@ -96,8 +102,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       teardown()
       const p = latest.current
       if (attempt >= (single ? 3 : 2)) {
-        if (single) void api.putDiagnostic('liveTiming', `Live video unavailable after ${attempt + 1} attempts (${quality})`)
-        else p.onTiming?.(`Unavailable after ${attempt + 1} attempts`)
+        record(single ? `Live video unavailable after ${attempt + 1} attempts (${quality})` : `Unavailable after ${attempt + 1} attempts`)
         p.onLabel(single ? (p.hd && p.camera.qualities.includes('SD') ? 'HD video unavailable right now · Press HD to switch to SD, or More › Reconnect' : 'Video unavailable · More › Reconnect') : 'Unavailable · Open camera to retry', true)
         return
       }
@@ -106,7 +111,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       later(() => { if (!disposed) void start(attempt + 1) }, single ? 350 : 500)
     }
 
-    const start = async (attempt: number, transcode = latest.current.transcode): Promise<void> => {
+    const start = async (attempt: number, transcode = latest.current.transcode || convertStreams.has(convertKey)): Promise<void> => {
       if (disposed) return
       const attemptStarted = performance.now()
       const hd = props.hd
@@ -125,7 +130,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (disposed) { void api.closeStream(handle.id); return }
       const id = handle.id
       streamId = id
-      let frames = false, output = false, previous = -1, lastFrame = performance.now()
+      let frames = false, output = false, outputAt = 0, previous = -1, lastFrame = performance.now()
       const liveLabel = (): void => {
         if (single) latest.current.onLabel('Live' + (props.audio ? (mse.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
         else latest.current.onLabel('', false)
@@ -153,6 +158,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         ended: () => { noteError(id, attempt); reconnect(attempt) },
         ready: () => {
           output = true
+          outputAt = performance.now()
           if (!frames) latest.current.onLabel('Waiting for video…', true)
         }
       }, single ? 1.2 : 2)
@@ -184,7 +190,27 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         // HD may need up to 10 s of stream analysis when the camera's keyframes are far apart.
         const firstLimit = hd ? 15000 : attempt === 0 ? (single ? 7000 : 8000) : 12000
         const limit = frames ? (single ? 12000 : 15000) : firstLimit
-        if (now - lastFrame > limit) { reconnect(attempt); return }
+        // Video format accepted but nothing shown 5 s later: the picture cannot be decoded here.
+        const undecodable = !frames && output && !transcode && now - outputAt > 5000 && mse.receivedBytes() > 256 * 1024
+        if (now - lastFrame > limit || undecodable) {
+          if (!frames) {
+            const state = mse.info()
+            void api.streamTiming(id).then(s => s, () => '').then(server =>
+              record(`Attempt ${attempt + 1} (${quality}${transcode ? ', converted' : ''}): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${state}${server ? ` · ${server}` : ''}`))
+            // The stream arrives but this computer cannot show it: convert this camera's stream to
+            // standard H.264 (compatibility mode for this camera only, for this session).
+            if (output && !transcode) {
+              convertStreams.add(convertKey)
+              record(`Converting this camera's ${quality} stream for compatibility`)
+              latest.current.onLabel(`Converting ${quality} video for this computer…`, true)
+              teardown()
+              later(() => { if (!disposed) void start(attempt, true) }, 300)
+              return
+            }
+          }
+          reconnect(attempt)
+          return
+        }
         later(monitor, frames ? 2000 : 500)
       }
       later(monitor, 500)

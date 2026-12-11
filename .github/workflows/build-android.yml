@@ -45,16 +45,17 @@ jobs:
           PY
       - name: Build VintLens Android release
         run: gradle -p android-tv --no-daemon testReleaseUnitTest assembleRelease
-      - name: Prepare APK
+      # Releases do not count against Actions artifact storage. One prerelease per version.
+      - name: Publish APK as a GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           version=$(grep -oP "versionName '\K[^']+" android-tv/app/build.gradle)
           cp android-tv/app/build/outputs/apk/release/app-release.apk "VintLens-v$version.apk"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VintLens-Android-APK
-          path: VintLens-v*.apk
-          if-no-files-found: error
-          retention-days: 5
+          tag="android-v$version"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "VintLens for Android TV $version" --notes "Built from $GITHUB_SHA" --prerelease --target "$GITHUB_SHA"
+          gh release upload "$tag" "VintLens-v$version.apk" --clobber
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/home-security.p12"
