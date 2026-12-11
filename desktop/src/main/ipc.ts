@@ -2,7 +2,7 @@
 // by the AccessController; popups get a separate, narrower set of handlers.
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { BrowserWindow, app, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, app, clipboard, dialog, ipcMain, shell, webContents, type IpcMainInvokeEvent } from 'electron'
 import { buildSafeReport } from './safeReport'
 import type { Updates } from './updates'
 import type { AccessController } from './access'
@@ -16,7 +16,8 @@ import { validId } from './core/historyClipApi'
 import { trusted } from './core/eventClip'
 import type { Stream } from './core/vivint'
 import type { LiveStreamHub } from './media/liveStreams'
-import { clearStreamFixes, markConversion, needsConversion } from './media/ffmpeg'
+import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatus } from './media/ffmpeg'
+import { checkHdStream, type HdCheck } from './media/hdCheck'
 import type { MediaRegistry } from './media/registry'
 import { TimeShiftRecorder } from './media/timeShift'
 import { clearTestSample, testSample } from './motion/monitor'
@@ -159,7 +160,15 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const stream = camera && selectStream(camera.streams, !!hd)
     if (stream) markConversion(stream)
   }, 'viewer')
-  handle('stream:clear-fixes', () => { access.requireSettings(); clearStreamFixes() })
+  handle('stream:clear-fixes', () => { access.requireSettings(); clearStreamFixes(); hdTried.clear(); notifyCameras() })
+  // HD failed in the normal player and TV-style: hide HD for this camera (remembered 30 days).
+  handle('stream:hd-unavailable', (_e, cameraKey: unknown) => {
+    const camera = session.camera(str(cameraKey, 64))
+    const hd = camera?.streams.find(s => s.label.startsWith('HD'))
+    if (!camera || !hd) return null
+    setHdStatus(hd, 'unavailable')
+    return cameraView(camera)
+  }, 'viewer')
   // True when this camera's stream is already connected (the camera page can start on it instantly).
   handle('stream:is-open', (_e, cameraKey: unknown, hd: unknown, transcode: unknown) => {
     if (!access.canView()) return false
@@ -242,8 +251,41 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('update:install', () => deps.updates.install())
 
   // ---- Local DVR ----
-  // Prewarming must not reopen a camera whose DVR recorder holds its stream.
-  live.cameraBusy = key => [...recorders.values()].some(entry => entry.camera === key)
+  // ---- Background HD check ----
+  // Finds out whether each camera's HD plays normally, needs TV-style playback or does not work,
+  // before anyone presses HD. One camera at a time, only while nobody watches that camera, and it
+  // steps aside as soon as the camera is opened. Results are remembered for 30 days.
+  let hdCheck: { camera: string; check: HdCheck } | null = null
+  const hdTried = new Set<string>()
+  const notifyCameras = (): void => {
+    webContents.fromId(deps.mainWindowId())?.send('cameras:updated', session.cameras.map(cameraView))
+  }
+  const runHdChecks = (): void => {
+    if (hdCheck || !access.canView() || access.notificationOnly) return
+    for (const camera of session.cameras) {
+      const hd = camera.streams.find(s => s.label.startsWith('HD'))
+      if (!hd || hdStatus(hd) || hdTried.has(camera.key) || live.watched(camera.key) || live.cameraBusy(camera.key)) continue
+      hdTried.add(camera.key)
+      const key = camera.key
+      void live.releaseCamera(key, -1).then(() => {
+        if (hdCheck || !access.canView() || live.watched(key)) { hdTried.delete(key); return }
+        const check = checkHdStream(hd)
+        hdCheck = { camera: key, check }
+        void check.result.then(status => {
+          hdCheck = null
+          if (status) { setHdStatus(hd, status); if (status === 'unavailable') notifyCameras() }
+          else hdTried.delete(key)
+          setTimeout(runHdChecks, 3000)
+        })
+      })
+      return
+    }
+  }
+  live.onCameraWanted = camera => { if (hdCheck?.camera === camera) { hdCheck.check.cancel(); hdCheck = null } }
+  setInterval(runHdChecks, 20000).unref()
+
+  // Prewarming must not reopen a camera whose DVR recorder (or HD check) holds its stream.
+  live.cameraBusy = key => [...recorders.values()].some(entry => entry.camera === key) || hdCheck?.camera === key
   handle('dvr:start', async (event, cameraKey: unknown, hd: unknown, transcode: unknown) => {
     access.requireView()
     if (access.notificationOnly) throw new SafeError('DVR unavailable in notification view.')

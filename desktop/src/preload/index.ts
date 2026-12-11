@@ -9,13 +9,13 @@ const INVOKE = new Set([
   'prefs:get', 'prefs:set', 'prefs:profile', 'prefs:preview-mode', 'prefs:duration', 'prefs:local-camera', 'prefs:local-camera-get', 'prefs:alert-cameras', 'prefs:set-alert-cameras',
   'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'motion:test', 'motion:sample',
   'diag:snapshot', 'diag:alert-history', 'diag:report', 'diag:licenses', 'diag:put',
-  'stream:prewarm', 'media:save-snapshot', 'dvr:save-clip', 'app:fullscreen', 'popout:open', 'popout:on-top', 'popout:camera',
+  'stream:prewarm', 'stream:timing', 'stream:is-open', 'stream:needs-conversion', 'stream:hd-unavailable', 'stream:clear-fixes', 'media:save-snapshot', 'dvr:save-clip', 'app:fullscreen', 'popout:open', 'popout:on-top', 'popout:camera',
   'access:renew-login', 'access:renew-verify', 'diag:safe-report', 'update:status', 'update:check', 'update:install',
   'popup:live', 'popup:stream-failed', 'popup:recorded', 'popup:remote-status', 'popup:snapshot', 'popup:action', 'popup:diag'
 ])
 const SEND = new Set(['access:screen', 'access:touch', 'popup:height'])
 const EVENTS = new Set([
-  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'toast', 'clip:status',
+  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'toast', 'clip:status', 'cameras:updated',
   'popup:payload', 'popup:stop-preview', 'popup:local-clip', 'popup:status'
 ])
 

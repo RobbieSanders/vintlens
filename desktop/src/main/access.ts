@@ -4,6 +4,7 @@ import { SafeError, safe } from './core/errors'
 import * as SecurityPolicy from './core/securityPolicy'
 import { VivintClient, type Camera } from './core/vivint'
 import type { Store } from './store'
+import { hdStatus } from './media/ffmpeg'
 import type { SessionVault } from './vault'
 import type { AccessState, CameraView, EntryResult } from '../shared/types'
 
@@ -23,7 +24,13 @@ export interface AccessHooks {
 
 export function cameraView(camera: Camera): CameraView {
   const qualities = new Set<'SD' | 'HD'>()
-  for (const s of camera.streams) qualities.add(s.label.startsWith('HD') ? 'HD' : 'SD')
+  for (const s of camera.streams) {
+    const hd = s.label.startsWith('HD')
+    // HD streams found not to work (checked in the background or after failing) are hidden;
+    // a camera always keeps at least one quality.
+    if (hd && hdStatus(s) === 'unavailable' && camera.streams.some(o => !o.label.startsWith('HD'))) continue
+    qualities.add(hd ? 'HD' : 'SD')
+  }
   return { name: camera.name, key: camera.key, qualities: [...qualities] }
 }
 

@@ -320,6 +320,9 @@ abstract class UiKit extends Activity {
     abstract boolean unlocked(String name,String title,String description,boolean scroll);
     abstract void showGrid();
     abstract boolean preferredHd(VivintClient.Camera camera);
+    abstract boolean hdAvailable(VivintClient.Camera camera);
+    abstract void markHdUnavailable(VivintClient.Camera camera);
+    abstract void resetHdChecks();
     abstract void rememberQuality(VivintClient.Camera camera,boolean hd);
     abstract void showSingle(VivintClient.Camera camera,boolean hd);
     abstract void showSingle(VivintClient.Camera camera,boolean hd,boolean audio);

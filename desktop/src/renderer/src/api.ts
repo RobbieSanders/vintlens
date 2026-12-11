@@ -71,6 +71,7 @@ export const api = {
   streamTiming: (id: string) => call<string>('stream:timing', id),
   streamNeedsConversion: (cameraKey: string, hd: boolean) => call<void>('stream:needs-conversion', cameraKey, hd),
   clearStreamFixes: () => call<void>('stream:clear-fixes'),
+  streamHdUnavailable: (cameraKey: string) => call<CameraView | null>('stream:hd-unavailable', cameraKey),
   streamIsOpen: (cameraKey: string, hd: boolean, transcode: boolean) => call<boolean>('stream:is-open', cameraKey, hd, transcode),
   saveSnapshot: (dataUrl: string, cameraName: string) => call<string | null>('media:save-snapshot', dataUrl, cameraName),
   saveDvrClip: (id: string, seconds: number, cameraName: string) => call<string | null>('dvr:save-clip', id, seconds, cameraName),

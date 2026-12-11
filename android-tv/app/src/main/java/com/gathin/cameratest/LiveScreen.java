@@ -28,7 +28,23 @@ abstract class LiveScreen extends DvrController {
         if("list".equals(singleReturn))showList();else showGrid();
     }
     boolean preferredHd(VivintClient.Camera camera){
-        return getPreferences(MODE_PRIVATE).getBoolean("singleHD:"+camera.key,false);
+        return hdAvailable(camera)&&getPreferences(MODE_PRIVATE).getBoolean("singleHD:"+camera.key,false);
+    }
+    /** HD is offered when the camera has an HD stream that has not failed every attempt in the last 30 days. */
+    boolean hdAvailable(VivintClient.Camera camera){
+        boolean hasHd=false,hasSd=false;
+        for(VivintClient.Stream s:camera.streams){if(s.label.startsWith("HD"))hasHd=true;else hasSd=true;}
+        if(!hasHd)return false;
+        long failed=getPreferences(MODE_PRIVATE).getLong("hdUnavailable:"+camera.key,0);
+        return !hasSd||failed==0||System.currentTimeMillis()-failed>30L*24*60*60*1000;
+    }
+    void markHdUnavailable(VivintClient.Camera camera){
+        getPreferences(MODE_PRIVATE).edit().putLong("hdUnavailable:"+camera.key,System.currentTimeMillis()).putBoolean("singleHD:"+camera.key,false).apply();
+    }
+    void resetHdChecks(){
+        SharedPreferences prefs=getPreferences(MODE_PRIVATE);SharedPreferences.Editor e=prefs.edit();
+        for(String key:prefs.getAll().keySet())if(key.startsWith("hdUnavailable:"))e.remove(key);
+        e.apply();
     }
     void rememberQuality(VivintClient.Camera camera,boolean hd){
         getPreferences(MODE_PRIVATE).edit().putBoolean("singleHD:"+camera.key,hd).apply();
@@ -47,7 +63,7 @@ abstract class LiveScreen extends DvrController {
         LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);bar.setPadding(dp(4),dp(4),dp(4),dp(4));bar.setBackground(glass());singleBar=bar;
         Button prev=tool(bar,"‹ Prev",()->stepCamera(-1));prev.setEnabled(!notificationOnly);prev.setFocusable(!notificationOnly);prev.setContentDescription("Previous camera");
         Button next=tool(bar,"Next ›",()->stepCamera(1));next.setEnabled(!notificationOnly);next.setFocusable(!notificationOnly);next.setContentDescription("Next camera");
-        qualityButton=tool(bar,hd?"HD":"SD",()->{boolean nextHd=!activeHd;rememberQuality(camera,nextHd);showSingle(camera,nextHd,activeAudio,dvrEnabled);});
+        if(hdAvailable(camera))qualityButton=tool(bar,hd?"HD":"SD",()->{boolean nextHd=!activeHd;rememberQuality(camera,nextHd);showSingle(camera,nextHd,activeAudio,dvrEnabled);});
         tool(bar,audio?"Mute":"Audio",()->{if(dvrEnabled){status.setText("DVR is muted. Turn DVR off to use live audio.");return;}showSingle(camera,activeHd,!activeAudio,false);});
         if(!notificationOnly)dvrButton=tool(bar,dvrEnabled?"DVR: On":"DVR: Off",this::toggleLocalDvr);
         tool(bar,"More",()->showLiveOptions(camera));

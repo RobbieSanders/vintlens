@@ -56,7 +56,7 @@ export function App(): React.JSX.Element {
     if (result.target) {
       const camera = result.cameras.find(c => c.name === result.target)
       if (camera) {
-        const hd = bool(prefs.app, `singleHD:${camera.key}`, false)
+        const hd = bool(prefs.app, `singleHD:${camera.key}`, false) && camera.qualities.includes('HD')
         go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo: result.fromNotification ? 'exit' : 'grid' })
         return
       }
@@ -101,7 +101,12 @@ export function App(): React.JSX.Element {
       api.on('access:settings-expired', () => {
         if (['settings', 'manage', 'changePin'].includes(screenRef.current.name)) go({ name: 'grid' })
       }),
-      api.on('toast', text => { setToastText(String(text)); window.setTimeout(() => setToastText(''), 6000) })
+      api.on('toast', text => { setToastText(String(text)); window.setTimeout(() => setToastText(''), 6000) }),
+      // Background HD check results (HD hidden for cameras where it does not work).
+      api.on('cameras:updated', payload => {
+        const views = Array.isArray(payload) ? payload as CameraView[] : []
+        setAllCameras(prev => prev.map(c => views.find(v => v.key === c.key) ?? c))
+      })
     ]
     return () => off.forEach(f => f())
   }, [entry, go])
@@ -156,7 +161,8 @@ export function App(): React.JSX.Element {
       if (category) setSettingsCategory(category)
       void api.accessState().then(state => go(state.settingsUntil > Date.now() ? { name: 'settings' } : { name: 'settingsPin', then: 'settings' }))
     },
-    preferredHd: camera => bool(prefs.app, `singleHD:${camera.key}`, false),
+    // HD only when chosen for this camera and the camera's HD works (SD otherwise).
+    preferredHd: camera => bool(prefs.app, `singleHD:${camera.key}`, false) && (allCameras.find(c => c.key === camera.key) ?? camera).qualities.includes('HD'),
     rememberQuality: (camera, hd) => { void setPref('app', `singleHD:${camera.key}`, hd) },
     showSingle: (camera, hd, returnTo, fullscreen) => go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo, fullscreen }),
     leaveSingle: returnTo => {

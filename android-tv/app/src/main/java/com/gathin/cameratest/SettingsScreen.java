@@ -61,6 +61,8 @@ abstract class SettingsScreen extends ActivityScreens {
                 toggleSecurity("Float controls over video","floatingControls",false);
                 toggle("Low-memory mode (single camera dashboard)","lowMemory",false,()->{gridPage=0;});
                 root.addView(text("Float controls places controls over the video instead of below it.",14,MUTED));
+                button("Check HD on all cameras again",()->{resetHdChecks();status.setText("HD is offered again on every camera that has it. Cameras where HD doesn't play hide it after one try.");});
+                root.addView(text("Cameras whose HD stream doesn't play hide the HD option for 30 days. Use this after a camera firmware update or Wi-Fi change.",13,MUTED));
                 section("Local DVR");
                 button("Rewind retention: "+bufferMinutes()+" minutes",this::chooseBufferDuration);
                 root.addView(text("Enable DVR from a camera page. Buffered live viewing is muted and delayed. Local footage clears when leaving the camera.",13,MUTED));
@@ -300,7 +302,7 @@ abstract class SettingsScreen extends ActivityScreens {
         showSettings();
     }
     void renderAbout(){
-        root.addView(text("VintLens · Version 0.56.2",22,WHITE));
+        root.addView(text("VintLens · Version 0.56.3",22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

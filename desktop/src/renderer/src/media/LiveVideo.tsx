@@ -14,6 +14,8 @@ export interface LiveVideoProps {
   onLabel: (text: string, visible: boolean) => void
   onTiming?: (message: string) => void
   /** source: how the main process served the stream (warm connection or new-connection timings). */
+  /** This camera's HD failed in the normal player and TV-style: HD is hidden from now on. */
+  onHdUnavailable?: (camera: CameraView) => void
   onFirstFrame?: (detail: { hd: boolean; attempt: number; confirmed: boolean; attemptMs: number; source: string }) => void
 }
 
@@ -70,6 +72,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     let player: MsePlayer | RawPlayer | null = null
     let streamId: string | null = null
     let mainShown = false
+    // TV-style playback is tried once per opening; a failed switch never loops.
+    let switched = false, decodedTried = false
     let timers: number[] = []
     let cancelFrame: (() => void) | null = null
     const later = (fn: () => void, ms: number): void => { timers.push(window.setTimeout(fn, ms)) }
@@ -102,6 +106,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       const p = latest.current
       if (attempt >= (single ? 3 : 2)) {
         record(single ? `Live video unavailable after ${attempt + 1} attempts (${quality})` : `Unavailable after ${attempt + 1} attempts`)
+        // HD that fails in the normal player and TV-style does not work on this camera: hide it.
+        if (p.hd && decodedTried) void api.streamHdUnavailable(p.camera.key).then(view => { if (view && !disposed) latest.current.onHdUnavailable?.(view) }, () => {})
         p.onLabel(single ? (p.hd && p.camera.qualities.includes('SD') ? 'HD video unavailable right now · Press HD to switch to SD, or More › Reconnect' : 'Video unavailable · More › Reconnect') : 'Unavailable · Open camera to retry', true)
         return
       }
@@ -112,6 +118,8 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
 
     /** Moves this camera stream to TV-style decoding (remembered), as the TV's VLC player does. */
     const switchToDecoding = (attempt: number, reason: string): void => {
+      if (switched) { record(`; TV-style playback was already tried`); reconnect(attempt); return }
+      switched = true
       void api.streamNeedsConversion(props.camera.key, props.hd).catch(() => {})
       record(`${reason}; switching this camera's ${quality} stream to TV-style decoding`)
       latest.current.onLabel(`Switching ${quality} to TV-style playback…`, true)
@@ -122,6 +130,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     // TV-style playback: FFmpeg decodes the stream and pictures are drawn on a canvas.
     const startDecoded = (url: string, id: string, attempt: number, attemptStarted: number): void => {
       const canvasEl = canvas.current!
+      decodedTried = true
       element.style.display = 'none'; canvasEl.style.display = 'block'
       let frames = false, lastFrame = performance.now()
       const raw = new RawPlayer(canvasEl, url, {

@@ -13,8 +13,15 @@ export function Single(props: Props): React.JSX.Element {
   const app = useApp()
   const { camera } = props
   const notificationOnly = app.notificationOnly
-  // The quality is exactly what the user chose (SD unless HD was picked); it never switches on its own.
+  // The quality is exactly what the user chose (SD unless HD was picked); it only changes when
+  // this camera's HD turns out not to work at all, and then HD is no longer offered.
   const liveHd = props.hd
+  const hdAvailable = (app.allCameras.find(c => c.key === camera.key) ?? camera).qualities.includes('HD')
+  useEffect(() => {
+    if (!props.hd || hdAvailable) return
+    app.toast("HD isn't available on this camera. Showing SD.")
+    app.go({ name: 'single', camera, hd: false, audio: props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
+  }, [hdAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
   const [label, setLabel] = useState('Connecting to live camera…')
   const [epoch, setEpoch] = useState(0)
   const [options, setOptions] = useState(false)
@@ -263,7 +270,7 @@ export function Single(props: Props): React.JSX.Element {
       <div className="toolbar">
         <Button disabled={notificationOnly} onClick={() => step(-1)} title="Previous camera"><span onMouseEnter={() => prewarm(-1)}>‹ Prev</span></Button>
         <Button disabled={notificationOnly} onClick={() => step(1)} title="Next camera"><span onMouseEnter={() => prewarm(1)}>Next ›</span></Button>
-        <Button onClick={() => { const next = !liveHd; app.rememberQuality(camera, next); app.go({ name: 'single', camera, hd: next, audio: props.audio, dvr: dvrEnabled, returnTo: props.returnTo, fullscreen }) }}>{liveHd ? 'HD' : 'SD'}</Button>
+        {hdAvailable && <Button onClick={() => { const next = !liveHd; app.rememberQuality(camera, next); app.go({ name: 'single', camera, hd: next, audio: props.audio, dvr: dvrEnabled, returnTo: props.returnTo, fullscreen }) }}>{liveHd ? 'HD' : 'SD'}</Button>}
         <Button onClick={() => {
           if (dvrEnabled) { app.setStatus('DVR is muted. Turn DVR off to use live audio.'); setLabel('DVR is muted. Turn DVR off to use live audio.'); return }
           app.go({ name: 'single', camera, hd: liveHd, audio: !props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
@@ -312,6 +319,7 @@ export function Single(props: Props): React.JSX.Element {
         {!dvrEnabled && (
           <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode}
             onLabel={text => setLabel(text)}
+            onHdUnavailable={view => app.setAllCameras(app.allCameras.map(c => (c.key === view.key ? view : c)))}
             onFirstFrame={d => {
               void api.putDiagnostic('liveTiming', `${d.confirmed ? 'First displayed frame observed' : 'Video output ready (frame timing unavailable)'}: ${Math.round(performance.now() - openedAt.current)} ms · Current connection: ${d.attemptMs} ms · ${d.hd ? 'HD' : 'SD'} · Attempt ${d.attempt + 1} · ${d.attempt === 0 ? 'Low-latency start' : 'Standard start'}${d.source ? ` · ${d.source}` : ''}`)
             }} />

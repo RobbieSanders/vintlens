@@ -185,8 +185,15 @@ export class LiveStreamHub {
     return `new connection: stream ready ${s.initAt ? s.initAt - s.startedAt : '?'} ms, first video ${s.videoAt ? s.videoAt - s.startedAt : '?'} ms`
   }
 
-  /** Set by the IPC layer: true while a DVR recorder holds this camera's stream. */
+  /** Set by the IPC layer: true while a DVR recorder or a background HD check holds this camera. */
   cameraBusy: (camera: string) => boolean = () => false
+  /** Called whenever a viewer opens a camera (the background HD check steps aside). */
+  onCameraWanted: (camera: string) => void = () => {}
+
+  /** True when someone is watching any stream of this camera. */
+  watched(camera: string): boolean {
+    return [...this.sources.values()].some(s => s.camera === camera && !s.exited && s.consumers.size > 0)
+  }
 
   /**
    * Closes every connection to a camera that is idle or watched only by `owner` (the page
@@ -331,6 +338,7 @@ export class LiveStreamHub {
   }
 
   open(stream: Stream, options: LiveOptions, owner: number, camera = ''): string {
+    if (camera) this.onCameraWanted(camera)
     const key = this.sourceKey(stream, options)
     let source = this.sources.get(key)
     if (!source || source.exited) source = this.spawn(stream, options, key, camera)

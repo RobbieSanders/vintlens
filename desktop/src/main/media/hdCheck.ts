@@ -1,0 +1,106 @@
+// Background HD check: finds out, without anyone pressing HD, whether a camera's HD stream
+// plays in the normal player, needs TV-style playback, or does not work at all. Vivint cameras
+// allow one stream at a time, so a check runs only for a camera that has no open connection,
+// one camera at a time, and stops immediately when that camera is wanted.
+import type { Stream } from '../core/vivint'
+import { FfmpegProcess, isFormatError, markLongProbe, rtspInput, type HdStatus } from './ffmpeg'
+import { fragmentStartsWithKeyframe } from './liveStreams'
+
+// Cameras send a complete picture every 1-4 s normally; 12 s leaves room for slow ones.
+const COPY_MS = 12000
+// TV-style check: first picture within 10 s, then at least 3 pictures per second for 6 s.
+const DECODE_MS = 10000
+const WINDOW_MS = 6000
+const MIN_FPS = 3
+
+export interface HdCheck { result: Promise<HdStatus | null>; cancel(): void }
+
+/** True when an mdat (length-prefixed NAL units) holds an IDR picture: H.264 type 5, HEVC IRAP 16-21. */
+export function containsIdr(mdat: Buffer, hevc: boolean): boolean {
+  let o = 8
+  while (o + 5 <= mdat.length) {
+    const size = mdat.readUInt32BE(o)
+    if (size <= 0 || o + 4 + size > mdat.length) return false
+    const header = mdat[o + 4]
+    const type = hevc ? (header >> 1) & 0x3f : header & 0x1f
+    if (hevc ? type >= 16 && type <= 21 : type === 5) return true
+    o += 4 + size
+  }
+  return false
+}
+
+/** Step 1: copy to fragmented MP4; a keyframe within 12 s means the normal player can start. */
+function copyCheck(stream: Stream, cancelled: () => boolean): { result: Promise<'ok' | 'nokey' | 'none' | 'format' | null>; stop(): void } {
+  const args = [...rtspInput(stream, { lowLatency: false }), '-map', '0:v:0', '-c:v', 'copy', '-an',
+    '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', 'pipe:1']
+  const process = new FfmpegProcess(args, { stdout: true })
+  let pending = Buffer.alloc(0), moof: Buffer | null = null, fragments = 0, settled = false, hevc = false
+  let resolve!: (v: 'ok' | 'nokey' | 'none' | 'format' | null) => void
+  const result = new Promise<'ok' | 'nokey' | 'none' | 'format' | null>(r => { resolve = r })
+  const finish = (v: 'ok' | 'nokey' | 'none' | 'format' | null): void => { if (settled) return; settled = true; clearTimeout(timer); process.kill(); resolve(cancelled() ? null : v) }
+  const timer = setTimeout(() => finish(fragments > 0 ? 'nokey' : 'none'), COPY_MS)
+  process.child.stdout!.on('data', (chunk: Buffer) => {
+    let buffer = pending.length ? Buffer.concat([pending, chunk]) : chunk
+    let offset = 0
+    while (buffer.length - offset >= 8) {
+      const size = buffer.readUInt32BE(offset)
+      if (size < 8 || buffer.length - offset < size) break
+      const box = buffer.subarray(offset, offset + size)
+      offset += size
+      const type = box.toString('latin1', 4, 8)
+      if (type === 'moov') hevc = box.includes('hvcC') || box.includes('hvc1') || box.includes('hev1')
+      else if (type === 'moof') moof = Buffer.from(box)
+      // FFmpeg also flags intra-refresh recovery points as keyframes; Chromium needs a real IDR.
+      else if (type === 'mdat' && moof) { fragments++; if (fragmentStartsWithKeyframe(moof) && containsIdr(box, hevc)) { finish('ok'); return } moof = null }
+    }
+    pending = Buffer.from(buffer.subarray(offset))
+  })
+  process.onExit(() => finish(isFormatError(process.lastError()) ? 'format' : fragments > 0 ? 'nokey' : 'none'))
+  return { result, stop: () => finish(null) }
+}
+
+/** Step 2: decode like the TV does; steady pictures mean TV-style playback works. */
+function decodeCheck(stream: Stream, cancelled: () => boolean): { result: Promise<boolean | null>; stop(): void } {
+  const args = [...rtspInput(stream, { lowLatency: false, hardware: true }), '-map', '0:v:0', '-an',
+    '-vf', "scale='min(640,iw)':-2", '-pix_fmt', 'yuv420p', '-f', 'yuv4mpegpipe', 'pipe:1']
+  const process = new FfmpegProcess(args, { stdout: true })
+  // Smooth enough to watch: at least MIN_FPS pictures per second over WINDOW_MS after the first.
+  let frames = 0, firstAt = 0, settled = false
+  let resolve!: (v: boolean | null) => void
+  const result = new Promise<boolean | null>(r => { resolve = r })
+  const finish = (v: boolean | null): void => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(window); process.kill(); resolve(cancelled() ? null : v) }
+  let window: NodeJS.Timeout | undefined
+  const enough = (): boolean => frames >= MIN_FPS * (WINDOW_MS / 1000)
+  const timer = setTimeout(() => finish(false), DECODE_MS)
+  process.child.stdout!.on('data', (chunk: Buffer) => {
+    // Each picture starts with "FRAME"; counting markers is enough for a check.
+    for (let i = chunk.indexOf('FRAME'); i >= 0; i = chunk.indexOf('FRAME', i + 5)) {
+      if (!firstAt) { firstAt = Date.now(); clearTimeout(timer); window = setTimeout(() => finish(enough()), WINDOW_MS); continue }
+      frames++
+    }
+  })
+  process.onExit(() => finish(firstAt > 0 && enough()))
+  return { result, stop: () => finish(null) }
+}
+
+/** Checks one HD stream. Resolves null when cancelled (the result is then not stored). */
+export function checkHdStream(stream: Stream): HdCheck {
+  let cancelled = false
+  let stopCurrent: () => void = () => {}
+  const result = (async (): Promise<HdStatus | null> => {
+    for (let round = 0; round < 3; round++) {
+      const copy = copyCheck(stream, () => cancelled); stopCurrent = copy.stop
+      const outcome = await copy.result
+      if (outcome === null) return null
+      if (outcome === 'ok') return 'ok'
+      if (outcome === 'format') { markLongProbe(stream); continue }
+      if (outcome === 'none') return 'unavailable'
+      const decode = decodeCheck(stream, () => cancelled); stopCurrent = decode.stop
+      const decoded = await decode.result
+      if (decoded === null) return null
+      return decoded ? 'decode' : 'unavailable'
+    }
+    return 'unavailable'
+  })()
+  return { result, cancel: () => { cancelled = true; stopCurrent() } }
+}

@@ -151,7 +151,8 @@ export function rtspUrl(stream: Stream): string {
 //  - convert: the stream arrives but Chromium cannot show it (e.g. intra-refresh H.264 without
 //    keyframes), so it is converted to standard H.264.
 // Streams are keyed by a hash of address and user name; no address is stored.
-export interface StreamFix { long?: boolean; probe?: number; convert?: boolean; at: number }
+export type HdStatus = 'ok' | 'decode' | 'unavailable'
+export interface StreamFix { long?: boolean; probe?: number; convert?: boolean; hd?: HdStatus; at: number }
 let fixes: Record<string, StreamFix> = {}
 let saveFixes: (value: Record<string, StreamFix>) => void = () => {}
 const FIX_DAYS = 30
@@ -181,10 +182,18 @@ export function markLongProbe(stream: Stream): void {
 export function needsConversion(stream: Stream): boolean { return !!fixes[fixKey(stream)]?.convert }
 export function markConversion(stream: Stream): void { updateFix(stream, { convert: true }, 'cannot be shown directly; converted') }
 export function clearStreamFixes(): void { fixes = {}; saveFixes(fixes) }
+/** Result of the background HD check (or of HD failing every way when someone tried it). */
+export function hdStatus(stream: Stream): HdStatus | undefined { return fixes[fixKey(stream)]?.hd }
+export function setHdStatus(stream: Stream, status: HdStatus): void {
+  updateFix(stream, status === 'decode' ? { hd: status, convert: true } : { hd: status },
+    status === 'ok' ? 'plays normally' : status === 'decode' ? 'needs TV-style playback' : 'does not work; HD hidden for this camera')
+}
 export function streamFixSummary(): string {
   const all = Object.values(fixes)
   if (!all.length) return 'None'
-  return `${all.filter(f => f.convert).length} stream(s) converted, ${all.filter(f => f.long).length} with longer probe (${all.filter(f => f.long).map(f => `${f.probe ?? 2.5} s`).join(', ')})`
+  const hd = (s: HdStatus): number => all.filter(f => f.hd === s).length
+  return `${all.filter(f => f.convert).length} stream(s) TV-style/converted, ${all.filter(f => f.long).length} with longer probe (${all.filter(f => f.long).map(f => `${f.probe ?? 2.5} s`).join(', ')})`
+    + ` · HD checked: ${hd('ok')} normal, ${hd('decode')} TV-style, ${hd('unavailable')} hidden`
 }
 /** True when FFmpeg failed because it could not identify the stream, not because of the network. */
 export function isFormatError(error: string): boolean {

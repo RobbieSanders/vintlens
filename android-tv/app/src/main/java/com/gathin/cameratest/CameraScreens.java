@@ -167,10 +167,13 @@ abstract class CameraScreens extends AuthScreens {
         loadOverview(false);
     }
     void cameraOptions(VivintClient.Camera camera,int index){
+        final boolean hd=hdAvailable(camera);
+        String[] items=hd?new String[]{"Open HD","Open SD","Refresh camera dashboard"}:new String[]{"Open SD","Refresh camera dashboard"};
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(camera.name)
-            .setItems(new String[]{"Open HD","Open SD","Refresh camera dashboard"},(dialog,which)->{
-                if(which==2){refreshCameras();return;}
-                selectedIndex=index;singleReturn="grid";rememberQuality(camera,which==0);showSingle(camera,which==0);
+            .setItems(items,(dialog,which)->{
+                int choice=hd?which:which+1;
+                if(choice==2){refreshCameras();return;}
+                selectedIndex=index;singleReturn="grid";rememberQuality(camera,choice==0);showSingle(camera,choice==0);
             }).setNegativeButton("Cancel",null).show();
     }
     void openFromGrid(int index){
@@ -279,7 +282,13 @@ abstract class CameraScreens extends AuthScreens {
         if(attempt>=(single?3:2)){
             if(single){getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("liveTiming","Live video unavailable after "+(attempt+1)+" attempts ("+(hd?"HD":"SD")+")").apply();liveHistory(camera.name+" · "+(hd?"HD":"SD")+" unavailable after "+(attempt+1)+" attempts");}
             if(!single)reportGridTiming(camera,"Unavailable after "+(attempt+1)+" attempts");
-            label.setText(single?(hd&&alternate?"HD video unavailable right now · Press HD to switch to SD":"Video unavailable · Try switching quality"):"Unavailable · Open camera to retry");label.setVisibility(View.VISIBLE);return;
+            // HD that fails every attempt does not work on this camera: stop offering it, show SD.
+            if(single&&hd&&alternate){
+                markHdUnavailable(camera);liveHistory(camera.name+" · HD hidden for this camera (did not play)");
+                Toast.makeText(this,"HD isn't available on this camera. Showing SD.",Toast.LENGTH_LONG).show();
+                showSingle(camera,false,audio,false);return;
+            }
+            label.setText(single?"Video unavailable · Try again later":"Unavailable · Open camera to retry");label.setVisibility(View.VISIBLE);return;
         }
         // The chosen quality never changes on its own (SD unless the viewer picked HD).
         boolean nextHd=hd;
