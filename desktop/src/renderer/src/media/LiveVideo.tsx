@@ -11,7 +11,6 @@ export interface LiveVideoProps {
   transcode: boolean
   delayMs?: number
   onLabel: (text: string, visible: boolean) => void
-  onNeedTranscode: () => void
   onTiming?: (message: string) => void
   /** source: how the main process served the stream (warm connection or new-connection timings). */
   onFirstFrame?: (detail: { hd: boolean; attempt: number; confirmed: boolean; attemptMs: number; source: string }) => void
@@ -149,7 +148,13 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         unsupported: () => {
           if (disposed) return
           teardown()
-          if (!transcode) { latest.current.onNeedTranscode(); latest.current.onLabel('Switching to video compatibility mode…', true); later(() => start(attempt, true), 200) }
+          // Only this camera stream is converted (remembered); other cameras keep direct playback.
+          if (!transcode) {
+            void api.streamNeedsConversion(props.camera.key, hd).catch(() => {})
+            record(`Format not supported on this computer (${mse.codecs.join(',') || 'unknown'}); converting this camera's ${quality} stream`)
+            latest.current.onLabel(`Converting ${quality} video for this computer…`, true)
+            later(() => start(attempt, true), 200)
+          }
           else latest.current.onLabel(single ? 'Video format not supported on this computer' : 'Unsupported video', true)
         },
         failed: () => { noteError(id, attempt); reconnect(attempt) },

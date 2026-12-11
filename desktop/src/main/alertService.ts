@@ -1,5 +1,6 @@
 // Port of AlertService: background monitoring while signed in (system tray replaces the
 // Android foreground service).
+import { needsConversion } from './media/ffmpeg'
 import { Notification, net, type NativeImage } from 'electron'
 import { AlertExtras, AlertPreferences } from './alertPrefs'
 import type { AccessController } from './access'
@@ -564,7 +565,8 @@ export class AlertService {
     const lookupMs = Math.round(performance.now() - started)
     this.diag('previewLookup', `${result.cached ? 'Memory cache hit' : 'Camera lookup (cache miss or queued refresh)'} · ${lookupMs} ms`)
     if (matches !== 1 || !chosen || this.activeAlert !== a || !this.popupAllowed()) { this.diag('previewState', 'No unique compatible stream'); throw new SafeError('Preview unavailable') }
-    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode(), lowLatency: this.options.fastPreviewBuffer(), hardware: !this.options.softwarePreview() }, sender)
+    // Popup previews use the same remembered per-camera conversion as camera pages.
+    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: this.options.fastPreviewBuffer(), hardware: !this.options.softwarePreview() }, sender)
     this.diag('previewState', `Connecting · ${this.options.softwarePreview() ? 'software' : 'hardware'} decoder preference · ${this.options.fastPreviewBuffer() ? 'reduced' : 'standard'} buffer`)
     return { id, url: this.deps.media.liveUrl(id), quality: chosen.label.startsWith('HD') ? 'HD' : 'SD', label: chosen.label, cached: result.cached, lookupMs }
   }

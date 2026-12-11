@@ -307,7 +307,7 @@ export function Single(props: Props): React.JSX.Element {
         {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name} · {app.status || label}</div>}
         {!dvrEnabled && (
           <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode}
-            onLabel={text => setLabel(text)} onNeedTranscode={app.needTranscode}
+            onLabel={text => setLabel(text)}
             onFirstFrame={d => {
               void api.putDiagnostic('liveTiming', `${d.confirmed ? 'First displayed frame observed' : 'Video output ready (frame timing unavailable)'}: ${Math.round(performance.now() - openedAt.current)} ms · Current connection: ${d.attemptMs} ms · ${d.hd ? 'HD' : 'SD'} · Attempt ${d.attempt + 1} · ${d.attempt === 0 ? 'Low-latency start' : 'Standard start'}${d.source ? ` · ${d.source}` : ''}`)
             }} />

@@ -445,13 +445,17 @@ abstract class AlertPopup extends Service {
     }
     @androidx.media3.common.util.UnstableApi
     void playLocalClip(VivintClient.Alert event,String marker,int generation){
+        playLocalClip(event,marker,generation,false);
+    }
+    @androidx.media3.common.util.UnstableApi
+    void playLocalClip(VivintClient.Alert event,String marker,int generation,boolean softwareRetry){
         if(popupClip==null||popupTexture==null||popupStream!=null||generation!=previewGeneration)return;
         try{
             localFirstFrame=false;if(localReplay!=null)localReplay.setVisibility(View.GONE);
             final long began=SystemClock.elapsedRealtime();
             diagnostics().edit().putString("livePlaybackStage55","Loading local HLS recording").putLong("liveClipFirstFrame55",0).apply();
-            localStatus("Loading recorded event…");
-            androidx.media3.exoplayer.ExoPlayer player=ProgressiveClip.create(this,true);popupStream=player;
+            localStatus(softwareRetry?"Retrying recording with software decoder…":"Loading recorded event…");
+            androidx.media3.exoplayer.ExoPlayer player=ProgressiveClip.create(this,true,softwareRetry);popupStream=player;
             popupStreamFrame.setVisibility(View.VISIBLE);player.setVideoTextureView(popupTexture);
             player.addListener(new androidx.media3.common.Player.Listener(){
                 @Override public void onRenderedFirstFrame(){
@@ -462,7 +466,14 @@ abstract class AlertPopup extends Service {
                     }
                 }
                 @Override public void onPlaybackStateChanged(int state){if(state==androidx.media3.common.Player.STATE_ENDED)ui.post(()->finishLocalVideo(player,generation,localFirstFrame?"Recording ended":"No video frame decoded"));}
-                @Override public void onPlayerError(androidx.media3.common.PlaybackException e){ui.post(()->finishLocalVideo(player,generation,"Video failed: "+e.getErrorCodeName()));}
+                @Override public void onPlayerError(androidx.media3.common.PlaybackException e){ui.post(()->{
+                    if(player!=popupStream||generation!=previewGeneration)return;
+                    boolean retry=!softwareRetry
+                        &&e.errorCode==androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED
+                        &&overlay!=null&&localImageAllowed(event,marker);
+                    finishLocalVideo(player,generation,"Video failed: "+e.getErrorCodeName());
+                    if(retry)playLocalClip(event,marker,generation,true);
+                });}
             });
             androidx.media3.common.MediaItem item=new androidx.media3.common.MediaItem.Builder().setUri(android.net.Uri.fromFile(popupClip)).setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).build();
             player.setMediaSource(new androidx.media3.exoplayer.hls.HlsMediaSource.Factory(new androidx.media3.datasource.DefaultDataSource.Factory(this)).createMediaSource(item));

@@ -39,7 +39,7 @@ export function Popout(): React.JSX.Element {
     <div className="popout-app">
       <div className="stage" ref={stage} style={{ flex: 1 }} onDoubleClick={() => void api.fullscreen()}>
         <LiveVideo key={`${hd}:${audio}:${epoch}`} camera={camera} hd={hd} audio={audio} mode="single" transcode={transcode}
-          onLabel={text => setLabel(text)} onNeedTranscode={() => setTranscode(true)} />
+          onLabel={text => setLabel(text)} />
         {!label.startsWith('Live') && <div className="caption">{label}</div>}
         <div className="popout-bar">
           <span className="name">{camera.name}</span>

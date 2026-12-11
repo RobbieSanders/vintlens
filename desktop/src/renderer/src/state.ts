@@ -55,7 +55,6 @@ export interface AppContext {
   showSingle(camera: CameraView, hd: boolean, returnTo: 'grid' | 'list' | 'exit', fullscreen?: boolean): void
   leaveSingle(returnTo: 'grid' | 'list' | 'exit'): void
   transcode: boolean
-  needTranscode(): void
   /** Days left on the 30-day Vivint sign-in when three or fewer remain, else null. */
   renewDays: number | null
   refreshAccess(): void

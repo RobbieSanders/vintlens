@@ -255,7 +255,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     await live.releaseCamera(camera.key, event.sender.id)
     access.requireView()
     try {
-      recorder = new TimeShiftRecorder(stream, { minutes: bufferMinutes(), motion: false, live: false, record: true, sampleInterval: 1000, transcode: !!transcode, cacheRoot: deps.cacheRoot })
+      recorder = new TimeShiftRecorder(stream, { minutes: bufferMinutes(), motion: false, live: false, record: true, sampleInterval: 1000, transcode: !!transcode || needsConversion(stream), cacheRoot: deps.cacheRoot })
     } catch (e) {
       throw new SafeError(e instanceof Error && e.message === 'Not enough free storage' ? 'Not enough free storage' : 'Could not start local recorder')
     }

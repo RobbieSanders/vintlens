@@ -105,22 +105,26 @@ export async function detectHardwareEncoder(): Promise<string | null> {
 export function encoderStatus(): string { return hardwareEncoder ? `${hardwareEncoder} (hardware)` : availableEncoders().has('libx264') ? 'libx264 (software)' : 'h264_mf' }
 
 /**
- * H.264 encoder for compatibility mode. Live conversion prefers a working hardware encoder,
- * caps the picture at 1920 pixels wide and never uses B-frames; otherwise x264 (GPL build) or
- * Windows Media Foundation.
+ * H.264 encoder for compatibility conversion (only streams that need it). Order: a hardware
+ * encoder verified on this PC (NVENC, AMF, Quick Sync), then x264 (local GPL build), then Windows
+ * Media Foundation, which itself uses the GPU's encoder when Windows has one. Every path caps the
+ * picture at 1920 pixels wide and uses no B-frames, so weaker PCs keep up.
  */
 export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
-  if (purpose === 'live') {
-    const scale = ['-vf', "scale='min(1920,iw)':-2", '-g', '30', '-bf', '0']
-    if (hardwareEncoder) return [...HARDWARE_ARGS[hardwareEncoder], '-pix_fmt', 'nv12', ...scale]
-    if (availableEncoders().has('libx264')) return ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', ...scale]
+  const common = ['-vf', "scale='min(1920,iw)':-2", '-g', '30', '-bf', '0']
+  if (hardwareEncoder) {
+    // DVR recordings share a 128 MB buffer: a lower, variable rate keeps minutes of rewind.
+    const args = purpose === 'record'
+      ? HARDWARE_ARGS[hardwareEncoder].map(a => (a === '8M' ? '2M' : a === 'cbr' ? 'vbr' : a))
+      : HARDWARE_ARGS[hardwareEncoder]
+    return [...args, '-pix_fmt', 'nv12', ...common]
   }
   if (availableEncoders().has('libx264')) {
     return purpose === 'live'
-      ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30', '-bf', '0']
-      : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '30']
+      ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', ...common]
+      : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', ...common]
   }
-  return ['-c:v', 'h264_mf', '-scenario', purpose === 'live' ? 'live_streaming' : 'camera_record', '-pix_fmt', 'nv12', '-g', '30', '-bf', '0', '-b:v', '4M']
+  return ['-c:v', 'h264_mf', '-scenario', purpose === 'live' ? 'live_streaming' : 'camera_record', '-pix_fmt', 'nv12', '-b:v', '4M', ...common]
 }
 
 /**

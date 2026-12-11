@@ -27,25 +27,33 @@ jobs:
         id: cache
         with:
           path: ffmpeg-out
-          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v2
+          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v3
           enableCrossOsArchive: true
       - name: Build trimmed FFmpeg for Windows x64
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y mingw-w64 nasm pkg-config
+          # Headers only: NVIDIA NVENC and AMD AMF are loaded from the graphics driver at run time.
+          deps="$PWD/deps"
+          git clone --depth 1 --branch n12.2.72.0 https://github.com/FFmpeg/nv-codec-headers.git nvheaders
+          make -C nvheaders install PREFIX="$deps"
+          git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git amf
+          mkdir -p "$deps/include/AMF" && cp -r amf/amf/public/include/* "$deps/include/AMF/"
+          export PKG_CONFIG_PATH="$deps/lib/pkgconfig"
           git clone --depth 1 --branch "$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git src
           cd src
           ./configure \
             --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- --pkg-config=pkg-config \
-            --enable-static --disable-shared --extra-ldflags=-static \
+            --enable-static --disable-shared --extra-ldflags=-static --extra-cflags="-I$deps/include" \
+            --enable-ffnvcodec --enable-nvenc --enable-amf \
             --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-ffprobe \
             --enable-network --enable-w32threads \
             --enable-protocol=tcp,udp,rtp,file,pipe \
             --enable-demuxer=rtsp,rtp,sdp,mov,hls,rawvideo \
             --enable-muxer=mp4,hls,rawvideo,null \
             --enable-decoder=h264,hevc,opus,aac,pcm_mulaw,pcm_alaw \
-            --enable-encoder=aac,rawvideo,h264_mf \
+            --enable-encoder=aac,rawvideo,h264_mf,h264_nvenc,h264_amf \
             --enable-parser=h264,hevc,opus,aac \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
             --enable-filter=scale,fps,format,null,aresample,anull,aformat \
@@ -75,7 +83,7 @@ jobs:
         continue-on-error: true
         with:
           path: ffmpeg-out
-          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v2
+          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v3
           enableCrossOsArchive: true
       - name: Use trimmed FFmpeg when available
         shell: pwsh

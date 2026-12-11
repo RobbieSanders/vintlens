@@ -45,6 +45,7 @@ npm run dev          # start with hot reload
 - **Local detection:** basic motion or AI person detection on one camera, using the Live or Buffered engine, with snapshot or recorded-clip previews and a pause schedule.
 - **Diagnostics:**
   - Every TV report, plus **Copy safe report**: app version, Windows and hardware summary, settings and diagnostics, copied to the clipboard. Camera names are replaced with numbers; addresses, e-mails, URLs and IDs are masked.
+- **Per-camera compatibility:** streams that start slowly or cannot be shown directly (for example intra-refresh H.264 or H.265 on PCs without support) are detected automatically and get a longer start-up or conversion to standard H.264, for that stream only, remembered for 30 days (Settings › Playback › Reset per-camera video fixes). Conversion uses a hardware encoder verified on the PC (NVIDIA, AMD or Intel via Windows), else software, and is capped at 1080p.
 - **Updates:** automatic once releases are published to GitHub (see below).
 
 ## Navigation
@@ -77,7 +78,7 @@ Every secondary screen has a back button at the top left. Esc also goes back, or
 
 ## Building releases
 
-- **Smaller installer (trimmed FFmpeg):** the `ffmpeg` job in `.github/workflows/build-desktop.yml` cross-compiles an LGPL FFmpeg containing only what VintLens uses (RTSP, H.264/HEVC/Opus/AAC, MP4/HLS, Media Foundation H.264 encoder, D3D11/DXVA2 decoding). When `resources/ffmpeg/ffmpeg.exe` is present, the installer ships it instead of the GPL ffmpeg-static binary, which saves roughly 65 MB and removes the GPL obligations. If that job fails, the build falls back to ffmpeg-static automatically. *Not yet run in CI from this machine.*
+- **Smaller installer (trimmed FFmpeg):** the `ffmpeg` job in `.github/workflows/build-desktop.yml` cross-compiles an LGPL FFmpeg containing only what VintLens uses (RTSP, H.264/HEVC/Opus/AAC, MP4/HLS, D3D11/DXVA2 decoding, and the NVIDIA NVENC, AMD AMF and Windows Media Foundation H.264 encoders used for per-camera conversion). When `resources/ffmpeg/ffmpeg.exe` is present, the installer ships it instead of the GPL ffmpeg-static binary, which saves roughly 65 MB and removes the GPL obligations. If that job fails, the build falls back to ffmpeg-static automatically. *Not yet run in CI from this machine.*
 - **Code signing:** add the repository secrets `WINDOWS_CERTIFICATE` (base64-encoded `.pfx`) and `WINDOWS_CERTIFICATE_PASSWORD`. Builds are then signed automatically and SmartScreen stops warning once the certificate has reputation. An OV certificate (about $200–400 a year) works; EV certificates get reputation immediately. Unsigned builds keep working.
 - **Auto-update:** set the repository variable `VINTLENS_UPDATE_REPO` to `owner/repo` and run the workflow with *publish* checked. Installed apps then check GitHub Releases every 6 hours, download in the background and offer "Restart to update" (tray and Settings › Account).
 

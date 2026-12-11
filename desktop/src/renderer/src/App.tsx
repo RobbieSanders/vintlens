@@ -164,7 +164,6 @@ export function App(): React.JSX.Element {
       go({ name: returnTo === 'list' ? 'list' : 'grid' })
     },
     transcode: bool(prefs.app, 'transcodeVideo', false),
-    needTranscode: () => { void setPref('app', 'transcodeVideo', true) },
     renewDays: sessionUntil > 0 && sessionUntil - Date.now() <= 3 * 86400000 ? Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000)) : null,
     refreshAccess
   }
