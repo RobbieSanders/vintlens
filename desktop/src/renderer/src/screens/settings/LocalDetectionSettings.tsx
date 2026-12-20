@@ -8,7 +8,7 @@ import { SettingRow, SettingsCard, previewLabel, previewMode, type Kit } from '.
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
 
-const PER_CAM_BOOLS = ['aiDetectPerson', 'aiDetectVehicle', 'aiDetectAnimal', 'aiNight', 'localAlwaysAlert', 'aiScheduleEnabled'] as const
+const PER_CAM_BOOLS = ['aiDetectPerson', 'aiDetectVehicle', 'aiDetectAnimal', 'aiIgnoreStatic', 'aiNight', 'localAlwaysAlert', 'aiScheduleEnabled'] as const
 const PER_CAM_STRS = ['localDetectionMode', 'localMotionSensitivity', 'aiConfirmMode', 'aiQuality', 'aiFraming'] as const
 const PER_CAM_NUMS = ['aiLingerSeconds', 'aiCooldownSeconds', 'aiScheduleStart', 'aiScheduleEnd'] as const
 
@@ -83,7 +83,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
       const batch: Record<string, PrefValue> = {}
       for (const target of targets) {
         for (const base of PER_CAM_BOOLS) {
-          batch[base + ':' + target.key] = camBool(currentCam.key, base, base === 'aiDetectPerson')
+          batch[base + ':' + target.key] = camBool(currentCam.key, base, base === 'aiDetectPerson' || base === 'aiIgnoreStatic')
         }
         for (const base of PER_CAM_STRS) {
           const def = base === 'localDetectionMode' ? 'AI person' : base === 'localMotionSensitivity' ? 'Normal' : base === 'aiConfirmMode' ? 'Balanced' : base === 'aiQuality' ? 'SD' : 'Full view'
@@ -194,7 +194,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <Toggle label="Detect vehicles (cars, trucks, motorcycles)" checked={camBool(ck, 'aiDetectVehicle', false)} onChange={v => toggleObjectClass(ck, 'aiDetectVehicle', v)} />
           <Toggle label="Detect animals (dogs, cats, wildlife)" checked={camBool(ck, 'aiDetectAnimal', false)} onChange={v => toggleObjectClass(ck, 'aiDetectAnimal', v)} />
         </>}
-        <SettingRow title="Sensitivity" subtitle={ai ? 'Confidence threshold: Low 70%, Normal 55%, High 45%, Very high 30%.' : 'Pixel change percentage needed to trigger.'}
+        <SettingRow title="Sensitivity" subtitle={ai ? 'Confidence threshold: Low 72%, Normal 60%, High 50%, Very high 35%.' : 'Pixel change percentage needed to trigger.'}
           value={sens}
           onClick={() => kit.ask({ title: `${currentCam.name} · Sensitivity`, options: ['Low', 'Normal', 'High', 'Very high'], selected: sens,
             apply: v => kit.set('alerts', 'localMotionSensitivity:' + ck, v) })} />
@@ -203,6 +203,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             value={confirm}
             onClick={() => kit.ask({ title: `${currentCam.name} · Confirmation frames`, options: ['Responsive', 'Balanced', 'Strict'], selected: confirm,
               apply: v => kit.set('alerts', 'aiConfirmMode:' + ck, v) })} />
+          <Toggle label="Ignore static objects (TVs, furniture, parked cars)" checked={camBool(ck, 'aiIgnoreStatic', true)} onChange={v => kit.set('alerts', 'aiIgnoreStatic:' + ck, v)} />
           <Toggle label="Automatic night vision enhancement" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)} />
           <SettingRow title="Camera stream quality"
             subtitle={camHasHd ? 'SD uses less CPU; HD gives YOLOX-s sharper edges for distant or dark objects.' : 'HD is not available on this camera; SD is used automatically.'}

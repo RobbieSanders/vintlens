@@ -717,7 +717,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('popup:recorded', event => alerts.popupRecordedLink(event.sender.id), 'popup')
   handle('popup:remote-status', (_e, token: unknown) => alerts.remoteStatus(str(token, 64)), 'popup')
   handle('popup:snapshot', event => alerts.popupSnapshot(event.sender.id), 'popup')
-  handle('popup:action', (event, action: unknown) => alerts.popupAction(event.sender.id, action === 'view' ? 'view' : action === 'escape' ? 'escape' : 'dismiss'), 'popup')
+  handle('popup:action', (event, action: unknown) => alerts.popupAction(event.sender.id, action === 'view' ? 'view' : action === 'escape' ? 'escape' : action === 'mask' ? 'mask' : 'dismiss'), 'popup')
   handle('popup:diag', (event, key: unknown, value: unknown) => alerts.popupDiagnostic(event.sender.id, str(key, 64), typeof value === 'number' ? value : str(value, 200)), 'popup')
 
   return { releaseMainMedia }

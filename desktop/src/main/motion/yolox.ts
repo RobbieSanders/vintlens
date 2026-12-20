@@ -29,7 +29,7 @@ const CLASS_MAP: Record<number, DetectionLabel> = {
   21: 'animal'  // bear
 }
 
-const RELEVANT_IDS = Object.keys(CLASS_MAP).map(Number)
+const NUM_CLASSES = 80
 const STRIDES = [8, 16, 32] as const
 
 export function categoryForCocoClass(classId: number): DetectionLabel | null {
@@ -38,7 +38,8 @@ export function categoryForCocoClass(classId: number): DetectionLabel | null {
 
 /**
  * Decodes raw YOLOX grid output into normalized [0, 1] bounding boxes in model-input space.
- * Only evaluates the 13 security-relevant COCO classes for speed.
+ * Runs argmax across all 80 COCO classes first so objects YOLOX classifies as non-security
+ * classes (e.g. tv, chair, couch, potted plant, refrigerator) are never reported as a person.
  */
 export function decodeYolox(
   output: Float32Array,
@@ -49,10 +50,8 @@ export function decodeYolox(
   const candidates: DetectedBox[] = []
   let peak = 0
   if (!enabled.size || inputSize <= 0) return { candidates, peak }
-  const activeIds = RELEVANT_IDS.filter(id => enabled.has(CLASS_MAP[id]))
-  if (!activeIds.length) return { candidates, peak }
 
-  const strideCols = 85
+  const strideCols = 5 + NUM_CLASSES
   let row = 0
   const invSize = 1 / inputSize
 
@@ -65,14 +64,16 @@ export function decodeYolox(
         const obj = output[base + 4]
         // Fast skip: even if class confidence were 1.0, obj * 1.0 could not beat peak/threshold.
         if (!Number.isFinite(obj) || obj < 0.05) continue
-        let bestScore = 0
-        let bestLabel: DetectionLabel | null = null
-        for (let i = 0; i < activeIds.length; i++) {
-          const cid = activeIds[i]
-          const s = obj * output[base + 5 + cid]
-          if (s > bestScore) { bestScore = s; bestLabel = CLASS_MAP[cid] }
+        let bestClass = -1
+        let bestProb = 0
+        const clsBase = base + 5
+        for (let cid = 0; cid < NUM_CLASSES; cid++) {
+          const p = output[clsBase + cid]
+          if (p > bestProb) { bestProb = p; bestClass = cid }
         }
-        if (!bestLabel) continue
+        const bestLabel = bestClass >= 0 ? CLASS_MAP[bestClass] ?? null : null
+        if (!bestLabel || !enabled.has(bestLabel)) continue
+        const bestScore = obj * bestProb
         const pct = Math.max(0, Math.min(100, Math.round(bestScore * 100)))
         if (pct > peak) peak = pct
         if (bestScore < threshold) continue

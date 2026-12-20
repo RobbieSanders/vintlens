@@ -318,6 +318,9 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
         <div className="meta" style={{ color: 'var(--white)' }}>Detection frame · {display(payload.time)}</div>
         {(!payload.previewAllowed || view === 'local' || !!localClip) && <div className="meta">{localStatus}</div>}
         {replay && localClip && payload.interactive && <Button className="small" onClick={() => playLocal(localClip)}>Replay recording</Button>}
+        {payload.interactive && !payload.test && payload.local.boxes.length > 0 && (
+          <Button className="small" onClick={() => void api.popupAction('mask')}>Ignore this spot (false alert)</Button>
+        )}
       </>}
       {!payload.previewAllowed && !payload.local && status && <div className="meta">{status}</div>}
       {payload.interactive && (

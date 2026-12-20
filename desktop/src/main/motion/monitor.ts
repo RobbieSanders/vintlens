@@ -13,7 +13,7 @@ import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFram
 import type { Store } from '../store'
 import type { SessionVault } from '../vault'
 import { LocalEventPreview } from './localPreview'
-import { LocalMotionDetector, PersonPresence, Tracker, luminance, sameFrame, type Box } from './logic'
+import { LocalMotionDetector, PersonPresence, SceneBackground, Tracker, luminance, sameFrame, type Box } from './logic'
 import { PersonDetector, type DetectionResult } from './personDetector'
 import type { DetectionLabel } from './yolox'
 
@@ -49,6 +49,7 @@ export class LocalMotionMonitor {
   private readonly detector = new LocalMotionDetector()
   private readonly presence = new PersonPresence()
   private readonly tracking = new Tracker()
+  private readonly scene = new SceneBackground()
   private previousAiConfig = ''
   private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private systemLowMemory = false
   private memoryCheckedAt = 0; private statsAt = 0; private staleFrames = 0; private lastCpuAt = 0; private lastCpu = 0; private lastReceived = 0; private recordHealthAt = 0
@@ -244,15 +245,16 @@ export class LocalMotionMonitor {
     if (!classes.length) classes.push('person')
     const wantLive = this.options.liveDetectionEngine()
     const alwaysAlert = this.options.localAlwaysAlertFor(key)
+    const ignoreStatic = this.options.camBool('aiIgnoreStatic', key, true)
     const sensitivity = this.options.camText('localMotionSensitivity', key, 'Normal')
-    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, sensitivity, wantLive, this.options.localPreviewMode(), this.options.aiGpu(), this.options.saveLocalEvents()].join(':')
+    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, ignoreStatic, sensitivity, wantLive, this.options.localPreviewMode(), this.options.aiGpu(), this.options.saveLocalEvents()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
         this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
         this.pause('Detection settings changed')
         this.d.set('liveFallback54', 'None')
       }
-      this.presence.reset(); this.tracking.reset(); this.detector.reset(); this.previousFrame = null
+      this.presence.reset(); this.tracking.reset(); this.detector.reset(); this.scene.reset(); this.previousFrame = null
       this.presenceKey = identity; this.previousMode = mode; this.previousTest = test; this.previousAiConfig = config
       this.lastAlert = 0; this.lastInferenceAt = 0
       this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Waiting for fresh frames' })
@@ -392,7 +394,7 @@ export class LocalMotionMonitor {
       this.decodeFails = 0
     }
     if (!this.current(marker, key)) { this.pause('Session or camera changed during decoding'); return null }
-    const threshold = personMode ? (sensitivity === 'Very high' ? 30 : sensitivity === 'High' ? 45 : sensitivity === 'Low' ? 70 : 55)
+    const threshold = personMode ? (sensitivity === 'Very high' ? 35 : sensitivity === 'High' ? 50 : sensitivity === 'Low' ? 72 : 60)
       : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
     const prefix = personMode ? 'ai51' : 'basic51'
     let triggerFrame: Uint8Array | null = null, triggerResult: DetectionResult | null = null
@@ -411,9 +413,19 @@ export class LocalMotionMonitor {
           this.lastInferenceAt = inferenceStart
           const ai = this.ai
           if (!ai) return null
-          const result = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, this.options.aiGpu())
+          const rawResult = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, this.options.aiGpu())
           if (!this.recorder) return null
-          const candidates: Box[] = result.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
+          const rawCandidates: Box[] = rawResult.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
+          const bg = ignoreStatic ? this.scene.evaluate(frame, WIDTH, HEIGHT, rawCandidates, this.presence.isPresent()) : null
+          const candidates = bg ? bg.active : rawCandidates
+          const staticRejected = bg ? bg.staticRejected : 0
+          const activeBoxes = bg ? bg.keptIndices.map(i => rawResult.boxes[i]) : rawResult.boxes
+          const result: DetectionResult = staticRejected > 0 ? {
+            ...rawResult,
+            boxes: activeBoxes,
+            rejected: rawResult.rejected + staticRejected,
+            validation: activeBoxes.length ? `${rawResult.validation} · ${staticRejected} static rejected` : 'Rejected static background object'
+          } : rawResult
           const confirmed = this.tracking.observe(candidates, performance.now(), confirmation)
           const required = Tracker.required(confirmation)
           const topLabel = candidates.slice().sort((a, b) => b.confidence - a.confidence)[0]?.label ?? 'person'
@@ -535,7 +547,7 @@ export class LocalMotionMonitor {
       this.liveGuard = false
     }
     this.camera = null; this.session = ''; this.lastSegment = ''; this.decodeFails = 0
-    this.detector.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
+    this.detector.reset(); this.scene.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
     this.statusState = reason.startsWith('AI failed') || reason.startsWith('Motion analysis failed') ? 'error' : 'paused'
     this.d.setMany({ aiConfirm52: 0, aiPresent53: false })
     clearTestSample()

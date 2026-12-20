@@ -67,3 +67,44 @@ export function boxAllowedByZone(box: { left: number; top: number; right: number
   const hit = zone.rects.some(r => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom)
   return zone.mode === 'include' ? hit : !hit
 }
+
+/**
+ * Adds a padded masked (exclude) zone around a normalized [0..1] false-positive bounding box.
+ * Never overwrites custom green include zones.
+ */
+export function addMaskedBox(
+  raw: string | null | undefined,
+  box: ZoneRect,
+  pad = 0.025
+): { serialized: string; added: boolean; reason?: string } {
+  const rect = normalizeRect({
+    left: clip(Math.min(box.left, box.right) - pad),
+    top: clip(Math.min(box.top, box.bottom) - pad),
+    right: clip(Math.max(box.left, box.right) + pad),
+    bottom: clip(Math.max(box.top, box.bottom) + pad)
+  })
+  const current = parseZone(raw)
+  const currentSerialized = serializeZone(current)
+  if (!rect) return { serialized: currentSerialized, added: false, reason: 'Detection box is too small to mask.' }
+  if (current.mode === 'include') {
+    return { serialized: currentSerialized, added: false, reason: 'This camera uses active zones. Edit its zone in Local Detection settings.' }
+  }
+  const cx = (rect.left + rect.right) / 2
+  const cy = (rect.top + rect.bottom) / 2
+  const alreadyCovered = current.rects.some(r => {
+    if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) return false
+    const ix = Math.max(0, Math.min(r.right, rect.right) - Math.max(r.left, rect.left))
+    const iy = Math.max(0, Math.min(r.bottom, rect.bottom) - Math.max(r.top, rect.top))
+    const inter = ix * iy
+    const rectArea = (rect.right - rect.left) * (rect.bottom - rect.top)
+    return rectArea > 0 && inter / rectArea >= 0.7
+  })
+  if (alreadyCovered) return { serialized: currentSerialized, added: false, reason: 'This spot is already masked.' }
+  if (current.rects.length >= 6) {
+    return { serialized: currentSerialized, added: false, reason: 'Maximum of 6 masked zones reached for this camera.' }
+  }
+  return {
+    serialized: serializeZone({ mode: 'exclude', rects: [...current.rects, rect] }),
+    added: true
+  }
+}

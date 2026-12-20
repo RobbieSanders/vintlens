@@ -2,9 +2,9 @@
 // TimeShiftPlaylist tests.
 import { describe, expect, it } from 'vitest'
 import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
-import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, Tracker, enhance, reject, type Box } from '../src/main/motion/logic'
+import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, SceneBackground, Tracker, enhance, reject, type Box } from '../src/main/motion/logic'
 import { categoryForCocoClass, decodeYolox, nms } from '../src/main/motion/yolox'
-import { boxAllowedByZone, parseZone, serializeZone, zoneSummary } from '../src/shared/zones'
+import { addMaskedBox, boxAllowedByZone, parseZone, serializeZone, zoneSummary } from '../src/shared/zones'
 
 const box = (l: number, t: number, r: number, b: number): Box => ({ left: l, top: t, right: r, bottom: b, confidence: 43 })
 
@@ -233,10 +233,102 @@ describe('YOLOX-s decoder and multi-class NMS', () => {
     expect(kept.length).toBe(2)
     expect(kept.map(b => b.label).sort()).toEqual(['person', 'vehicle'])
   })
+  it('rejects non-security COCO classes like tv or chair even when person score exceeds threshold', () => {
+    const out = new Float32Array(8400 * 85)
+    // Anchor row 0: TV (class 62 = 0.85) with secondary person hallucination (class 0 = 0.65), obj = 0.9
+    // Previously, skipping non-security classes reported this as Person 59%.
+    out[0] = 20; out[1] = 20; out[2] = Math.log(12); out[3] = Math.log(24); out[4] = 0.9
+    out[5 + 0] = 0.65
+    out[5 + 62] = 0.85
+    // Anchor row 1: Car (class 2 = 0.90) with secondary person score (class 0 = 0.60) when vehicles disabled.
+    out[85 + 0] = 40; out[85 + 1] = 20; out[85 + 2] = Math.log(20); out[85 + 3] = Math.log(12); out[85 + 4] = 0.95
+    out[85 + 5 + 0] = 0.60
+    out[85 + 5 + 2] = 0.90
+    // Anchor row 2: Genuine person (class 0 = 0.92, tv = 0.05)
+    out[170 + 0] = 10; out[170 + 1] = 10; out[170 + 2] = Math.log(8); out[170 + 3] = Math.log(18); out[170 + 4] = 0.9
+    out[170 + 5 + 0] = 0.92
+    out[170 + 5 + 62] = 0.05
+
+    const res = decodeYolox(out, 640, 0.5, new Set(['person']))
+    expect(res.candidates.length).toBe(1)
+    expect(res.candidates[0].label).toBe('person')
+    expect(res.candidates[0].confidence).toBe(83)
+  })
   it('allows wide aspect ratio for vehicles while rejecting wide person false positives', () => {
     const wide = { left: 0.2, top: 0.4, right: 0.6, bottom: 0.65, confidence: 80 }
     expect(reject({ ...wide, label: 'person' }, 'Full frame')).not.toBeNull()
     expect(reject({ ...wide, label: 'vehicle' }, 'Full frame')).toBeNull()
+  })
+})
+
+describe('SceneBackground static-object suppression', () => {
+  const makeRgb = (w: number, h: number, fill: number, patch?: { x0: number; y0: number; x1: number; y1: number; val: number }): Uint8Array => {
+    const buf = new Uint8Array(w * h * 3).fill(fill)
+    if (patch) {
+      for (let y = patch.y0; y < patch.y1; y++) {
+        for (let x = patch.x0; x < patch.x1; x++) {
+          const o = (y * w + x) * 3
+          buf[o] = buf[o + 1] = buf[o + 2] = patch.val
+        }
+      }
+    }
+    return buf
+  }
+
+  it('rejects a static TV wall across steady frames and global brightness shifts', () => {
+    const bg = new SceneBackground()
+    const w = 40, h = 24
+    const tvBox: Box = { left: 0.75, top: 0.25, right: 0.95, bottom: 0.75, confidence: 56, label: 'person' }
+    const room = makeRgb(w, h, 80, { x0: 30, y0: 6, x1: 38, y1: 18, val: 20 })
+    // Frame 1 establishes the static baseline.
+    expect(bg.evaluate(room, w, h, [tvBox], false).active).toEqual([])
+    // Frame 2: identical TV wall stays rejected.
+    const r2 = bg.evaluate(room, w, h, [tvBox], false)
+    expect(r2.active).toEqual([])
+    expect(r2.staticRejected).toBe(1)
+    // Frame 3: room lights brighten globally by +40; TV wall is still static background.
+    const brighter = makeRgb(w, h, 120, { x0: 30, y0: 6, x1: 38, y1: 18, val: 60 })
+    const r3 = bg.evaluate(brighter, w, h, [tvBox], false)
+    expect(r3.active).toEqual([])
+    expect(r3.staticRejected).toBe(1)
+  })
+
+  it('accepts a person walking into view and keeps tracking them while sitting still', () => {
+    const bg = new SceneBackground()
+    const w = 40, h = 24
+    const empty = makeRgb(w, h, 90)
+    const personBox: Box = { left: 0.25, top: 0.25, right: 0.5, bottom: 0.75, confidence: 82, label: 'person' }
+    const withPerson = makeRgb(w, h, 90, { x0: 10, y0: 6, x1: 20, y1: 18, val: 200 })
+
+    bg.evaluate(empty, w, h, [], false)
+    const entered = bg.evaluate(withPerson, w, h, [personBox], false)
+    expect(entered.active.length).toBe(1)
+    expect(entered.staticRejected).toBe(0)
+
+    // Person sits completely still for 15 frames while presence is active: background inside box stays frozen.
+    for (let i = 0; i < 15; i++) {
+      const still = bg.evaluate(withPerson, w, h, [personBox], true)
+      expect(still.active.length).toBe(1)
+    }
+  })
+
+  it('re-seeds cleanly on a full-frame IR cut-filter flip without triggering static false alerts', () => {
+    const bg = new SceneBackground()
+    const w = 40, h = 24
+    const day = new Uint8Array(w * h * 3)
+    const nightIr = new Uint8Array(w * h * 3)
+    for (let i = 0; i < w * h; i++) {
+      // Inverted contrast pattern across >80% of the frame (simulating IR cut switch).
+      const d = i % 2 === 0 ? 30 : 200
+      const n = i % 2 === 0 ? 200 : 30
+      day[i * 3] = day[i * 3 + 1] = day[i * 3 + 2] = d
+      nightIr[i * 3] = nightIr[i * 3 + 1] = nightIr[i * 3 + 2] = n
+    }
+    const tvBox: Box = { left: 0.7, top: 0.2, right: 0.95, bottom: 0.8, confidence: 62, label: 'person' }
+    bg.evaluate(day, w, h, [], false)
+    const flip = bg.evaluate(nightIr, w, h, [tvBox], false)
+    expect(flip.active).toEqual([])
+    expect(flip.staticRejected).toBe(1)
   })
 })
 
@@ -256,5 +348,23 @@ describe('custom camera detection zones', () => {
     expect(zoneSummary(excludeRaw)).toBe('1 masked zone')
     expect(reject({ left: 0.05, top: 0.05, right: 0.2, bottom: 0.25, confidence: 80, label: 'person' }, excludeRaw)).toBe('Inside masked zone')
     expect(reject({ left: 0.5, top: 0.4, right: 0.65, bottom: 0.8, confidence: 80, label: 'person' }, excludeRaw)).toBeNull()
+  })
+
+  it('adds one-click padded masked boxes, avoids duplicates, and preserves include zones', () => {
+    const tvBox = { left: 0.8, top: 0.35, right: 0.96, bottom: 0.7 }
+    const first = addMaskedBox('Full frame', tvBox)
+    expect(first.added).toBe(true)
+    expect(zoneSummary(first.serialized)).toBe('1 masked zone')
+    expect(reject({ ...tvBox, confidence: 85, label: 'person' }, first.serialized)).toBe('Inside masked zone')
+
+    // Masking the same spot again is a no-op.
+    const dup = addMaskedBox(first.serialized, tvBox)
+    expect(dup.added).toBe(false)
+
+    // Never overwrites custom green include zones.
+    const includeRaw = serializeZone({ mode: 'include', rects: [{ left: 0.1, top: 0.1, right: 0.9, bottom: 0.9 }] })
+    const kept = addMaskedBox(includeRaw, tvBox)
+    expect(kept.added).toBe(false)
+    expect(kept.serialized).toBe(includeRaw)
   })
 })

@@ -5,14 +5,15 @@ import { Button, ChoiceDialog, Dialog, Heading, Spinner } from '../components/ui
 import { saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { cameraIcon, systemIcon } from '../icons'
-import { bool, display, eventTime, hourMinute, playbackClock, useApp, wallClock } from '../state'
+import { bool, display, eventTime, hourMinute, playbackClock, str, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
+import { addMaskedBox } from '../../../shared/zones'
 
 const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'vivint' as 'vivint' | 'local' }
 const TYPES = ['All events', 'Doorbell pressed', 'Person lingering', 'Person seen', 'Vehicle seen', 'Animal seen', 'Motion detected', 'System events']
 const DATES = ['All recent', 'Today', 'Last 24 hours']
 
-function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?: () => void; onDelete: () => void; onClose: () => void }): React.JSX.Element {
+function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?: () => void; onIgnoreSpot?: () => void; onDelete: () => void; onClose: () => void }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const c = canvasRef.current
@@ -32,6 +33,7 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?
     <Dialog title={`${props.item.kind} · ${props.item.camera}`} onClose={props.onClose} wide
       actions={<>
         {props.onPlay && <Button primary onClick={props.onPlay}>▶ Play clip</Button>}
+        {props.onIgnoreSpot && <Button onClick={props.onIgnoreSpot}>Ignore this spot</Button>}
         <Button className="danger" onClick={props.onDelete}>Delete</Button>
         <Button onClick={props.onClose}>Close</Button>
       </>}>
@@ -367,6 +369,19 @@ export function Activity(): React.JSX.Element {
       {inspectLocal && (
         <LocalSnapshotDialog item={inspectLocal.item} image={inspectLocal.image}
           onPlay={inspectLocal.item.hasClip ? () => { const it = inspectLocal.item; setInspectLocal(null); void openLocalClip(it) } : undefined}
+          onIgnoreSpot={inspectLocal.item.boxes.length > 0 && inspectLocal.item.cameraKey ? () => {
+            const it = inspectLocal.item
+            const top = it.boxes.slice().sort((x, y) => y.confidence - x.confidence)[0]
+            if (!top) return
+            const rawZone = str(app.prefs.alerts, 'aiZone:' + it.cameraKey, '') || str(app.prefs.alerts, 'aiZone', 'Full frame')
+            const res = addMaskedBox(rawZone, { left: top.left / 640, top: top.top / 360, right: top.right / 640, bottom: top.bottom / 360 })
+            setInspectLocal(null)
+            if (!res.added) { app.setStatus(res.reason ?? 'Could not mask this spot.'); return }
+            void api.setPref('alerts', 'aiZone:' + it.cameraKey, res.serialized).then(p => {
+              app.setPrefs(p)
+              app.setStatus(`Masked that spot on ${it.camera}. Local AI will ignore it.`)
+            }, e => app.setStatus(message(e)))
+          } : undefined}
           onDelete={() => { const id = inspectLocal.item.id; setInspectLocal(null); void api.deleteLocalEvent(id).then(() => loadLocal()) }}
           onClose={() => setInspectLocal(null)} />
       )}

@@ -112,7 +112,7 @@ export const api = {
   popupRecorded: () => call<ClipResult>('popup:recorded'),
   popupRemoteStatus: (token: string) => call<{ status: number; blocked: boolean }>('popup:remote-status', token),
   popupSnapshot: () => call<{ image: string | null; allowed: boolean }>('popup:snapshot'),
-  popupAction: (action: 'dismiss' | 'view' | 'escape') => call<void>('popup:action', action),
+  popupAction: (action: 'dismiss' | 'view' | 'escape' | 'mask') => call<void>('popup:action', action),
   popupDiag: (key: string, value: string | number) => call<void>('popup:diag', key, value),
   popupHeight: (height: number) => bridge.send('popup:height', height),
 

@@ -25,6 +25,7 @@ import type { Store } from './store'
 import type { SessionVault } from './vault'
 import { sendWebhook } from './webhooks'
 import type { CameraAiStatus, PopupPayload, StreamHandle } from '../shared/types'
+import { addMaskedBox } from '../shared/zones'
 
 export interface AlertDeps {
   vault: SessionVault
@@ -885,9 +886,33 @@ export class AlertService {
     if (allowed.includes(key) && (typeof value === 'string' ? value.length <= 200 : Number.isFinite(value))) this.diag(key, value)
   }
 
-  popupAction(sender: number, action: 'dismiss' | 'view' | 'escape'): void {
+  popupAction(sender: number, action: 'dismiss' | 'view' | 'escape' | 'mask'): void {
     if (sender !== this.deps.popups.webContentsId) return
     const a = this.activeAlert
+    if (action === 'mask' && a && AlertPreferences.isLocalMotion(a)) {
+      const camKey = a.key.split(':local-motion:')[0]
+      const local = this.activePayload?.local
+      const top = local?.boxes.slice().sort((x, y) => y.confidence - x.confidence)[0]
+      if (camKey && local && top && local.width > 0 && local.height > 0) {
+        const res = addMaskedBox(this.options.cameraZone(camKey), {
+          left: top.left / local.width,
+          top: top.top / local.height,
+          right: top.right / local.width,
+          bottom: top.bottom / local.height
+        })
+        if (res.added) {
+          this.options.setText('aiZone:' + camKey, res.serialized)
+          this.deps.foregroundToast(`Masked false detection spot on ${a.camera}.`)
+          this.dismissPopup('Masked false detection spot')
+          return
+        }
+        this.deps.foregroundToast(res.reason ?? 'Could not mask this spot.')
+        this.dismissPopup(res.reason ?? 'Mask skipped')
+        return
+      }
+      this.dismissPopup('Dismiss button')
+      return
+    }
     if (action === 'view' && a) {
       this.dismissPopup('View live button')
       this.deps.openCamera(a.camera, 30000)

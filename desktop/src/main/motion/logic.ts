@@ -38,6 +38,159 @@ export class LocalMotionDetector {
   }
 }
 
+function downsampleLuma(rgb: Uint8Array, width: number, height: number, gw: number, gh: number): Uint8Array {
+  const out = new Uint8Array(gw * gh)
+  const sx = width / gw, sy = height / gh
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.min(height, Math.floor((gy + 1) * sy)))
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.min(width, Math.floor((gx + 1) * sx)))
+      let sum = 0, count = 0
+      for (let y = y0; y < y1; y++) {
+        let off = (y * width + x0) * 3
+        for (let x = x0; x < x1; x++, off += 3) {
+          sum += (77 * rgb[off] + 150 * rgb[off + 1] + 29 * rgb[off + 2]) >> 8
+          count++
+        }
+      }
+      out[gy * gw + gx] = count > 0 ? Math.round(sum / count) : 0
+    }
+  }
+  return out
+}
+
+function medianShift(curr: Uint8Array, ref: Float32Array | Uint8Array): number {
+  const hist = new Int32Array(511)
+  for (let i = 0; i < curr.length; i++) {
+    const d = Math.max(-255, Math.min(255, Math.round(curr[i] - ref[i])))
+    hist[d + 255]++
+  }
+  let acc = 0
+  const half = curr.length / 2
+  for (let i = 0; i < hist.length; i++) {
+    acc += hist[i]
+    if (acc > half) return i - 255
+  }
+  return 0
+}
+
+/**
+ * Per-camera adaptive background & motion-in-box filter.
+ * Suppresses stationary false positives (TVs, lamps, furniture, parked cars) that sit in the
+ * learned static background without foreground difference or pixel motion, while preserving
+ * real people who walk into view and then stand or sit still.
+ */
+export class SceneBackground {
+  private bg: Float32Array | null = null
+  private prev: Uint8Array | null = null
+  private gw = 0
+  private gh = 0
+
+  reset(): void {
+    this.bg = null
+    this.prev = null
+    this.gw = 0
+    this.gh = 0
+  }
+
+  evaluate(
+    rgb: Uint8Array,
+    width: number,
+    height: number,
+    boxes: Box[],
+    keepPresent: boolean
+  ): { active: Box[]; keptIndices: number[]; staticRejected: number } {
+    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) {
+      return { active: boxes.slice(), keptIndices: boxes.map((_, i) => i), staticRejected: 0 }
+    }
+    const gw = Math.min(width, 160)
+    const gh = Math.min(height, 90)
+    const curr = downsampleLuma(rgb, width, height, gw, gh)
+
+    // First frame establishes the static room baseline so pre-existing objects do not alert.
+    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) {
+      this.gw = gw
+      this.gh = gh
+      this.bg = Float32Array.from(curr)
+      this.prev = curr
+      return { active: [], keptIndices: [], staticRejected: boxes.length }
+    }
+
+    const bg = this.bg
+    const prev = this.prev
+    const totalCells = gw * gh
+    const bgShift = medianShift(curr, bg)
+    const prevShift = medianShift(curr, prev)
+
+    // Detect sudden full-frame IR cut-filter or contrast inversions (not uniform brightness shifts
+    // and not a single close-up person) and cleanly re-seed background.
+    let rawGlobalFg = 0, globalFg = 0, globalMot = 0
+    for (let i = 0; i < totalCells; i++) {
+      if (Math.abs(curr[i] - bg[i]) >= 18) rawGlobalFg++
+      if (Math.abs(curr[i] - bg[i] - bgShift) >= 18) globalFg++
+      if (Math.abs(curr[i] - prev[i] - prevShift) >= 16) globalMot++
+    }
+    if (!keepPresent && rawGlobalFg / totalCells > 0.78 && globalFg / totalCells >= 0.4 && globalMot / totalCells >= 0.4) {
+      this.bg = Float32Array.from(curr)
+      this.prev = curr
+      return { active: [], keptIndices: [], staticRejected: boxes.length }
+    }
+
+    const active: Box[] = []
+    const keptIndices: number[] = []
+    const boxRegions: { x0: number; y0: number; x1: number; y1: number; freeze: boolean }[] = []
+    let staticRejected = 0
+
+    for (let idx = 0; idx < boxes.length; idx++) {
+      const b = boxes[idx]
+      const x0 = Math.max(0, Math.min(gw - 1, Math.floor(clip(b.left) * gw)))
+      const y0 = Math.max(0, Math.min(gh - 1, Math.floor(clip(b.top) * gh)))
+      const x1 = Math.max(x0 + 1, Math.min(gw, Math.ceil(clip(b.right) * gw)))
+      const y1 = Math.max(y0 + 1, Math.min(gh, Math.ceil(clip(b.bottom) * gh)))
+      let fg = 0, mot = 0, cells = 0
+      for (let y = y0; y < y1; y++) {
+        const row = y * gw
+        for (let x = x0; x < x1; x++) {
+          const i = row + x
+          if (Math.abs(curr[i] - bg[i] - bgShift) >= 18) fg++
+          if (Math.abs(curr[i] - prev[i] - prevShift) >= 16) mot++
+          cells++
+        }
+      }
+      const fgRatio = cells > 0 ? fg / cells : 0
+      const motRatio = cells > 0 ? mot / cells : 0
+      const moving = fgRatio >= 0.08 || motRatio >= 0.04 || (keepPresent && fgRatio >= 0.03)
+      if (moving) {
+        active.push(b)
+        keptIndices.push(idx)
+        boxRegions.push({ x0, y0, x1, y1, freeze: keepPresent || motRatio >= 0.02 })
+      } else {
+        staticRejected++
+      }
+    }
+
+    // Adapt background outside active detections; freeze inside active boxes so a person who
+    // walks in and sits still remains foreground.
+    const alphaMap = new Float32Array(totalCells)
+    alphaMap.fill(0.05)
+    for (const r of boxRegions) {
+      const a = r.freeze ? 0 : 0.004
+      for (let y = r.y0; y < r.y1; y++) {
+        const row = y * gw
+        for (let x = r.x0; x < r.x1; x++) {
+          if (a < alphaMap[row + x]) alphaMap[row + x] = a
+        }
+      }
+    }
+    for (let i = 0; i < totalCells; i++) {
+      const a = alphaMap[i]
+      if (a > 0) bg[i] += a * (curr[i] - bg[i])
+    }
+    this.prev = curr
+    return { active, keptIndices, staticRejected }
+  }
+}
+
 export class PersonPresence {
   private present = false
   private presentSince = -1
