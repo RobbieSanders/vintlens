@@ -485,7 +485,12 @@ export class VivintClient {
         }
       }
       let history: unknown[] | null
-      try { history = optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his') } catch { result.historyAvailable = false; result.stats.historyFailures++; continue }
+      try {
+        history = optArray(await this.get(`${API}/${panelId}/1/history?lim=100`, true), 'his')
+          ?? optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his')
+      } catch {
+        try { history = optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his') } catch { result.historyAvailable = false; result.stats.historyFailures++; continue }
+      }
       if (!history) { result.historyAvailable = false; result.stats.historyFailures++; continue }
       result.stats.historyResponses++
       for (let j = 0; j < history.length; j++) {
@@ -527,7 +532,7 @@ export class VivintClient {
     if (states.size === 1) result.arm = [...states][0]
     else if (states.size > 1) result.arm = 'Multiple alarm states'
     result.events.sort((a, b) => b.time - a.time)
-    if (result.events.length > 30) result.events.length = 30
+    if (result.events.length > 100) result.events.length = 100
     return result
   }
 

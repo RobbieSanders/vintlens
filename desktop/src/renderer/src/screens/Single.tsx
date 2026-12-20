@@ -226,13 +226,18 @@ export function Single(props: Props): React.JSX.Element {
   const wheelAt = useRef(0)
   const onWheel = (e: React.WheelEvent): void => {
     if (Math.abs(e.deltaY) < 1) return
-    // Mouse wheel zooms live video (or Ctrl+wheel while DVR is active); plain wheel scrubs DVR timeline.
-    if (!ready || e.ctrlKey) { zp.onWheel(e); return }
-    const now = performance.now()
-    if (now - wheelAt.current < 120) return
-    wheelAt.current = now
-    // Scroll down rewinds, scroll up moves toward live (5 seconds per notch, 15 with Shift).
-    moveBehind((e.deltaY > 0 ? 1 : -1) * (e.shiftKey ? 15000 : 5000))
+    const target = e.target as HTMLElement
+    // Scrolling over the DVR timeline bar (or holding Shift in DVR mode) scrubs time;
+    // scrolling over the video always zooms (live and DVR alike).
+    if (ready && (e.shiftKey || target.closest('.shift'))) {
+      const now = performance.now()
+      if (now - wheelAt.current < 120) return
+      wheelAt.current = now
+      // Scroll down rewinds, scroll up moves toward live (5 seconds per notch, 15 with Shift).
+      moveBehind((e.deltaY > 0 ? 1 : -1) * (e.shiftKey ? 15000 : 5000))
+      return
+    }
+    zp.onWheel(e)
   }
 
   const toggleQuality = (): void => {
@@ -306,7 +311,7 @@ export function Single(props: Props): React.JSX.Element {
   )
 
   const shift = !notificationOnly && (dvrEnabled || dvrFailure) && (
-    <div className="shift glass">
+    <div className="shift glass" onWheel={e => { e.stopPropagation(); onWheel(e) }}>
       <div className="shift-status">{shiftText()}</div>
       {ready && <>
         <input type="range" min={0} max={Math.max(1, Math.round(available))} step={1000} aria-label="Live rewind timeline"

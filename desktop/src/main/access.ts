@@ -8,7 +8,7 @@ import { hdStatus } from './media/ffmpeg'
 import type { SessionVault } from './vault'
 import type { AccessState, CameraView, EntryResult } from '../shared/types'
 
-const UNLOCKED_SCREENS = new Set(['settingsPin', 'grid', 'single', 'list', 'settings', 'changePin', 'refresh', 'activity', 'manage', 'recordings', 'recorded', 'event'])
+const UNLOCKED_SCREENS = new Set(['settingsPin', 'grid', 'single', 'list', 'settings', 'changePin', 'refresh', 'activity', 'manage', 'recordings', 'recorded', 'event', 'setup', 'renew'])
 const MAX_TIMER = 2_000_000_000
 
 export interface AccessHooks {
@@ -84,7 +84,7 @@ export class AccessController {
 
   setScreen(name: string): void {
     this.screen = name
-    if (!['settings', 'manage', 'changePin'].includes(name)) this.clearSettingsTimer()
+    if (!['settings', 'manage', 'changePin', 'setup'].includes(name)) this.clearSettingsTimer()
     else this.scheduleSettingsExpiry()
     if (this.unlockedScreen()) this.resetIdle()
   }
@@ -337,7 +337,7 @@ export class AccessController {
     const left = this.settingsUntil - Date.now()
     this.settingsTimer = setTimeout(() => {
       this.settingsTimer = null
-      if (['settings', 'changePin', 'manage'].includes(this.screen)) {
+      if (['settings', 'changePin', 'manage', 'setup'].includes(this.screen)) {
         this.motionTestOpen = false
         this.settingsUntil = 0
         this.hooks.send('access:settings-expired')

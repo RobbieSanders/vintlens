@@ -268,9 +268,10 @@ app.whenReady().then(async () => {
     win.on('minimize', suspend)
     win.on('show', () => {
       if (pendingMaximize) { pendingMaximize = false; win.maximize() }
+      updates.checkIfStale()
       send('access:resume')
     })
-    win.on('restore', () => send('access:resume'))
+    win.on('restore', () => { updates.checkIfStale(); send('access:resume') })
     win.webContents.on('render-process-gone', () => { releaseMainMedia(); access.suspend('hidden') })
     win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) releaseMainMedia() })
     win.on('closed', () => {

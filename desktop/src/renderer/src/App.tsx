@@ -22,6 +22,13 @@ export function App(): React.JSX.Element {
   const [overview, setOverview] = useState<OverviewView | null>(null)
   const [overviewAt, setOverviewAt] = useState(0)
   const [toastText, setToastText] = useState('')
+  const toastTimer = useRef<number | null>(null)
+  const showToast = useCallback((text: string) => {
+    setToastText(text)
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => { toastTimer.current = null; setToastText('') }, 6000)
+  }, [])
+  useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current) }, [])
   const [status, setStatus] = useState('')
   const [gridPage, setGridPage] = useState(0)
   const [selected, setSelected] = useState('')
@@ -101,9 +108,9 @@ export function App(): React.JSX.Element {
       api.on('access:notification-entry', () => entry('')),
       api.on('access:renew-prompt', () => { if (!['blank', 'loading', 'login', 'pin', 'mfa', 'enroll'].includes(screenRef.current.name)) go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' }) }),
       api.on('access:settings-expired', () => {
-        if (['settings', 'manage', 'changePin'].includes(screenRef.current.name)) go({ name: 'grid' })
+        if (['settings', 'manage', 'changePin', 'setup'].includes(screenRef.current.name)) go({ name: 'grid' })
       }),
-      api.on('toast', text => { setToastText(String(text)); window.setTimeout(() => setToastText(''), 6000) }),
+      api.on('toast', text => showToast(String(text))),
       // Background HD check results (HD hidden for cameras where it does not work).
       api.on('cameras:updated', payload => {
         const views = Array.isArray(payload) ? payload as CameraView[] : []
@@ -118,7 +125,7 @@ export function App(): React.JSX.Element {
       })
     ]
     return () => off.forEach(f => f())
-  }, [entry, go])
+  }, [entry, go, showToast])
 
   // User activity keeps the PIN idle timer alive (onUserInteraction equivalent).
   useEffect(() => {
@@ -163,7 +170,7 @@ export function App(): React.JSX.Element {
 
   const context: AppContext = {
     screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, notificationOnly, overview, overviewAt, loadOverview,
-    toast: text => { setToastText(text); window.setTimeout(() => setToastText(''), 6000) },
+    toast: showToast,
     status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, capacity,
     openSettings: category => {
       if (notificationOnly) { void api.hide(); return }

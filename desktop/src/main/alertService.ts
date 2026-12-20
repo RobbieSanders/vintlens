@@ -485,10 +485,15 @@ export class AlertService {
       }
       this.d.setMany({ localPreview53Status: localPreview.status, previewState: localPreview.status })
     }
+    const test = a.key === 'test'
+    const allowPreview = !local && this.options.previewEnabled()
+      && (this.previewAuthorized() || (test && this.deps.access.canView()))
+      && (!visible || test)
+      && !this.options.get('lowMemory', false)
     return {
-      key: a.key, camera: a.camera, kind: a.kind, title: this.title(a), arm: a.arm, time: a.time, test: a.key === 'test', interactive, durationMs,
-      chime: this.options.get('chime', false), previewMode: a.key === 'test' ? AlertLogic.LIVE : this.options.previewMode(),
-      previewAllowed: !local && this.options.previewEnabled() && this.previewAuthorized() && !visible && !this.options.get('lowMemory', false),
+      key: a.key, camera: a.camera, kind: a.kind, title: this.title(a), arm: a.arm, time: a.time, test, interactive, durationMs,
+      chime: this.options.get('chime', false), previewMode: test ? AlertLogic.LIVE : this.options.previewMode(),
+      previewAllowed: allowPreview,
       local: localPreview, hasHistory: a.history !== null
     }
   }
@@ -530,13 +535,18 @@ export class AlertService {
   /** Stops imagery when privacy or performance conditions change while a popup is open. */
   private startGuard(a: Alert): void {
     if (this.guardTimer) clearInterval(this.guardTimer)
+    const test = a.key === 'test'
     this.guardTimer = setInterval(() => {
       if (this.activeAlert !== a) return
       const local = AlertPreferences.isLocalMotion(a)
       const ok = local ? this.localImageAllowed(a, this.previewSession)
-        : this.previewAuthorized() && this.options.previewEnabled() && !this.deps.access.visible() && this.previewSession === this.deps.vault.sessionMarker()
-          && (a.key === 'test' || this.options.previewMode() === this.previewModeAtShow)
+        : (this.previewAuthorized() || (test && this.deps.access.canView()))
+          && this.options.previewEnabled()
+          && (!this.deps.access.visible() || test)
+          && this.previewSession === this.deps.vault.sessionMarker()
+          && (test || this.options.previewMode() === this.previewModeAtShow)
       if (!ok) {
+        if (this.guardTimer) { clearInterval(this.guardTimer); this.guardTimer = null }
         this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance')
         this.deps.live.closeOwner(this.deps.popups.webContentsId)
         this.diag('previewState', 'Stopped for privacy or foreground app performance')
@@ -545,7 +555,10 @@ export class AlertService {
   }
 
   private popupAllowed(): boolean {
-    return this.activeOverlay && !!this.activeAlert && this.activePayload?.previewAllowed === true && this.previewAuthorized() && !this.deps.access.visible()
+    const test = this.activeAlert?.key === 'test'
+    return this.activeOverlay && !!this.activeAlert && this.activePayload?.previewAllowed === true
+      && (this.previewAuthorized() || (test && this.deps.access.canView()))
+      && (!this.deps.access.visible() || test)
   }
 
   // ---- Popup IPC (called from the popup renderer) ----
@@ -555,18 +568,19 @@ export class AlertService {
     const started = performance.now()
     this.diag('previewState', 'Looking up camera connection')
     const result = await this.deps.vault.previewInventory()
-    let chosen: Camera['streams'][number] | null = null, matches = 0
+    let chosen: Camera['streams'][number] | null = null, matchedKey = '', matches = 0
     for (const camera of result.cameras) {
       if (camera.name.toLowerCase() !== a.camera.toLowerCase()) continue
       if (a.key !== 'test' && AlertLogic.panel(camera.key) !== AlertLogic.panel(a.key)) continue
       matches++
+      matchedKey = camera.key
       chosen = camera.streams.find(s => s.label.startsWith('SD')) ?? camera.streams[0] ?? null
     }
     const lookupMs = Math.round(performance.now() - started)
     this.diag('previewLookup', `${result.cached ? 'Memory cache hit' : 'Camera lookup (cache miss or queued refresh)'} · ${lookupMs} ms`)
     if (matches !== 1 || !chosen || this.activeAlert !== a || !this.popupAllowed()) { this.diag('previewState', 'No unique compatible stream'); throw new SafeError('Preview unavailable') }
     // Popup previews use the same remembered per-camera conversion as camera pages.
-    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: this.options.fastPreviewBuffer(), hardware: !this.options.softwarePreview() }, sender)
+    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: this.options.fastPreviewBuffer(), hardware: !this.options.softwarePreview() }, sender, matchedKey)
     this.diag('previewState', `Connecting · ${this.options.softwarePreview() ? 'software' : 'hardware'} decoder preference · ${this.options.fastPreviewBuffer() ? 'reduced' : 'standard'} buffer`)
     return { id, url: this.deps.media.liveUrl(id), quality: chosen.label.startsWith('HD') ? 'HD' : 'SD', label: chosen.label, cached: result.cached, lookupMs }
   }

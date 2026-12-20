@@ -144,6 +144,19 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
     }, 2)
     video.muted = true
     player.start()
+    const fv = video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }
+    if (fv.requestVideoFrameCallback) {
+      fv.requestVideoFrameCallback(() => {
+        if (gen !== generation.current) return
+        if (readySince === 0) {
+          readySince = performance.now()
+          lastFrameAt = readySince
+          setLoading(false)
+          setStatus('Live preview · Muted')
+          void api.popupDiag('previewState', `First frame displayed · player ${Math.round(readySince - playerAt)} ms`)
+        }
+      })
+    }
     const timeout = window.setTimeout(() => {
       if (gen === generation.current && !output) { stop(); setLoading(false); setStatus('Preview unavailable · Open camera to retry'); void api.popupDiag('previewState', 'Video output startup timed out') }
     }, 20000)

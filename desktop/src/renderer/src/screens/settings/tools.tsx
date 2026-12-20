@@ -6,11 +6,11 @@ import { Dialog, Hint, TextDialog } from '../../components/ui'
 import { str, useApp, type AppContext } from '../../state'
 import { display, engineReport, n, v } from '../../../../shared/reports'
 
-export async function testNotification(app: AppContext, delayed: boolean): Promise<void> {
+export async function testNotification(app: AppContext, delayed: boolean, cameraKey?: string): Promise<void> {
   if (!app.allCameras.length) { app.setStatus('No available cameras.'); return }
   try {
     app.setStatus(delayed ? 'Scheduling test…' : 'Testing notification and popup…')
-    const result = await api.testAlert(delayed)
+    const result = await api.testAlert(delayed, cameraKey)
     app.setStatus(result)
     if (!delayed) for (let i = 1; i <= 5; i++) window.setTimeout(() => { void api.testResult().then(r => app.setStatus(r)) }, i * 1000)
   } catch (e) { app.setStatus(message(e)) }

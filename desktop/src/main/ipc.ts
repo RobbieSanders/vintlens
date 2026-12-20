@@ -505,9 +505,10 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
 
   // ---- Alerts, motion test and diagnostics ----
-  handle('alerts:test', (_e, delayed: unknown) => {
+  handle('alerts:test', (_e, delayed: unknown, cameraKey?: unknown) => {
     access.requireSettings()
-    const camera = session.cameras[0]?.name ?? null
+    const picked = typeof cameraKey === 'string' && cameraKey ? session.camera(str(cameraKey, 64)) : null
+    const camera = picked?.name ?? session.cameras[0]?.name ?? null
     if (!camera) throw new SafeError('No available cameras.')
     return alerts.test(camera, !!delayed)
   })

@@ -188,14 +188,14 @@ export function clearStreamFixes(): void { fixes = {}; saveFixes(fixes) }
 export function hdStatus(stream: Stream): HdStatus | undefined { const f = fixes[fixKey(stream)]; return f?.hdv === HD_RULES ? f.hd : undefined }
 export function setHdStatus(stream: Stream, status: HdStatus): void {
   updateFix(stream, status === 'decode' ? { hd: status, hdv: HD_RULES, convert: true } : { hd: status, hdv: HD_RULES, convert: status === 'unavailable' ? undefined : false },
-    status === 'ok' ? 'plays normally' : status === 'decode' ? 'needs TV-style playback' : 'does not work; HD hidden for this camera')
+    status === 'ok' ? 'plays normally' : status === 'decode' ? 'uses compatibility playback' : 'does not work; HD hidden for this camera')
 }
 export function streamFixSummary(): string {
   const all = Object.values(fixes)
   if (!all.length) return 'None'
   const hd = (s: HdStatus): number => all.filter(f => f.hd === s).length
-  return `${all.filter(f => f.convert).length} stream(s) TV-style/converted, ${all.filter(f => f.long).length} with longer probe (${all.filter(f => f.long).map(f => `${f.probe ?? 2.5} s`).join(', ')})`
-    + ` · HD checked: ${hd('ok')} normal, ${hd('decode')} TV-style, ${hd('unavailable')} hidden`
+  return `${all.filter(f => f.convert).length} stream(s) compatibility/converted, ${all.filter(f => f.long).length} with longer probe (${all.filter(f => f.long).map(f => `${f.probe ?? 2.5} s`).join(', ')})`
+    + ` · HD checked: ${hd('ok')} normal, ${hd('decode')} compatibility, ${hd('unavailable')} hidden`
 }
 /** True when FFmpeg failed because it could not identify the stream, not because of the network. */
 export function isFormatError(error: string): boolean {

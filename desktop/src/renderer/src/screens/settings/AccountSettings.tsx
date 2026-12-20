@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, message, type UpdateStatus } from '../../api'
 import { Button, ConfirmDialog, Hint, Section } from '../../components/ui'
 import { useApp } from '../../state'
-import type { Kit } from './kit'
+import { SettingsCard, type Kit } from './kit'
 
 export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
@@ -18,18 +18,29 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
   useEffect(() => { if (app.update) setUpdate(app.update) }, [app.update])
   const days = Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000))
   return <>
-    <div className="summary">Full Vivint sign-in expires in {days} day(s).</div>
-    <Button className="block" primary={days <= 3} onClick={() => app.go({ name: 'renew', step: 'login', message: '', returnTo: 'settings' })}>Renew Vivint sign-in now</Button>
-    <Hint>Renewing signs in to Vivint again and restarts the 30-day period. Your PIN and settings stay the same. You'll be reminded during the last three days.</Hint>
-    <Button className="block danger" onClick={() => setConfirm(true)}>Forget session / Sign out</Button>
-    <Section>Updates</Section>
-    <div className="hint">{update?.detail ?? 'Checking update status…'}</div>
-    {update && update.state !== 'not-configured' && <div className="toolbar">
-      <Button disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => { void api.checkUpdates().then(setUpdate) }}>Check for updates</Button>
-      {update.state === 'ready' && <Button primary onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
-    </div>}
-    <Section>About</Section>
-    <About version={version} onLicenses={() => { void api.licenses().then(body => kit.showText('License notices', body)) }} />
+    <SettingsCard>
+      <Section>Vivint session</Section>
+      <div className="summary">Full Vivint sign-in expires in {days} day{days === 1 ? '' : 's'}.</div>
+      <Hint>Renewing signs in to Vivint again and restarts the 30-day session while keeping your PIN, cameras and settings.</Hint>
+      <div className="toolbar">
+        <Button primary={days <= 3} onClick={() => app.go({ name: 'renew', step: 'login', message: '', returnTo: 'settings' })}>Renew Vivint sign-in</Button>
+        <Button className="danger" onClick={() => setConfirm(true)}>Sign out</Button>
+      </div>
+    </SettingsCard>
+    <SettingsCard>
+      <Section>Updates</Section>
+      <div className="hint">{update?.detail ?? 'Checking update status…'}</div>
+      {update && update.state !== 'not-configured' && <div className="toolbar">
+        <Button disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => { void api.checkUpdates().then(setUpdate) }}>
+          {update.state === 'checking' ? 'Checking…' : update.state === 'downloading' ? `Downloading ${update.version}…` : 'Check for updates'}
+        </Button>
+        {update.state === 'ready' && <Button primary onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
+      </div>}
+    </SettingsCard>
+    <SettingsCard>
+      <Section>About</Section>
+      <About version={version} onLicenses={() => { void api.licenses().then(body => kit.showText('License notices', body)) }} />
+    </SettingsCard>
     {confirm && <ConfirmDialog title="Forget this computer's session?" confirm="Sign out"
       message="This stops monitoring and requires your Vivint password and verification again. It does not change your Vivint account."
       onClose={() => setConfirm(false)}
@@ -39,7 +50,7 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
 
 function About(props: { version: string; onLicenses: () => void }): React.JSX.Element {
   return <>
-    <div style={{ fontSize: 22, margin: 4 }}>VintLens for Windows · Version {props.version}</div>
+    <div style={{ fontSize: 20, fontWeight: 600, margin: '2px 4px' }}>VintLens for Windows · Version {props.version}</div>
     <Section>Developer</Section>
     <div className="about">@1TickRob · Independent software developer<br />A community project built for convenient viewing of authorized home cameras.</div>
     <div className="about" style={{ color: 'var(--accent)' }}>X / Twitter: @1TickRob</div>

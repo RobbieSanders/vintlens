@@ -28,7 +28,7 @@ export class RawPlayer {
   frames(): number { return this.count }
   receivedBytes(): number { return this.received }
   hasAudio(): boolean { return false }
-  info(): string { return `TV-style decoding · ${this.width ? `${this.width}x${this.height}` : 'no picture size'} · ${this.count} pictures · ${Math.round(this.received / 1024)} KB received` }
+  info(): string { return `Compatibility decoding · ${this.width ? `${this.width}x${this.height}` : 'no picture size'} · ${this.count} pictures · ${Math.round(this.received / 1024)} KB received` }
 
   /** Copies the first n buffered bytes into one array and removes them from the buffer. */
   private take(n: number): Uint8Array {

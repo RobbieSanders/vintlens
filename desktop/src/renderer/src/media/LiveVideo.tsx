@@ -117,18 +117,18 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       later(() => { if (!disposed) void start(attempt + 1) }, single ? 350 : 500)
     }
 
-    /** Moves this camera stream to TV-style decoding (remembered), as the TV's VLC player does. */
+    /** Moves this camera stream to compatibility decoding (remembered). */
     const switchToDecoding = (attempt: number, reason: string): void => {
-      if (switched) { record(`; TV-style playback was already tried`); reconnect(attempt); return }
+      if (switched) { record(`; compatibility playback was already tried`); reconnect(attempt); return }
       switched = true
       void api.streamNeedsConversion(props.camera.key, props.hd).catch(() => {})
-      record(`${reason}; switching this camera's ${quality} stream to TV-style decoding`)
-      latest.current.onLabel(`Switching ${quality} to TV-style playback…`, true)
+      record(`${reason}; switching this camera's ${quality} stream to compatibility decoding`)
+      latest.current.onLabel(`Switching ${quality} to compatibility playback…`, true)
       teardown()
       later(() => { if (!disposed) void start(attempt) }, 250)
     }
 
-    // TV-style playback: FFmpeg decodes the stream and pictures are drawn on a canvas.
+    // Compatibility playback: FFmpeg decodes the stream and pictures are drawn on a canvas.
     const startDecoded = (url: string, id: string, attempt: number, attemptStarted: number): void => {
       const canvasEl = canvas.current!
       decodedTried = true
@@ -144,7 +144,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         judged = true
         const fps = shown / Math.max(1, (now - firstShown) / 1000)
         if (!frozen && fps >= 8 && maxGap <= 750) return
-        record(`HD too choppy in TV-style playback (${fps.toFixed(1)} pictures/s, longest pause ${Math.round(maxGap)} ms); HD hidden for this camera`)
+        record(`HD too choppy in compatibility playback (${fps.toFixed(1)} pictures/s, longest pause ${Math.round(maxGap)} ms); HD hidden for this camera`)
         void api.streamHdUnavailable(props.camera.key).then(view => { if (view && !disposed) latest.current.onHdUnavailable?.(view) }, () => {})
       }
       const raw = new RawPlayer(canvasEl, url, {
@@ -160,11 +160,11 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
           frames = true
           mainShown = true
           hideStill()
-          if (single) latest.current.onLabel(`Live · TV-style playback${props.audio ? ' (no audio for this camera)' : ''}`, true)
+          if (single) latest.current.onLabel(`Live · Compatibility playback${props.audio ? ' (no audio for this camera)' : ''}`, true)
           else latest.current.onLabel('', false)
           const attemptMs = Math.round(lastFrame - attemptStarted)
           void api.streamTiming(id).then(s => s, () => '').then(source => {
-            if (!disposed) latest.current.onFirstFrame?.({ hd: props.hd, attempt, confirmed: true, attemptMs, source: `TV-style decoding${source ? ` · ${source}` : ''}` })
+            if (!disposed) latest.current.onFirstFrame?.({ hd: props.hd, attempt, confirmed: true, attemptMs, source: `Compatibility decoding${source ? ` · ${source}` : ''}` })
           })
         }
       })
@@ -176,7 +176,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         // A long freeze also counts against smoothness.
         if (frames) { maxGap = Math.max(maxGap, now - lastFrame); judge(now) }
         if (now - lastFrame > (frames ? 12000 : 15000)) {
-          if (!frames) record(`Attempt ${attempt + 1} (${quality}, TV-style): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${raw.info()}`)
+          if (!frames) record(`Attempt ${attempt + 1} (${quality}, compatibility): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${raw.info()}`)
           reconnect(attempt)
           return
         }

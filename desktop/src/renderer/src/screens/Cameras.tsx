@@ -54,7 +54,15 @@ export function RenewBanner(): React.JSX.Element | null {
 
 export function UpdateBanner(): React.JSX.Element | null {
   const app = useApp()
-  if (app.notificationOnly || app.updateDismissed || app.update?.state !== 'ready') return null
+  if (app.notificationOnly || app.updateDismissed) return null
+  if (app.update?.state === 'downloading') {
+    return (
+      <div className="banner info" role="status">
+        <span>Downloading VintLens {app.update.version} in the background…</span>
+      </div>
+    )
+  }
+  if (app.update?.state !== 'ready') return null
   return (
     <div className="banner info" role="status">
       <span>VintLens {app.update.version} is ready to install.</span>
@@ -114,16 +122,19 @@ export function Grid(): React.JSX.Element {
         })}
       </div>
       {cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
-      {options && <ChoiceDialog title={options.camera.name} options={['Open HD', 'Open SD', 'Open full screen', 'Pop out (always on top)', 'Save snapshot', 'Refresh camera dashboard']} onClose={() => setOptions(null)}
-        onChoose={(_v, i) => {
+      {options && <ChoiceDialog title={options.camera.name}
+        options={[...(options.camera.qualities.includes('HD') ? ['Open HD'] : []), 'Open SD', 'Open full screen', 'Pop out (always on top)', 'Save snapshot', 'Refresh camera dashboard']}
+        onClose={() => setOptions(null)}
+        onChoose={choice => {
           const { camera, source } = options
           setOptions(null)
-          if (i === 5) { app.go({ name: 'refresh' }); return }
-          if (i === 4) { void saveSnapshot(source, camera.name).then(app.setStatus); return }
-          if (i === 3) { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))); return }
-          if (i === 2) { open(camera, true); return }
-          app.rememberQuality(camera, i === 0)
-          app.showSingle(camera, i === 0, 'grid')
+          if (choice === 'Refresh camera dashboard') { app.go({ name: 'refresh' }); return }
+          if (choice === 'Save snapshot') { void saveSnapshot(source, camera.name).then(app.setStatus); return }
+          if (choice === 'Pop out (always on top)') { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))); return }
+          if (choice === 'Open full screen') { open(camera, true); return }
+          const hd = choice === 'Open HD'
+          app.rememberQuality(camera, hd)
+          app.showSingle(camera, hd, 'grid')
         }} />}
     </div>
   )

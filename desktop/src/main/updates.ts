@@ -10,6 +10,7 @@ export interface UpdateStatus { state: 'not-configured' | 'idle' | 'checking' | 
 export class Updates {
   private current: UpdateStatus = { state: 'not-configured', version: '', detail: 'Automatic updates are not configured for this build.' }
   private timer: NodeJS.Timeout | null = null
+  private lastCheck = 0
   onChange: ((status: UpdateStatus) => void) | null = null
 
   get configured(): boolean { return app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml')) }
@@ -27,13 +28,19 @@ export class Updates {
     updater.on('error', () => set({ state: 'error', version: '', detail: 'Update check failed. It will be retried later.' }))
     this.current = { state: 'idle', version: '', detail: 'Automatic updates are on.' }
     void this.check()
-    this.timer = setInterval(() => void this.check(), 6 * 60 * 60 * 1000)
+    this.timer = setInterval(() => void this.check(), 60 * 60 * 1000)
   }
 
   status(): UpdateStatus { return this.current }
 
+  checkIfStale(): void {
+    if (!this.configured || this.current.state === 'checking' || this.current.state === 'downloading' || this.current.state === 'ready') return
+    if (Date.now() - this.lastCheck >= 30 * 60 * 1000) void this.check()
+  }
+
   async check(): Promise<UpdateStatus> {
     if (!this.configured) return this.current
+    this.lastCheck = Date.now()
     try { await electronUpdater.autoUpdater.checkForUpdates() } catch { /* reported through the error event */ }
     return this.current
   }

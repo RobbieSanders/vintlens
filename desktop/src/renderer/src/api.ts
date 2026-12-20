@@ -57,7 +57,7 @@ export const api = {
   alertCameras: () => call<{ key: string; name: string; enabled: boolean }[]>('prefs:alert-cameras'),
   setAlertCameras: (values: Record<string, boolean>) => call<PrefsSnapshot>('prefs:set-alert-cameras', values),
 
-  testAlert: (delayed: boolean) => call<string>('alerts:test', delayed),
+  testAlert: (delayed: boolean, cameraKey?: string) => call<string>('alerts:test', delayed, cameraKey),
   testResult: () => call<string>('alerts:test-result'),
   dismissAlert: () => call<void>('alerts:dismiss'),
   motionTest: (open: boolean) => call<void>('motion:test', open),

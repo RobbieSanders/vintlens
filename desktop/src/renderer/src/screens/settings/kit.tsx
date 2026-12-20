@@ -1,6 +1,6 @@
 // Shared helpers and dialog host for the settings category screens.
-import { useState } from 'react'
-import { Button, ChoiceDialog, TextDialog, TimeDialog, Toggle } from '../../components/ui'
+import { useState, type ReactNode } from 'react'
+import { ChoiceDialog, TextDialog, TimeDialog, Toggle } from '../../components/ui'
 import { bool, str, useApp } from '../../state'
 import type { PrefScope, PrefValue } from '../../../../shared/types'
 
@@ -16,6 +16,22 @@ export const previewMode = (alerts: Record<string, PrefValue>): string => {
   return bool(alerts, 'livePreview', false) ? LIVE : TEXT
 }
 
+export function SettingsCard(props: { children: ReactNode }): React.JSX.Element {
+  return <div className="settings-card">{props.children}</div>
+}
+
+export function SettingRow(props: { title: string; subtitle?: string; value?: string; onClick: () => void; disabled?: boolean }): React.JSX.Element {
+  return (
+    <button type="button" className="setting-row" disabled={props.disabled} onClick={props.onClick}>
+      <span className="setting-text">
+        <span className="setting-title">{props.title}</span>
+        {props.subtitle && <span className="setting-sub">{props.subtitle}</span>}
+      </span>
+      {props.value !== undefined && <span className="setting-pill">{props.value}</span>}
+    </button>
+  )
+}
+
 export interface Choice { title: string; options: string[]; selected?: string; apply: (value: string, index: number) => void }
 
 export interface Kit {
@@ -24,7 +40,7 @@ export interface Kit {
   set(scope: PrefScope, key: string, value: PrefValue): void
   toggle(label: string, key: string, def: boolean): React.JSX.Element
   toggleSecurity(label: string, key: string, def: boolean): React.JSX.Element
-  pick(title: string, key: string, values: string[], fallback: string): React.JSX.Element
+  pick(title: string, key: string, values: string[], fallback: string, subtitle?: string): React.JSX.Element
   ask(choice: Choice): void
   askTime(title: string, key: string, minute: number): void
   showText(title: string, body: string, refresh?: () => void): void
@@ -43,10 +59,12 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
     toggle: (label, key, def) => <Toggle label={label} checked={bool(a, key, def)} onChange={v => set('alerts', key, v)} />,
     toggleSecurity: (label, key, def) =>
       <Toggle label={label} checked={bool(s, key, def)} disabled={strict && key !== 'keepAwake' && key !== 'floatingControls'} onChange={v => set('security', key, v)} />,
-    pick: (title, key, values, fallback) =>
-      <Button className="block" onClick={() => setChoice({ title, options: values, selected: str(a, key, fallback), apply: v => set('alerts', key, v) })}>{title}: {str(a, key, fallback)}</Button>,
+    pick: (title, key, values, fallback, subtitle) => (
+      <SettingRow title={title} subtitle={subtitle} value={str(a, key, fallback)}
+        onClick={() => setChoice({ title, options: values, selected: str(a, key, fallback), apply: v => set('alerts', key, v) })} />
+    ),
     ask: value => setChoice(value),
-    askTime: (title, key, minute) => setTime({ title, key, minute }),
+    askTime: (title, key, minute) => setTime({ title, minute, key }),
     showText: (title, body, refresh) => setText({ title, body, refresh })
   }
   const dialogs = <>
