@@ -111,6 +111,16 @@ abstract class CameraScreens extends AuthScreens {
             renew.setTextColor(0xff102031);renew.setBackground(primaryBackground());
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,dp(38));rp.topMargin=dp(6);root.addView(renew,rp);
         }
+        long snoozeUntil=alerts.snoozeUntil();
+        if(snoozeUntil>System.currentTimeMillis()&&!notificationOnly){
+            Button snooze=makeButton("Alerts snoozed until "+android.text.format.DateFormat.format("h:mm a",snoozeUntil)+"  ·  Resume alerts ›",()->{alerts.setSnoozeUntil(0L);showGrid();});
+            StateListDrawable snBg=new StateListDrawable();
+            GradientDrawable snFocus=shape(0xff26435e,0xffffffff);snFocus.setStroke(dp(2),0xffffffff);
+            snBg.addState(new int[]{android.R.attr.state_focused},snFocus);
+            snBg.addState(new int[]{},shape(0xff192d42,ACCENT));
+            snooze.setBackground(snBg);
+            LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,dp(38));sp.topMargin=dp(6);root.addView(snooze,sp);
+        }
         updateBanner=makeButton(availableUpdate!=null?"VintLens for TV "+availableUpdate+" is available  ·  How to update ›":"",this::showUpdateDialog);
         StateListDrawable ubBg=new StateListDrawable();
         GradientDrawable ubFocus=shape(0xff26435e,0xffffffff);ubFocus.setStroke(dp(2),0xffffffff);

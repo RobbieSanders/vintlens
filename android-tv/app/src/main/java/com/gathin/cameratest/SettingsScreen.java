@@ -37,6 +37,23 @@ abstract class SettingsScreen extends ActivityScreens {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
         s.setOnCheckedChangeListener((v,on)->{alerts.setCamBool(base,camKey,on);if(changed!=null)changed.run();});
     }
+    void camObjectToggle(String title,String base,String camKey,boolean def){
+        Switch s=new Switch(this);s.setText(title);s.setTextSize(16);s.setTextColor(WHITE);
+        s.setPadding(dp(10),dp(4),dp(10),dp(4));s.setBackground(focusBackground());
+        s.setChecked(alerts.camBool(base,camKey,def));s.setFocusable(true);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
+        s.setOnCheckedChangeListener((v,on)->{
+            boolean per="aiDetectPerson".equals(base)?on:alerts.camBool("aiDetectPerson",camKey,true);
+            boolean veh="aiDetectVehicle".equals(base)?on:alerts.camBool("aiDetectVehicle",camKey,false);
+            boolean ani="aiDetectAnimal".equals(base)?on:alerts.camBool("aiDetectAnimal",camKey,false);
+            if(!per&&!veh&&!ani){
+                s.setChecked(true);
+                status.setText("Keep at least one AI detection type enabled.");
+                return;
+            }
+            alerts.setCamBool(base,camKey,on);
+        });
+    }
     void chooseCamAlertText(String title,String base,String camKey,String[] values,String def){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         String current=alerts.camText(base,camKey,def);
@@ -112,6 +129,17 @@ abstract class SettingsScreen extends ActivityScreens {
                     showSettings();
                 });
                 button(setupDone?"Run quick setup again":"Set up notifications (4 quick steps)",this::startNotificationSetup);
+                if(alerts.enabled()){
+                    long snoozeUntil=alerts.snoozeUntil();
+                    if(snoozeUntil>System.currentTimeMillis()){
+                        button("Resume alerts (snoozed until "+android.text.format.DateFormat.format("h:mm a",snoozeUntil)+")",()->{alerts.setSnoozeUntil(0L);status.setText("Alerts resumed.");showSettings();});
+                    }else{
+                        LinearLayout snoozeBar=toolbar();
+                        tool(snoozeBar,"Snooze 30m",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+30L*60000L);status.setText("Alerts snoozed for 30 minutes.");showSettings();});
+                        tool(snoozeBar,"Snooze 1h",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+60L*60000L);status.setText("Alerts snoozed for 1 hour.");showSettings();});
+                        tool(snoozeBar,"Snooze 2h",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+120L*60000L);status.setText("Alerts snoozed for 2 hours.");showSettings();});
+                    }
+                }
                 button((notificationAdvanced?"▾  Hide":"▸  Show")+" advanced settings",()->{notificationAdvanced=!notificationAdvanced;showSettings();});
                 if(!notificationAdvanced){
                     root.addView(text("Quick setup covers cameras, events, alarm modes and how alerts appear. Advanced settings has quiet hours, instant alerts, sound, presets and history.",13,MUTED));
@@ -165,9 +193,9 @@ abstract class SettingsScreen extends ActivityScreens {
                     button("Detection mode: "+camMode,()->chooseCamAlertText(camLabel+" · Detection mode","localDetectionMode",camKey,new String[]{"Basic motion","AI person"},"Basic motion"));
                     button("Sensitivity: "+camSens,()->chooseCamAlertText(camLabel+" · Sensitivity","localMotionSensitivity",camKey,new String[]{"Low","Normal","High","Very high"},"Normal"));
                     if("AI person".equals(camMode)){
-                        camToggle("Detect people","aiDetectPerson",camKey,true,null);
-                        camToggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",camKey,false,null);
-                        camToggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",camKey,false,null);
+                        camObjectToggle("Detect people","aiDetectPerson",camKey,true);
+                        camObjectToggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",camKey,false);
+                        camObjectToggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",camKey,false);
                         button("Edit AI detection zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(camKey)),this::showZoneEditor);
                         button("AI camera quality: "+alerts.camText("aiQuality",camKey,"SD"),()->chooseCamAlertText(camLabel+" · AI camera quality","aiQuality",camKey,new String[]{"SD","HD"},"SD"));
                         camToggle("Automatic night vision enhancement","aiNight",camKey,false,null);
@@ -177,11 +205,19 @@ abstract class SettingsScreen extends ActivityScreens {
                     }
                     camToggle("Alert always (even when Disarmed)","localAlwaysAlert",camKey,false,null);
                     button("Live detection test",this::showLocalMotionTest);
-                    section("Shared preview & capture engine");
+                    section("Shared preview, schedule & capture engine");
                     button("Popup preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview",new String[]{"Snapshot + Live video","Snapshot","Recorded video","Text only"}));
                     button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine",new String[]{"Live","Buffered"}));
+                    Switch lq=new Switch(this);lq.setText("Pause Local AI on a schedule");lq.setTextSize(16);lq.setTextColor(WHITE);lq.setPadding(dp(10),dp(4),dp(10),dp(4));lq.setBackground(focusBackground());lq.setChecked(alerts.get("localQuietEnabled",false));lq.setFocusable(true);
+                    LinearLayout.LayoutParams lqp=new LinearLayout.LayoutParams(-1,dp(46));lqp.topMargin=dp(6);root.addView(lq,lqp);
+                    LinearLayout lqSchedule=new LinearLayout(this);lqSchedule.setOrientation(LinearLayout.VERTICAL);root.addView(lqSchedule,new LinearLayout.LayoutParams(-1,-2));
+                    LinearLayout aiContent=root;root=lqSchedule;
+                    button("Pause starts at "+minuteLabel(alerts.localQuietStart()),()->chooseLocalQuietTime(true));
+                    button("Pause ends at "+minuteLabel(alerts.localQuietEnd()),()->chooseLocalQuietTime(false));
+                    root=aiContent;lqSchedule.setVisibility(lq.isChecked()?View.VISIBLE:View.GONE);
+                    lq.setOnCheckedChangeListener((v,on)->{alerts.put("localQuietEnabled",on);lqSchedule.setVisibility(on?View.VISIBLE:View.GONE);});
                     button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
-                    root.addView(text("Snapshot + Live video shows the AI detection frame immediately, then transitions smoothly into live video. Local AI automatically follows Quiet hours and Do Not Disturb under Notifications.",13,MUTED));
+                    root.addView(text("Snapshot + Live video shows the AI detection frame immediately, then transitions smoothly into live video. Local AI automatically follows Quiet hours, Snooze and Do Not Disturb under Notifications.",13,MUTED));
                 }
                 break;
             }
@@ -346,7 +382,7 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     void renderAbout(){
         String ver=appVersion();
-        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.57.2":ver),22,WHITE));
+        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.58.0":ver),22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -661,6 +697,14 @@ abstract class SettingsScreen extends ActivityScreens {
         },value/60,value%60,true);
         protectedDialog.show();
     }
+    void chooseLocalQuietTime(boolean start){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        int value=start?alerts.localQuietStart():alerts.localQuietEnd();
+        protectedDialog=new android.app.TimePickerDialog(this,(view,h,m)->{
+            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.setMinute(start?"localQuietStart":"localQuietEnd",h*60+m);showSettings();}
+        },value/60,value%60,true);
+        protectedDialog.show();
+    }
     void showAlertHistory(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         TextView details=text(new AlertExtras(this).report(),15,WHITE);
@@ -702,12 +746,13 @@ abstract class SettingsScreen extends ActivityScreens {
         if(picked==null){status.setText("No available cameras.");return;}
         final int request=++testRequest;
         final String camera=picked.name;
+        final String key=picked.key;
         if(delayed){
-            status.setText(AlertService.test(this,camera,true)?"Test in 15 seconds. Open another app now.":"Could not start notification service.");
+            status.setText(AlertService.test(this,camera,true,key)?"Test in 15 seconds. Open another app now.":"Could not start notification service.");
             return;
         }
         getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("test","Starting test…").apply();
-        if(!AlertService.test(this,camera)){status.setText("Could not start notification service.");return;}
+        if(!AlertService.test(this,camera,false,key)){status.setText("Could not start notification service.");return;}
         status.setText("Testing notification and overlay…");
         for(int i=1;i<=5;i++){
             ui.postDelayed(()->{

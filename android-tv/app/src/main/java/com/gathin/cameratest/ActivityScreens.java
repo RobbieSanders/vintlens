@@ -207,6 +207,20 @@ abstract class ActivityScreens extends LiveScreen {
         for(VivintClient.Camera c:allCameras)if(c.key.equals(event.panel+":"+event.device)){singleReturn="grid";showSingle(c,preferredHd(c));return;}
         showGrid();
     }
+    VivintClient.History neighborPlayableEvent(VivintClient.History current,int delta){
+        if(current==null||overview==null||overview.events.isEmpty())return null;
+        ArrayList<VivintClient.History> playable=new ArrayList<>();
+        for(VivintClient.History e:overview.events){
+            if(e.kind.startsWith("System "))continue;
+            boolean hasCam=false;
+            for(VivintClient.Camera c:allCameras)if(c.key.equals(e.panel+":"+e.device)){hasCam=true;break;}
+            if(hasCam&&(EventClip.trusted(e.clip)!=null||HistoryClipApi.validId(e.historyId)))playable.add(e);
+        }
+        int idx=-1;
+        for(int i=0;i<playable.size();i++)if(thumbnailKey(playable.get(i)).equals(thumbnailKey(current))){idx=i;break;}
+        int next=idx+delta;
+        return idx>=0&&next>=0&&next<playable.size()?playable.get(next):null;
+    }
     void showEventLoading(VivintClient.History event,boolean download){
         if(!unlocked("event",event.camera+" · Recording",event.kind+" · "+EventTimestamp.display(event.time),false))return;
         LinearLayout stage=new LinearLayout(this);stage.setOrientation(LinearLayout.VERTICAL);stage.setGravity(Gravity.CENTER);
@@ -256,6 +270,10 @@ abstract class ActivityScreens extends LiveScreen {
             TextView position=text("Buffering recording…",13,MUTED);root.addView(position);
             SeekBar seek=new SeekBar(this);eventTimeline=seek;seek.setFocusable(true);seek.setBackground(focusBackground());seek.setPadding(dp(12),0,dp(12),0);seek.setEnabled(false);seek.setMax(1);seek.setKeyProgressIncrement(1000);root.addView(seek,new LinearLayout.LayoutParams(-1,dp(36)));
             LinearLayout bar=toolbar();Button back=tool(bar,"Back",this::showActivity);
+            final VivintClient.History newerEvent=neighborPlayableEvent(event,-1);
+            final VivintClient.History olderEvent=neighborPlayableEvent(event,1);
+            Button newer=tool(bar,"‹ Newer",()->{if(newerEvent!=null)showEventLoading(newerEvent,false);});newer.setEnabled(newerEvent!=null);newer.setFocusable(newerEvent!=null);
+            Button older=tool(bar,"Older ›",()->{if(olderEvent!=null)showEventLoading(olderEvent,false);});older.setEnabled(olderEvent!=null);older.setFocusable(olderEvent!=null);
             Button rewind=tool(bar,"10s",()->{if(player==streamPlayer)player.seekTo(Math.max(0,player.getCurrentPosition()-10000));});transportIcon(rewind,R.drawable.ic_playback_rewind,"10s");rewind.setContentDescription("Rewind 10 seconds");
             Button play=tool(bar,"Pause",()->{if(player!=streamPlayer)return;if(player.isPlaying())player.pause();else{if(player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED)player.seekTo(0);player.play();}});
             Button forward=tool(bar,"10s",()->{if(player==streamPlayer&&player.getDuration()>0)player.seekTo(Math.min(player.getDuration(),player.getCurrentPosition()+10000));});transportIcon(forward,R.drawable.ic_playback_forward,"10s");forward.setContentDescription("Forward 10 seconds");playIcon(play,true);
@@ -372,6 +390,12 @@ abstract class ActivityScreens extends LiveScreen {
         root.addView(timeline,new LinearLayout.LayoutParams(-1,dp(38)));
         LinearLayout controls=toolbar();
         Button back=tool(controls,"Back",direct?this::showActivity:this::showImportedRecordings);
+        if(event!=null){
+            final VivintClient.History newerEvent=neighborPlayableEvent(event,-1);
+            final VivintClient.History olderEvent=neighborPlayableEvent(event,1);
+            Button newer=tool(controls,"‹ Newer",()->{if(newerEvent!=null)showEventLoading(newerEvent,false);});newer.setEnabled(newerEvent!=null);newer.setFocusable(newerEvent!=null);
+            Button older=tool(controls,"Older ›",()->{if(olderEvent!=null)showEventLoading(olderEvent,false);});older.setEnabled(olderEvent!=null);older.setFocusable(olderEvent!=null);
+        }
         Button rewind=tool(controls,"-10 sec",()->seekRecorded(video,-10000));
         Button play=tool(controls,"Pause",()->{if(recordedVideo!=video||recordedPlayer==null)return;if(video.isPlaying()){video.pause();}else{if(video.getDuration()>0&&video.getCurrentPosition()>=video.getDuration()-500)video.seekTo(0);video.start();}});
         Button forward=tool(controls,"+10 sec",()->seekRecorded(video,10000));

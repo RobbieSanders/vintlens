@@ -21,9 +21,11 @@ abstract class AlertPopup extends Service {
     final AlertWindow alertWindow=new AlertWindow();
     volatile VivintClient.Alert activeAlert;
     SharedPreferences.OnSharedPreferenceChangeListener preferenceListener;
-    static boolean test(Context c,String camera){return test(c,camera,false);}
-    static boolean test(Context c,String camera,boolean delayed){
-        Intent i=new Intent(c,AlertService.class).setAction(TEST).putExtra("camera",camera).putExtra("delayed",delayed);
+    static boolean isTest(VivintClient.Alert a){return a!=null&&("test".equals(a.key)||a.key.startsWith("test:"));}
+    static boolean test(Context c,String camera){return test(c,camera,false,"");}
+    static boolean test(Context c,String camera,boolean delayed){return test(c,camera,delayed,"");}
+    static boolean test(Context c,String camera,boolean delayed,String cameraKey){
+        Intent i=new Intent(c,AlertService.class).setAction(TEST).putExtra("camera",camera).putExtra("delayed",delayed).putExtra("cameraKey",cameraKey==null?"":cameraKey);
         try{c.startForegroundService(i);return true;}catch(RuntimeException ignored){return false;}
     }
     final Handler ui=new Handler(Looper.getMainLooper());
@@ -122,16 +124,31 @@ abstract class AlertPopup extends Service {
         return grant>System.currentTimeMillis();
     }
     boolean testPreviewAllowed(VivintClient.Alert event){
-        boolean test=event!=null&&"test".equals(event.key);
+        boolean test=isTest(event);
         boolean local=AlertPreferences.isLocalMotion(event);
         return (previewAuthorized()||(test&&MainActivity.visible))&&(!MainActivity.visible||test||local);
     }
-    void playChime(){
+    void playChime(String kind){
         try{
             if(tone!=null)tone.release();
-            tone=new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC,35);
-            tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP,180);
+            tone=new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC,38);
+            int id=android.media.ToneGenerator.TONE_PROP_BEEP;
+            int dur=180;
+            if("Doorbell pressed".equals(kind)){id=android.media.ToneGenerator.TONE_PROP_BEEP2;dur=320;}
+            else if("Person seen".equals(kind)||"Person lingering".equals(kind)){id=android.media.ToneGenerator.TONE_PROP_ACK;dur=220;}
+            else if("Vehicle seen".equals(kind)){id=android.media.ToneGenerator.TONE_SUP_PIP;dur=240;}
+            else if("Animal seen".equals(kind)){id=android.media.ToneGenerator.TONE_PROP_PROMPT;dur=220;}
+            tone.startTone(id,dur);
         }catch(RuntimeException ignored){}
+    }
+    private static VivintClient.Stream pickSdStream(List<VivintClient.Stream> streams){
+        VivintClient.Stream fallback=null;
+        for(VivintClient.Stream s:streams){
+            if(fallback==null)fallback=s;
+            if(s.label.startsWith("SD")&&!s.label.contains("without Opus"))return s;
+        }
+        for(VivintClient.Stream s:streams)if(s.label.startsWith("SD"))return s;
+        return fallback;
     }
     void startPreview(VivintClient.Alert event,org.videolan.libvlc.util.VLCVideoLayout layout,TextView state){
         final int generation=++previewGeneration;
@@ -144,13 +161,19 @@ abstract class AlertPopup extends Service {
                 final boolean cacheHit=result.cached;
                 VivintClient.Stream chosen=null;
                 int matches=0;
-                for(VivintClient.Camera camera:cameras){
-                    if(!camera.name.equalsIgnoreCase(event.camera))continue;
-                    if(!"test".equals(event.key)&&!AlertExtras.panel(camera.key).equals(AlertExtras.panel(event.key)))continue;
-                    matches++;
-                    VivintClient.Stream first=null;
-                    for(VivintClient.Stream s:camera.streams){if(first==null)first=s;if(s.label.startsWith("SD")){first=s;break;}}
-                    chosen=first;
+                if(event.key.startsWith("test:")){
+                    String explicitKey=event.key.substring(5);
+                    for(VivintClient.Camera camera:cameras){
+                        if(!explicitKey.equals(camera.key))continue;
+                        matches=1;chosen=pickSdStream(camera.streams);break;
+                    }
+                }else{
+                    for(VivintClient.Camera camera:cameras){
+                        if(!camera.name.equalsIgnoreCase(event.camera))continue;
+                        if(!isTest(event)&&!AlertExtras.panel(camera.key).equals(AlertExtras.panel(event.key)))continue;
+                        matches++;
+                        chosen=pickSdStream(camera.streams);
+                    }
                 }
                 final VivintClient.Stream stream=matches==1?chosen:null;
                 final boolean local=AlertPreferences.isLocalMotion(event);
@@ -587,7 +610,7 @@ abstract class AlertPopup extends Service {
             popupCountdown=new TextView(this);popupCountdown.setTextColor(0xffa8bdd0);popupCountdown.setTextSize(11);header.addView(popupCountdown);box.addView(header);
             String localLabel="Person seen".equals(a.kind)?"Local person detected":"Vehicle seen".equals(a.kind)?"Local vehicle detected":"Animal seen".equals(a.kind)?"Local animal detected":"Local motion detected";
             TextView detail=new TextView(this);detail.setText((AlertPreferences.isLocalMotion(a)?localLabel:a.kind)+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
-            boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
+            boolean interactive=!options.get("passivePopup",false)||(isTest(a)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
             if(!AlertPreferences.isLocalMotion(a)&&options.previewEnabled()&&testPreviewAllowed(a)&&!options.get("lowMemory",false)){
@@ -628,7 +651,7 @@ abstract class AlertPopup extends Service {
             windows.addView(box,p);overlay=box;if(interactive)no.requestFocus();
             if(AlertPreferences.isLocalMotion(a)&&popupImage!=null)startLocalPreview(a);
             if(preview!=null){
-                if(!"test".equals(a.key)&&!AlertTiming.LIVE.equals(options.previewMode()))startHistoricalPreview(a,preview,previewStatus);
+                if(!isTest(a)&&!AlertTiming.LIVE.equals(options.previewMode()))startHistoricalPreview(a,preview,previewStatus);
                 else startPreview(a,preview,previewStatus);
             }
             return true;
@@ -637,7 +660,7 @@ abstract class AlertPopup extends Service {
     void dismissPopup(){dismissPopup("System notification dismiss");}
     void dismissPopup(String reason){
         if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}
-        if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,reason);
+        if(activeAlert!=null&&!isTest(activeAlert))extras.record(activeAlert.kind,reason);
         closePopup(reason);if(worker==null)stopSelf();
     }
     void closePopup(String reason){

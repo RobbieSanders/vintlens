@@ -50,8 +50,16 @@ final class AlertPreferences {
         java.util.Calendar c=java.util.Calendar.getInstance();
         return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
     }
+    long snoozeUntil(){long u=prefs.getLong("snoozeUntil",0L);return u>System.currentTimeMillis()?u:0L;}
+    boolean snoozedNow(){return snoozeUntil()>System.currentTimeMillis();}
+    void setSnoozeUntil(long until){prefs.edit().putLong("snoozeUntil",until>System.currentTimeMillis()?until:0L).apply();}
     boolean localDetectionEnabled(){return get("localDetectionEnabled",true);}
-    boolean localQuietNow(){return false;}
+    int localQuietStart(){return prefs.getInt("localQuietStart",22*60);}
+    int localQuietEnd(){return prefs.getInt("localQuietEnd",7*60);}
+    boolean localQuietNow(){
+        java.util.Calendar c=java.util.Calendar.getInstance();
+        return get("localQuietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),localQuietStart(),localQuietEnd());
+    }
     boolean liveDetectionEngine(){return "Live".equals(prefs.getString("detectionEngine","Buffered"));}
     String localPreviewMode(){
         String p=prefs.getString("localPreview","Snapshot + Live video");
@@ -65,9 +73,8 @@ final class AlertPreferences {
         return prefs.getString("aiZone","Full frame");
     }
     void setAiZoneFor(String cameraKey,String value){
-        SharedPreferences.Editor e=prefs.edit().putString("aiZone",value);
-        if(cameraKey!=null&&!cameraKey.isEmpty())e.putString("aiZone:"+cameraKey,value);
-        e.apply();
+        if(cameraKey!=null&&!cameraKey.isEmpty())prefs.edit().putString("aiZone:"+cameraKey,value).apply();
+        else prefs.edit().putString("aiZone",value).apply();
     }
     String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode","Basic motion"))?"AI person":"Basic motion";}
     boolean camBool(String base,String cameraKey,boolean fallback){
@@ -99,7 +106,7 @@ final class AlertPreferences {
     }
     boolean localAlwaysAlert(){return get("localAlwaysAlert",false);}
     boolean matches(VivintClient.Alert a){
-        if(get("dnd",false)||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;
+        if(get("dnd",false)||snoozedNow()||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;
         if(quietNow()&&!(get("quietOverride",false)&&AlertWindow.priority(a.kind,a.arm)==4))return false;
         boolean local=isLocalMotion(a);
         int localIdx=local?a.key.indexOf(":local-motion:"):-1;

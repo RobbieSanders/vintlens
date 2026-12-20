@@ -43,12 +43,22 @@ public final class AlertService extends AlertPopup {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
-            if(activeAlert!=null&&!"test".equals(activeAlert.key)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
+            if(activeAlert!=null&&!isTest(activeAlert)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
             if(AlertPreferences.isLocalMotion(activeAlert)){if("localPreview".equals(key)||!options.localMotionMatches(activeAlert,vault.sessionMarker()))closePopup("Local alert preferences changed");}
             else if(!options.previewEnabled()||"previewMode".equals(key))stopPreview();
+            if(("dnd".equals(key)||"snoozeUntil".equals(key))&&running)updateRunningStatus();
             refreshRealtime();
         });
         options.prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
+    }
+    String runningStatusLabel(){
+        long until=options.snoozeUntil();
+        if(until>System.currentTimeMillis())return "Alerts snoozed until "+android.text.format.DateFormat.format("h:mm a",until);
+        if(options.get("dnd",false))return "Do not disturb";
+        return "Monitoring selected camera events";
+    }
+    void updateRunningStatus(){
+        try{nm().notify(RUNNING,status(runningStatusLabel()));}catch(RuntimeException ignored){}
     }
     Notification status(String label){
         return new Notification.Builder(this,STATUS_CHANNEL).setSmallIcon(com.gathin.cameratest.R.drawable.ic_security)
@@ -62,7 +72,7 @@ public final class AlertService extends AlertPopup {
         }
         boolean test=i!=null&&TEST.equals(i.getAction());
         if(!vault.exists()||(!options.enabled()&&!test)){if(test)diagnostic("Sign in to VintLens before testing.");stopSelf();return START_NOT_STICKY;}
-        try{startForeground(RUNNING,status(options.enabled()?"Monitoring selected camera events":"Testing notification"));}
+        try{startForeground(RUNNING,status(options.enabled()?runningStatusLabel():"Testing notification"));}
         catch(RuntimeException e){if(test)diagnostic("Foreground service failed: "+e.getClass().getSimpleName());stopSelf();return START_NOT_STICKY;}
         if(options.enabled()&&worker==null){
             started=System.currentTimeMillis();running=true;monitoring=true;
@@ -77,12 +87,13 @@ public final class AlertService extends AlertPopup {
         refreshRealtime();
         if(test){
             String camera=i.getStringExtra("camera");
+            String cameraKey=i.getStringExtra("cameraKey");
             if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}
             if(i.getBooleanExtra("delayed",false)){
                 diagnostic("Test scheduled in 15 seconds; switch to YouTube now.");
-                pendingTest=()->{pendingTest=null;runTest(camera);};
+                pendingTest=()->{pendingTest=null;runTest(camera,cameraKey);};
                 ui.postDelayed(pendingTest,15000L);
-            }else runTest(camera);
+            }else runTest(camera,cameraKey);
         }
         return options.enabled()?START_STICKY:START_NOT_STICKY;
     }
@@ -138,11 +149,11 @@ public final class AlertService extends AlertPopup {
             monitor.pause("Motion analysis failed ("+e.getClass().getSimpleName()+")");
         }
     }
-    void runTest(String camera){
+    void runTest(String camera,String cameraKey){
         if(camera==null)diagnostic("No test camera supplied.");
         else if(!awake()||!vault.exists())diagnostic("TV or session is unavailable.");
-        else if(activeAlert!=null&&!"test".equals(activeAlert.key))diagnostic("A real alert is already showing. Dismiss it before testing.");
-        else showEvent(new VivintClient.Alert("test",camera,"Test notification","Demo",System.currentTimeMillis()));
+        else if(activeAlert!=null&&!isTest(activeAlert))diagnostic("A real alert is already showing. Dismiss it before testing.");
+        else showEvent(new VivintClient.Alert(cameraKey!=null&&!cameraKey.isEmpty()?"test:"+cameraKey:"test",camera,"Test notification","Demo",System.currentTimeMillis()));
         if(activeAlert==null&&worker==null)stopSelf();
     }
     boolean awake(){
@@ -316,7 +327,7 @@ public final class AlertService extends AlertPopup {
         }else{extras.record(event.kind,"No notification surface available");if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","No notification surface available").apply();}
     }
     boolean showEvent(VivintClient.Alert a){
-        boolean test="test".equals(a.key);
+        boolean test=isTest(a);
         diagnostics().edit().putString("popupFocus","Not yet attached").putString("previewLookup","Not yet attempted").apply();
         if(!test)diagnostics().edit().putString("previewState","No preview started yet").putString("previewSource",options.previewMode()).apply();
         long duration=options.durationFor(test)*1000L;
@@ -342,7 +353,7 @@ public final class AlertService extends AlertPopup {
             if(!posted&&MainActivity.visible&&!test)toast=MainActivity.foregroundAlert(a.kind);
         }
         boolean delivered=overlayShown||posted||toast;
-        if(delivered&&options.get("chime",false))playChime();
+        if(delivered&&options.get("chime",false))playChime(a.kind);
         if(delivered){
             activeAlert=a;popupShownAt=SystemClock.elapsedRealtime();popupDeadline=popupShownAt+duration;
             if(popupCountdown!=null){
@@ -354,7 +365,7 @@ public final class AlertService extends AlertPopup {
                 }};countdownTick.run();
             }
             diagnostics().edit().putString("popupOpened",EventTimestamp.display(System.currentTimeMillis())+" · "+options.durationFor(test)+" seconds · "+(overlayShown?"overlay":posted?"system notification":"toast")).apply();
-            expiry=()->{if(activeAlert!=null&&!"test".equals(activeAlert.key))extras.record(activeAlert.kind,"Timed out");closePopup("Configured timeout elapsed");if(worker==null)stopSelf();};
+            expiry=()->{if(activeAlert!=null&&!isTest(activeAlert))extras.record(activeAlert.kind,"Timed out");closePopup("Configured timeout elapsed");if(worker==null)stopSelf();};
             ui.postDelayed(expiry,duration);
         }
         if(!test)diagnostics().edit().putString("delivery",overlayShown?"Overlay submitted":posted?"System notification submitted":toast?"In-app toast submitted":"No popup submitted; check TV permissions").apply();

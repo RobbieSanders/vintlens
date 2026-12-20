@@ -32,7 +32,7 @@ final class LocalMotionMonitor implements AutoCloseable {
     private long lastInferenceAt;
     private TimeShiftRecorder recorder;
     private VivintClient.Camera camera;
-    private String session="",lastSegment="",lastReport="";
+    private String session="",lastSegment="",lastReport="",currentKey="";
     private long retryAt,lastAlert;
     private static volatile Sample preview;
     private LocalEventPreview eventPreview;
@@ -54,7 +54,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         }
     }
     private void report(String value){if(value.equals(lastReport)&&(MainActivity.visible||value.equals(diagnostics.getString("motionBackground53",""))))return;lastReport=value;SharedPreferences.Editor e=diagnostics.edit().putString("localMotion",value);if(!MainActivity.visible)e.putString("motionBackground53",value);e.apply();}
-    private void decision(String value){String prefix="AI person".equals(options.localDetectionMode())?"ai51":"basic51";SharedPreferences.Editor e=diagnostics.edit().putString("motionDecision",value).putString(prefix+"Decision",value);if(!MainActivity.visible)e.putString("motionBackgroundDecision53",value);e.apply();}
+    private void decision(String value){String prefix="AI person".equals(options.localDetectionModeFor(currentKey))?"ai51":"basic51";SharedPreferences.Editor e=diagnostics.edit().putString("motionDecision",value).putString(prefix+"Decision",value);if(!MainActivity.visible)e.putString("motionBackgroundDecision53",value);e.apply();}
     private void error(String value){diagnostics.edit().putString("motionLastError",value).putString("motionActiveError53",value).apply();}
     private boolean current(String marker,String key){return !marker.isEmpty()&&marker.equals(vault.sessionMarker())&&key.equals(options.localMotionCamera(marker))&&MainActivity.motionForegroundAllowed();}
     private void clearPendingLiveClip(){if(pendingLiveClip!=null){pendingLiveClip.close();pendingLiveClip=null;}pendingClipDeadline=0;pendingClipWall=0;}
@@ -73,7 +73,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(info);
         availableMiB=info.availMem/1048576L;systemLowMemory=info.lowMemory;
         int floor=am.isLowRamDevice()||info.totalMem<2500L*1048576L||availableMiB<350?900:info.totalMem<4L*1073741824L?500:333;
-        long lastInference="AI person".equals(options.localDetectionMode())?diagnostics.getLong("personInferenceMs",0):0;
+        long lastInference="AI person".equals(options.localDetectionModeFor(currentKey))?diagnostics.getLong("personInferenceMs",0):0;
         sampleInterval=Math.max(floor,(int)Math.min(1500L,lastInference*3/4));
         if(recorder!=null&&recorder.liveFrames()!=null)recorder.liveFrames().intervalMs(sampleInterval);
     }
@@ -91,7 +91,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         error(reason);pause("Live stream unavailable · Recovering with buffered engine");retryAt=now+1000L;
     }
     boolean awaitingLiveClip(String block,VivintClient.Alert active,String marker){
-        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&!MainActivity.visible&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.quietNow();
+        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&!MainActivity.visible&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.snoozedNow()&&!options.quietNow();
     }
     LocalEventPreview pollLiveClip(){
         if(pendingLiveClip==null)return null;
@@ -127,6 +127,7 @@ final class LocalMotionMonitor implements AutoCloseable {
     VivintClient.Alert tick(String blocked,boolean test,Map<String,String> arms,long armsAt){
         clearEventPreview();clearPendingLiveClip();long now=SystemClock.elapsedRealtime();
         String marker=vault.sessionMarker(),key=options.localMotionCamera(marker);
+        currentKey=key;
         if(!test)clearTestSample();
         if(key.isEmpty()){pause("Off · No camera selected");return null;}
         if(!blocked.isEmpty()){pause("Paused · "+blocked);return null;}
@@ -152,7 +153,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         String arm=arms.get(key);
         String effectiveArm=arm!=null?arm:(alwaysAlert?"Disarmed":null);
         boolean eligibleArm=effectiveArm!=null&&(alwaysAlert||now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L))&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",effectiveArm,alwaysAlert||options.get("stay",true),alwaysAlert||options.get("away",true),alwaysAlert||options.get("disarmed",false),false,false,true,true);
-        String suppression=options.get("dnd",false)?"Do not disturb enabled":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
+        String suppression=options.get("dnd",false)?"Do not disturb enabled":options.snoozedNow()?"Alerts snoozed":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
         if(!test&&!suppression.isEmpty()){pause("Paused · "+suppression);return null;}
         if(camera!=null&&(!key.equals(camera.key)||!marker.equals(session)))pause("Camera selection changed");
         if(usingLive){memoryProfile(now);if(systemLowMemory){pause("Paused · Android reports low available memory");return null;}}
@@ -392,7 +393,10 @@ final class LocalMotionMonitor implements AutoCloseable {
     private void fallbackAi(Throwable e){
         String detail=e.getMessage();if(detail==null||detail.isEmpty())detail=e.getClass().getSimpleName();if(detail.length()>200)detail=detail.substring(0,200);
         diagnostics.edit().putString("personRuntimeStatus","AI unavailable: "+detail+" · Basic motion restored").putInt("personCount",0).putLong("personInferenceMs",0).apply();
-        if("AI person".equals(options.localDetectionMode()))options.setText("localDetectionMode","Basic motion");
+        if(currentKey!=null&&!currentKey.isEmpty()&&"AI person".equals(options.localDetectionModeFor(currentKey))){
+            if(options.prefs.contains("localDetectionMode:"+currentKey))options.setCamText("localDetectionMode",currentKey,"Basic motion");
+            else options.setText("localDetectionMode","Basic motion");
+        }else if("AI person".equals(options.localDetectionMode()))options.setText("localDetectionMode","Basic motion");
         error("AI unavailable · "+detail);decision("AI failed · Basic motion restored");pause("AI failed · Basic motion restored");
     }
     void pause(String reason){
