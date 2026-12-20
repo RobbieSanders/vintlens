@@ -17,8 +17,8 @@ const CATEGORIES = [
   { id: 'Cameras', icon: '📷', subtitle: 'Dashboard grid, favorites, camera discovery and Activity thumbnails' },
   { id: 'Playback', icon: '▶', subtitle: 'Live streaming, local DVR rewind buffer and video compatibility' },
   { id: 'Security', icon: '🔒', subtitle: 'PIN prompt schedule, idle lock and wake protection' },
-  { id: 'Notifications', icon: '🔔', subtitle: 'Which cameras and Vivint events alert you, and quiet hours' },
-  { id: 'Local detection', icon: '👁', subtitle: 'Offline on-device motion and AI person detection while in the tray' },
+  { id: 'Notifications', icon: '🔔', subtitle: 'Master alert switch, Vivint cloud events, armed modes and quiet hours' },
+  { id: 'AI camera settings', icon: '🎯', subtitle: 'Offline YOLOX-s AI on this PC — detection zones, object types and live test (separate from Vivint app settings)' },
   { id: 'Popups', icon: '🪟', subtitle: 'Always-on-top alert window position, monitor, preview and tests' },
   { id: 'Diagnostics', icon: '🛠', subtitle: 'Safe bug reports, live status and advanced troubleshooting' },
   { id: 'Account', icon: '👤', subtitle: 'Vivint session renewal, automatic updates and license notices' }
@@ -46,7 +46,7 @@ export function Settings(): React.JSX.Element {
       case 'Playback': return <PlaybackSettings kit={kit} />
       case 'Security': return <SecuritySettings kit={kit} />
       case 'Notifications': return <NotificationSettings kit={kit} />
-      case 'Local detection': return <LocalDetectionSettings kit={kit} />
+      case 'AI camera settings': return <LocalDetectionSettings kit={kit} />
       case 'Popups': return <PopupSettings kit={kit} />
       case 'Diagnostics': return <DiagnosticsSettings kit={kit} />
       default: return <AccountSettings kit={kit} />

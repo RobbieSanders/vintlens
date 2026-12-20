@@ -1,17 +1,23 @@
-// First-run notification setup: four plain questions; everything else stays under Advanced.
+// First-run notification setup: four clear steps; optionally draw local AI zones right in Step 1.
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, Heading, Hint, Progress } from '../../components/ui'
-import { bool, useApp } from '../../state'
+import { Button, Heading, Hint, Progress, Section, Toggle } from '../../components/ui'
+import { bool, str, useApp } from '../../state'
+import { zoneSummary } from '../../../../shared/zones'
 import { RECORDING, TEXT } from './kit'
+import { ZoneEditor } from './ZoneEditor'
 import { eventChoice, EVENT_LABELS, styleChoice, whenChoice, WHEN_LABELS, type EventChoice, type StyleChoice, type WhenChoice } from './notificationSummary'
 
-function Option(props: { selected: boolean; label: string; description: string; onClick: () => void; multi?: boolean }): React.JSX.Element {
+function Option(props: { selected: boolean; label: string; description: string; onClick: () => void; multi?: boolean; action?: React.ReactNode }): React.JSX.Element {
   return (
     <div className={`option${props.selected ? ' selected' : ''}`} role={props.multi ? 'checkbox' : 'radio'} aria-checked={props.selected} tabIndex={0}
       onClick={props.onClick} onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); props.onClick() } }}>
       <span className="mark">{props.multi ? (props.selected ? '☑' : '☐') : props.selected ? '●' : '○'}</span>
-      <div><div className="label">{props.label}</div>{props.description && <div className="desc">{props.description}</div>}</div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="label">{props.label}</div>
+        {props.description && <div className="desc">{props.description}</div>}
+      </div>
+      {props.action}
     </div>
   )
 }
@@ -26,9 +32,11 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   const [style, setStyle] = useState<StyleChoice>(bool(a, 'overlay', false) ? styleChoice(a) : 'preview')
   const [instant, setInstant] = useState(bool(a, 'realtime', true) || !bool(a, 'notificationSetupDone', false))
   const [useLocalAi, setUseLocalAi] = useState(bool(a, 'localDetectionEnabled', true))
+  const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const back = (): void => app.go(props.returnTo === 'settings' ? { name: 'settings' } : { name: 'grid' })
+  const zoneFor = (key: string): string => str(app.prefs.alerts, 'aiZone:' + key, '') || str(app.prefs.alerts, 'aiZone', 'Full frame')
 
   useEffect(() => { api.alertCameras().then(list => setCameras(list.map(c => ({ ...c, enabled: c.enabled })))).catch(e => setError(message(e))) }, [])
 
@@ -54,7 +62,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
       app.setPrefs(await api.setPref('alerts', 'enabled', true))
       app.setSettingsCategory('Notifications')
       app.go({ name: 'settings' })
-      window.setTimeout(() => app.setStatus('Notifications are on. Fine-tune anything under Advanced.'), 0)
+      window.setTimeout(() => app.setStatus('Notifications are on. Fine-tune AI zones anytime under AI camera settings.'), 0)
     } catch (e) {
       setBusy(false); setError(message(e))
     }
@@ -65,9 +73,18 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
       title: 'Which cameras should alert you?',
       body: <>
         {cameras === null && <Progress />}
-        {cameras?.map((c, i) => <Option key={c.key} multi selected={c.enabled} label={c.name} description=""
-          onClick={() => setCameras(list => list!.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))} />)}
+        {cameras?.map((c, i) => (
+          <Option key={c.key} multi selected={c.enabled} label={c.name}
+            description={c.enabled ? `Local AI zone: ${zoneSummary(zoneFor(c.key))}` : 'Alerts off for this camera'}
+            onClick={() => setCameras(list => list!.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))}
+            action={c.enabled ? (
+              <span onClick={e => e.stopPropagation()}>
+                <Button className="small" onClick={() => setZoneCamera({ key: c.key, name: c.name })}>Edit AI zone…</Button>
+              </span>
+            ) : undefined} />
+        ))}
         {cameras?.length === 0 && <Hint>No cameras found. Refresh cameras from Settings first.</Hint>}
+        <Hint>Optional: click Edit AI zone to draw active or masked areas for VintLens’s local YOLOX-s AI (does not change Vivint app settings). You can also edit zones later under AI camera settings.</Hint>
       </>,
       valid: !!cameras && cameras.some(c => c.enabled)
     },
@@ -92,11 +109,15 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
     {
       title: 'How should alerts appear?',
       body: <>
-        <Option selected={style === 'preview'} label="Popup with camera preview (recommended)" description="A small always-on-top window shows the event recording, or a snapshot or live view." onClick={() => setStyle('preview')} />
+        <Section>Alert style (choose one)</Section>
+        <Option selected={style === 'preview'} label="Popup with camera preview (recommended)" description="A small always-on-top window shows the snapshot and live video or recording." onClick={() => setStyle('preview')} />
         <Option selected={style === 'popup'} label="Popup without video" description="The same popup with just the event, camera and alarm mode." onClick={() => setStyle('popup')} />
         <Option selected={style === 'windows'} label="Windows notification" description="A standard Windows notification in the corner of the screen." onClick={() => setStyle('windows')} />
-        <Option multi selected={instant} label="Instant doorbell alerts" description="Doorbell rings arrive in about a second instead of on the next event check." onClick={() => setInstant(v => !v)} />
-        <Option multi selected={useLocalAi} label="Fast local YOLOX-s AI alerts (recommended)" description="Detects people locally in ~1 s (including indoor cameras Vivint doesn’t alert on) and suppresses duplicate Vivint popups. Edit zones anytime under Local detection." onClick={() => setUseLocalAi(v => !v)} />
+        <Section>Speed & local AI (optional)</Section>
+        <Toggle label="Fast local YOLOX-s AI alerts (recommended)" checked={useLocalAi} onChange={setUseLocalAi} />
+        <Hint>Runs offline on your PC for ~1 s popups (including indoor cameras Vivint doesn’t alert on) and suppresses duplicate Vivint popups. Tune object types and zones anytime in AI camera settings.</Hint>
+        <Toggle label="Instant Vivint doorbell alerts" checked={instant} onChange={setInstant} />
+        <Hint>Doorbell button presses arrive in about a second over Vivint’s real-time feed.</Hint>
       </>,
       valid: true
     }
@@ -105,7 +126,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   return (
     <div className="page scroll">
       <Heading title="Notification setup" status={error} back={{ label: 'Cancel', onClick: back }} />
-      <div className="wizard glass" onKeyDown={e => { if (e.key === 'Escape') back() }}>
+      <div className="wizard glass" onKeyDown={e => { if (e.key === 'Escape' && !zoneCamera) back() }}>
         <div className="steps">STEP {step + 1} OF {steps.length}</div>
         <h2>{current.title}</h2>
         {current.body}
@@ -116,8 +137,13 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
             ? <Button primary disabled={!current.valid} onClick={() => setStep(step + 1)}>Next ›</Button>
             : <Button primary disabled={busy} onClick={() => void finish()}>Turn on notifications</Button>}
         </div>
-        <Hint>You can change any of this later, or fine-tune quiet hours, popup position and more under Advanced.</Hint>
+        <Hint>You can change any of this later under Notifications or AI camera settings.</Hint>
       </div>
+      {zoneCamera && (
+        <ZoneEditor cameraKey={zoneCamera.key} cameraName={zoneCamera.name} initialRaw={zoneFor(zoneCamera.key)}
+          onClose={() => setZoneCamera(null)}
+          onSave={serialized => { void app.setPref('alerts', 'aiZone:' + zoneCamera.key, serialized) }} />
+      )}
     </div>
   )
 }

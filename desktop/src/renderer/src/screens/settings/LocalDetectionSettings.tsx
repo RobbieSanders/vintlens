@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Hint, Section } from '../../components/ui'
-import { bool, minuteLabel, num, orderCameras, str, useApp } from '../../state'
+import { bool, orderCameras, str, useApp } from '../../state'
 import { zoneSummary } from '../../../../shared/zones'
 import { SettingRow, SettingsCard, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
@@ -35,9 +35,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
   return <>
     <SettingsCard>
-      <Section>Cameras & detection zones</Section>
+      <Section>Cameras & local AI zones (this PC only)</Section>
       {kit.toggle('Enable local YOLOX-s AI & motion detection', 'localDetectionEnabled', true)}
-      <Hint>YOLOX-s watches your enabled cameras locally in ~1 s (including indoor cameras Vivint doesn’t notify on) and suppresses duplicate Vivint popups for 60 s while Vivint still logs Activity clips and instant doorbells.</Hint>
+      <Hint>These settings and zones control VintLens’s offline YOLOX-s AI on this PC — they do not modify your Vivint app settings. Local AI pops up in ~1 s (including indoor cameras) and suppresses duplicate Vivint popups for 60 s while Vivint still logs Activity clips.</Hint>
       {ordered.map(cam => {
         const active = selectedKeys.includes(cam.key)
         return (
@@ -57,7 +57,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && (
       <SettingsCard>
-        <Section>Alerts, schedule & popup preview</Section>
+        <Section>Alerts & popup preview</Section>
         <SettingRow title="When to alert" subtitle="Choose whether local AI cameras alert 24/7 or follow Vivint’s armed modes."
           value={alwaysAlert ? 'Always (even Disarmed)' : 'Match Vivint modes'}
           onClick={() => kit.ask({ title: 'When should Local AI alert?', options: ['Match Vivint alarm modes', 'Always (even when Disarmed)'],
@@ -65,12 +65,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             apply: (_v, i) => kit.set('alerts', 'localAlwaysAlert', i === 1) })} />
         {kit.pick('Popup preview', 'localPreview', ['Snapshot + Live video', 'Snapshot', 'Recorded video', 'Text only'], 'Snapshot + Live video',
           'Snapshot + Live video shows the AI box immediately, then switches to live video.')}
-        {kit.toggle('Pause local detection during scheduled hours', 'localQuietEnabled', false)}
-        {bool(a, 'localQuietEnabled', false) && <>
-          <SettingRow title="Pause at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Pause local detection at', 'localQuietStart', num(a, 'localQuietStart', 1320))} />
-          <SettingRow title="Resume at" value={minuteLabel(num(a, 'localQuietEnd', 420))} onClick={() => kit.askTime('Resume local detection at', 'localQuietEnd', num(a, 'localQuietEnd', 420))} />
-        </>}
-        <Hint>Local AI shares a single YOLOX-s process while VintLens is minimized or in the system tray, pausing automatically when you open live cameras.</Hint>
+        <Hint>Local AI automatically follows your Quiet hours and Do Not Disturb settings under Notifications, and shares one YOLOX-s process while VintLens is minimized or in the system tray.</Hint>
       </SettingsCard>
     )}
 

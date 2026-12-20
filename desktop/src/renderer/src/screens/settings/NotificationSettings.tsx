@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Hint, MultiChoiceDialog, Section, Toggle } from '../../components/ui'
 import { bool, minuteLabel, num, str, useApp } from '../../state'
+import { zoneSummary } from '../../../../shared/zones'
 import { SettingRow, SettingsCard, type Kit } from './kit'
+import { ZoneEditor } from './ZoneEditor'
 import { summary } from './notificationSummary'
 
 export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
@@ -10,8 +12,10 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const a = kit.a
   const [cams, setCams] = useState<{ key: string; name: string; enabled: boolean }[] | null>(null)
   const [editCams, setEditCams] = useState(false)
+  const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const enabled = bool(a, 'enabled', false), setupDone = bool(a, 'notificationSetupDone', false)
+  const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
   useEffect(() => { api.alertCameras().then(setCams, e => app.setStatus(message(e))) }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
   const setup = (): void => app.go({ name: 'setup', returnTo: 'settings' })
 
@@ -77,6 +81,17 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         </>}
       </SettingsCard>
       <SettingsCard>
+        <Section>Local AI detection zones (this PC only)</Section>
+        <Hint>Draw active or masked areas for VintLens’s local YOLOX-s AI. These zones do not change your Vivint app settings.</Hint>
+        {(cams ?? []).filter(c => c.enabled).map(c => (
+          <SettingRow key={c.key} title={c.name} subtitle="Local YOLOX-s AI zone (separate from Vivint)" value={zoneSummary(zoneFor(c.key))}
+            onClick={() => setZoneCamera({ key: c.key, name: c.name })} />
+        ))}
+        <div className="action-row">
+          <Button onClick={() => app.setSettingsCategory('AI camera settings')}>Open AI camera settings</Button>
+        </div>
+      </SettingsCard>
+      <SettingsCard>
         <Section>Manage alerts</Section>
         <div className="action-row">
           <Button onClick={() => { const show = (): void => { void api.alertHistory().then(body => kit.showText('Notification history (local)', body, show)) }; show() }}>Notification history</Button>
@@ -84,6 +99,11 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         </div>
       </SettingsCard>
     </>}
+    {zoneCamera && (
+      <ZoneEditor cameraKey={zoneCamera.key} cameraName={zoneCamera.name} initialRaw={zoneFor(zoneCamera.key)}
+        onClose={() => setZoneCamera(null)}
+        onSave={serialized => kit.set('alerts', 'aiZone:' + zoneCamera.key, serialized)} />
+    )}
     {editCams && cams && <MultiChoiceDialog title="Camera notifications" options={cams.map(c => c.name)} checked={cams.map(c => c.enabled)} onClose={() => setEditCams(false)}
       onSave={checked => { const values = Object.fromEntries(cams.map((c, i) => [c.key, checked[i]])); setEditCams(false); void api.setAlertCameras(values).then(app.setPrefs) }} />}
   </>

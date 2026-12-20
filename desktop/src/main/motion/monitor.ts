@@ -413,7 +413,8 @@ export class LocalMotionMonitor {
     if (test && this.ctx.testActive() && (usingLive || unique > 0 || !preview)) preview = { session: marker, data: display, boxes: personMode && best ? best.boxes : [], at: performance.now() }
     this.report(usingLive ? `Live monitoring ${camera.name} · ${mode}` : unique === 0 ? 'Repeated image content · Waiting for a changed frame' : `Monitoring ${camera.name} · ${mode} · ${unique} unique frame(s)`)
     if (test) {
-      if (detected) this.decision((personMode ? 'Test person detected' : 'Test movement detected') + (suppression ? ' · Normal alerts blocked: ' + suppression : ' · Test mode, no popup'))
+      const testLabel = best?.boxes.slice().sort((a, b) => b.confidence - a.confidence)[0]?.label ?? 'person'
+      if (detected) this.decision((personMode ? `Test ${testLabel} detected` : 'Test movement detected') + (suppression ? ' · Normal alerts blocked: ' + suppression : ' · Test mode, no popup'))
       return null
     }
     if (!detected) return null

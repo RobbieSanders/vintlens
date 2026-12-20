@@ -89,7 +89,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const allRects = draft ? [...zone.rects, draft] : zone.rects
 
   return (
-    <Dialog title={`Detection zone · ${props.cameraName}`} onClose={props.onClose} wide>
+    <Dialog title={`Local AI zone (this PC only) · ${props.cameraName}`} onClose={props.onClose} wide>
       <div className="zone-modes">
         <Button className={`small${zone.mode === 'full' ? ' primary' : ''}`} onClick={() => setMode('full')}>Full frame</Button>
         <Button className={`small${zone.mode === 'include' ? ' primary' : ''}`} onClick={() => setMode('include')}>Active zone (alert inside)</Button>
