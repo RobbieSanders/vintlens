@@ -1,8 +1,9 @@
-// Pop-out camera window: one live camera, always on top, with a minimal hover toolbar.
+// Pop-out camera window: one live camera, always on top, with zoom/pan, shortcuts and hover toolbar.
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { Button } from '../components/ui'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
+import { useZoomPan } from '../components/useZoomPan'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool } from '../state'
 import type { CameraView } from '../../../shared/types'
@@ -12,10 +13,12 @@ export function Popout(): React.JSX.Element {
   const [hd, setHd] = useState(false)
   const [audio, setAudio] = useState(false)
   const [onTop, setOnTop] = useState(true)
+  const [fullscreen, setFullscreen] = useState(false)
   const [transcode, setTranscode] = useState(false)
   const [label, setLabel] = useState('Connecting…')
   const [epoch, setEpoch] = useState(0)
   const stage = useRef<HTMLDivElement>(null)
+  const zp = useZoomPan(stage, `${camera?.key ?? ''}:${hd}`)
 
   useEffect(() => {
     api.popoutCamera().then(info => {
@@ -29,29 +32,64 @@ export function Popout(): React.JSX.Element {
     const touch = (): void => { const now = Date.now(); if (now - last > 5000) { last = now; api.touch() } }
     window.addEventListener('mousemove', touch)
     window.addEventListener('keydown', touch)
-    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') window.close() }
-    window.addEventListener('keydown', key)
-    return () => { window.removeEventListener('mousemove', touch); window.removeEventListener('keydown', touch); window.removeEventListener('keydown', key) }
+    return () => { window.removeEventListener('mousemove', touch); window.removeEventListener('keydown', touch) }
   }, [])
 
-  if (!camera) return <div className="popout-app" />
-  const hdAvailable = camera.qualities.includes('HD')
+  const toggleFullscreen = (): void => { void api.fullscreen().then(setFullscreen) }
+  const snapshot = (): void => {
+    if (!camera) return
+    void saveSnapshot(activeFrameSource(stage.current), camera.name).then(setLabel)
+  }
+
+  const hdAvailable = !!camera?.qualities.includes('HD')
   const activeHd = hd && hdAvailable
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        if (fullscreen) void api.fullscreen(false).then(setFullscreen)
+        else window.close()
+        return
+      }
+      if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return }
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
+      if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
+      if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
+      if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
+      if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey) { e.preventDefault(); setAudio(v => !v); return }
+      if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); setHd(v => !v); return }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
+
+  if (!camera) return <div className="popout-app" />
   return (
     <div className="popout-app">
-      <div className="stage" ref={stage} style={{ flex: 1 }} onDoubleClick={() => void api.fullscreen()}>
-        <LiveVideo key={`${activeHd}:${audio}:${epoch}`} camera={camera} hd={activeHd} audio={audio} mode="single" transcode={transcode}
-          onLabel={text => setLabel(text)}
-          onHdUnavailable={view => { setCamera(view); setHd(false); setLabel("HD isn't available on this camera. Showing SD.") }} />
+      <div className="stage" ref={stage} style={{ flex: 1 }} onWheel={zp.onWheel} onMouseDown={zp.onMouseDown}
+        onDoubleClick={() => { if (!zp.consumeDrag()) toggleFullscreen() }}>
+        <div className="zoom-layer" style={zp.style}>
+          <LiveVideo key={`${activeHd}:${audio}:${epoch}`} camera={camera} hd={activeHd} audio={audio} mode="single" transcode={transcode}
+            onLabel={text => setLabel(text)}
+            onHdUnavailable={view => { setCamera(view); setHd(false); setLabel("HD isn't available on this camera. Showing SD.") }} />
+        </div>
         {!label.startsWith('Live') && <div className="caption">{label}</div>}
+        {zp.zoom > 1 && (
+          <div className="zoom-badge glass" style={{ top: 44 }}>
+            <Button className="small" onClick={zp.zoomOut} title="Zoom out (-)">−</Button>
+            <span>{zp.zoom.toFixed(1)}×</span>
+            <Button className="small" onClick={zp.zoomIn} title="Zoom in (+)">+</Button>
+            <Button className="small" onClick={zp.reset} title="Reset zoom (0)">Reset</Button>
+          </div>
+        )}
         <div className="popout-bar">
           <span className="name">{camera.name}</span>
           <Button onClick={() => { void api.popoutOnTop(!onTop).then(setOnTop) }} title="Keep on top">{onTop ? '📌 On top' : 'Pin on top'}</Button>
-          {hdAvailable && <Button onClick={() => setHd(v => !v)}>{activeHd ? 'HD' : 'SD'}</Button>}
-          <Button onClick={() => setAudio(v => !v)}>{audio ? 'Mute' : 'Audio'}</Button>
-          <Button onClick={() => { void saveSnapshot(activeFrameSource(stage.current), camera.name).then(setLabel) }} title="Save snapshot">📷</Button>
+          {hdAvailable && <Button onClick={() => setHd(v => !v)} title="Toggle HD / SD (H)">{activeHd ? 'HD' : 'SD'}</Button>}
+          <Button onClick={() => setAudio(v => !v)} title="Toggle audio (M)">{audio ? 'Mute' : 'Audio'}</Button>
+          <Button onClick={snapshot} title="Save snapshot (S)">📷</Button>
           <Button onClick={() => setEpoch(e => e + 1)} title="Reconnect">⟳</Button>
-          <Button onClick={() => window.close()} title="Close">✕</Button>
+          <Button onClick={() => window.close()} title="Close (Esc)">✕</Button>
         </div>
       </div>
     </div>

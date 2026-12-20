@@ -186,12 +186,12 @@ export function Single(props: Props): React.JSX.Element {
   // The previous and next cameras stay warm while this one is open, so Prev/Next (mouse or
   // keyboard) switches almost instantly. Starts after this camera has had time to connect.
   useEffect(() => {
-    if (notificationOnly || props.dvr) return
+    if (notificationOnly || dvrEnabled || !app.windowVisible) return
     const warm = (): void => { if (document.visibilityState === 'visible') { prewarm(1); prewarm(-1) } }
     const first = window.setTimeout(warm, 2000)
     const timer = window.setInterval(warm, 8000)
     return () => { window.clearTimeout(first); window.clearInterval(timer) }
-  }, [camera.key, props.dvr, notificationOnly]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [camera.key, dvrEnabled, notificationOnly, app.windowVisible]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Full screen with auto-hiding controls ----
   useEffect(() => {
@@ -346,7 +346,7 @@ export function Single(props: Props): React.JSX.Element {
         {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name} · {app.status || label}</div>}
         <div className="zoom-layer" style={zp.style}>
           {!dvrEnabled && (
-            <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode}
+            <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode} paused={!app.windowVisible}
               onLabel={text => setLabel(text)}
               onHdUnavailable={view => app.setAllCameras(app.allCameras.map(c => (c.key === view.key ? view : c)))}
               onFirstFrame={d => {

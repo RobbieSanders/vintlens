@@ -14,12 +14,13 @@ import { SafeError, safe } from './core/errors'
 import { safeError, thumbnailUrl } from './core/eventClip'
 import { validId } from './core/historyClipApi'
 import { trusted } from './core/eventClip'
-import type { Stream } from './core/vivint'
+import { selectStream } from './core/vivint'
 import type { LiveStreamHub } from './media/liveStreams'
 import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatus } from './media/ffmpeg'
 import { checkHdStream, type HdCheck } from './media/hdCheck'
 import type { MediaRegistry } from './media/registry'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder } from './media/timeShift'
+import type { LocalEventStore } from './motion/localEvents'
 import { clearTestSample, grabCameraFrame, testSample } from './motion/monitor'
 import * as Recordings from './recordings'
 import type { AppSession } from './session'
@@ -32,6 +33,7 @@ export interface IpcDeps {
   alerts: AlertService
   options: AlertPreferences
   extras: AlertExtras
+  localEvents: LocalEventStore
   vault: SessionVault
   stores: Stores
   session: AppSession
@@ -45,6 +47,7 @@ export interface IpcDeps {
   hideMainWindow: (exit: boolean) => void
   applyLoginItem: () => void
   applyContentProtection: () => void
+  applyGlobalHotkeys: () => void
   onScreen: (name: string) => void
   windowShown: () => boolean
   popoutIds: () => number[]
@@ -57,10 +60,7 @@ export interface IpcDeps {
 const VIEW_LAYOUT_KEYS = /^(lastCamera)$/
 const VIEW_APP_KEYS = /^(singleHD:[0-9]+:[A-Za-z0-9_-]+|transcodeVideo)$/
 
-export function selectStream(streams: Stream[], hd: boolean): Stream | null {
-  const wanted = hd ? 'HD' : 'SD'
-  return streams.find(s => s.label.startsWith(wanted) && !s.label.includes('without Opus')) ?? streams.find(s => s.label.startsWith(wanted)) ?? streams[0] ?? null
-}
+export { selectStream }
 
 export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   const { access, alerts, options, vault, stores, session, live, media } = deps
@@ -111,7 +111,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('access:verify-settings', (_e, pin: unknown) => access.verifySettings(str(pin, 6)))
   handle('access:change-pin', (_e, oldPin: unknown, newPin: unknown) => access.changePin(str(oldPin, 6), str(newPin, 6)))
   handle('access:lock', (_e, message: unknown) => { releaseMainMedia(); access.lock(typeof message === 'string' ? message.slice(0, 200) : '') })
-  handle('access:sign-out', () => { releaseMainMedia(); access.signOut(); session.clear(); deps.applyLoginItem() })
+  handle('access:sign-out', () => { releaseMainMedia(); access.signOut(); session.clear(); deps.localEvents.clear(); deps.applyLoginItem(); deps.applyGlobalHotkeys() })
   handle('access:state', () => access.state())
   handle('access:regrant', () => { access.requireSettings(); access.regrant(); return access.state() })
   ipcMain.on('access:screen', (event, name: unknown) => {
@@ -166,8 +166,8 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   // HD failed in the normal player and TV-style: hide HD for this camera (remembered 30 days).
   handle('stream:hd-unavailable', (_e, cameraKey: unknown) => {
     const camera = session.camera(str(cameraKey, 64))
-    const hd = camera?.streams.find(s => s.label.startsWith('HD'))
-    if (!camera || !hd) return null
+    const hd = camera ? selectStream(camera.streams, true) : null
+    if (!camera || !hd || !hd.label.startsWith('HD')) return null
     setHdStatus(hd, 'unavailable')
     return cameraView(camera)
   }, 'viewer')
@@ -176,7 +176,8 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!access.canView()) return false
     const camera = session.camera(str(cameraKey, 64))
     const stream = camera && selectStream(camera.streams, !!hd)
-    return !!stream && live.isOpen(stream, { audio: false, transcode: !!transcode, lowLatency: true, hardware: true })
+    const decoded = !!stream && needsConversion(stream)
+    return !!stream && live.isOpen(stream, { audio: false, transcode: !decoded && !!transcode, decode: decoded, lowLatency: true, hardware: true })
   }, 'viewer')
 
   // ---- Desktop extras: snapshots, DVR clips, full screen, pop-out cameras ----
@@ -266,8 +267,8 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   const runHdChecks = (): void => {
     if (hdCheck || !access.canView() || access.notificationOnly) return
     for (const camera of session.cameras) {
-      const hd = camera.streams.find(s => s.label.startsWith('HD'))
-      if (!hd || hdStatus(hd) || hdTried.has(camera.key) || live.watched(camera.key) || live.cameraBusy(camera.key)) continue
+      const hd = selectStream(camera.streams, true)
+      if (!hd || !hd.label.startsWith('HD') || hdStatus(hd) || hdTried.has(camera.key) || live.watched(camera.key) || live.cameraBusy(camera.key)) continue
       hdTried.add(camera.key)
       const key = camera.key
       void live.releaseCamera(key, -1).then(() => {
@@ -483,8 +484,27 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (scope === 'alerts' && k === 'enabled' && value === true && !vault.exists()) throw new SafeError('Sign in first.')
     stores[scope].set(k, value)
     if (scope === 'alerts' && (k === 'enabled' || k === 'startWithWindows')) deps.applyLoginItem()
+    if (scope === 'alerts' && k === 'globalHotkeys') deps.applyGlobalHotkeys()
     if (scope === 'security' && (k === 'mode' || k === 'hours')) access.regrant()
     if (scope === 'security' && k === 'contentProtection') deps.applyContentProtection()
+    return snapshot()
+  })
+  handle('prefs:set-many', (_e, scope: PrefScope, values: unknown) => {
+    if (!['alerts', 'security', 'layout', 'app'].includes(scope) || !values || typeof values !== 'object' || Array.isArray(values)) throw new SafeError('Invalid request.')
+    access.requireSettings()
+    const clean: Record<string, PrefValue> = {}
+    const entries = Object.entries(values as Record<string, unknown>).slice(0, 128)
+    for (const [key, value] of entries) {
+      const k = str(key, 128)
+      if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > 1024)) throw new SafeError('Invalid request.')
+      if (scope === 'alerts' && k === 'enabled' && value === true && !vault.exists()) throw new SafeError('Sign in first.')
+      clean[k] = value as PrefValue
+    }
+    stores[scope].setMany(clean)
+    if (scope === 'alerts' && ('enabled' in clean || 'startWithWindows' in clean)) deps.applyLoginItem()
+    if (scope === 'alerts' && 'globalHotkeys' in clean) deps.applyGlobalHotkeys()
+    if (scope === 'security' && ('mode' in clean || 'hours' in clean)) access.regrant()
+    if (scope === 'security' && 'contentProtection' in clean) deps.applyContentProtection()
     return snapshot()
   })
   handle('prefs:profile', (_e, name: unknown) => { access.requireSettings(); options.applyProfile(str(name, 32)); return snapshot() })
@@ -524,12 +544,55 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('alerts:test', (_e, delayed: unknown, cameraKey?: unknown) => {
     access.requireSettings()
     const picked = typeof cameraKey === 'string' && cameraKey ? session.camera(str(cameraKey, 64)) : null
-    const camera = picked?.name ?? session.cameras[0]?.name ?? null
+    const camera = picked ?? session.cameras[0] ?? null
     if (!camera) throw new SafeError('No available cameras.')
-    return alerts.test(camera, !!delayed)
+    return alerts.test(camera.name, !!delayed, camera.key)
   })
   handle('alerts:test-result', () => stores.diagnostics.str('test', 'No result.'))
   handle('alerts:dismiss', () => alerts.dismissPopup('Dismiss from settings'))
+  handle('alerts:snooze', (_e, minutes: unknown) => {
+    access.requireView()
+    const mins = Number(minutes)
+    alerts.snooze(Number.isFinite(mins) && mins > 0 ? Math.min(480, Math.round(mins)) : 0)
+    return { until: options.snoozeUntil() }
+  })
+  handle('motion:statuses', () => { access.requireSettings(); return alerts.aiStatuses() })
+  handle('local-events:list', () => {
+    access.requireView()
+    return { items: deps.localEvents.list(), bytes: deps.localEvents.storageBytes() }
+  })
+  handle('local-events:snapshot', (_e, id: unknown) => {
+    access.requireView()
+    return deps.localEvents.snapshotDataUrl(str(id, 64))
+  })
+  handle('local-events:play', (event, id: unknown) => {
+    access.requireView()
+    const item = deps.localEvents.get(str(id, 64))
+    if (!item || !item.hasClip) throw new SafeError('Local clip unavailable.')
+    const path = deps.localEvents.clipPath(item.id)
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new SafeError('Local clip unavailable.')
+    const token = media.registerFile(path, event.sender.id)
+    files.set(token, { path, temporary: false })
+    return { url: media.fileUrl(token), token }
+  })
+  handle('local-events:save-clip', async (event, id: unknown) => {
+    access.requireView()
+    const item = deps.localEvents.get(str(id, 64))
+    if (!item || !item.hasClip) throw new SafeError('Local clip unavailable.')
+    const path = deps.localEvents.clipPath(item.id)
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new SafeError('Local clip unavailable.')
+    const folder = join(app.getPath('videos'), 'VintLens')
+    mkdirSync(folder, { recursive: true })
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const label = safeName(`${item.camera} ${item.kind}`)
+    const opts = { title: 'Save local AI clip', defaultPath: join(folder, `${label} ${stamp()}.mp4`), filters: [{ name: 'MP4 video', extensions: ['mp4'] }] }
+    const result = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (result.canceled || !result.filePath) return null
+    copyFileSync(path, result.filePath)
+    return basename(result.filePath)
+  })
+  handle('local-events:delete', (_e, id: unknown) => { access.requireView(); deps.localEvents.remove(str(id, 64)) })
+  handle('local-events:clear', () => { access.requireSettings(); deps.localEvents.clear() })
   handle('motion:test', (_e, open: unknown, cameraKey?: unknown) => {
     if (open) {
       access.requireSettings()
@@ -550,7 +613,9 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireSettings()
     const camera = session.camera(str(cameraKey, 64))
     const stream = camera && selectStream(camera.streams, false)
-    if (!stream) throw new SafeError('Camera unavailable.')
+    if (!camera || !stream) throw new SafeError('Camera unavailable.')
+    // Release any lingering/warm connection so single-session Vivint cameras accept the frame grab.
+    await live.releaseCamera(camera.key, -1)
     const pixels = await grabCameraFrame(stream)
     return pixels ? { width: FRAME_WIDTH, height: FRAME_HEIGHT, pixels } : null
   })

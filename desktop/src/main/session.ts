@@ -1,6 +1,6 @@
 // Per-app camera inventory, history handles and session-scoped thumbnail cache (RAM + disk)
 // that automatically prunes thumbnails once their event rolls out of Vivint history.
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { thumbnailUrl, trusted } from './core/eventClip'
@@ -11,6 +11,7 @@ import type { HistoryView, OverviewView } from '../shared/types'
 export class AppSession {
   cameras: Camera[] = []
   private history = new Map<string, History>()
+  private previousHistory = new Map<string, History>()
   private thumbs = new Map<string, string>()
   private thumbBytes = 0
 
@@ -19,10 +20,19 @@ export class AppSession {
   setCameras(cameras: Camera[]): void { this.cameras = [...cameras] }
   camera(key: string): Camera | undefined { return this.cameras.find(c => c.key === key) }
 
+  private static eventId(event: History): string {
+    return createHash('sha256').update(`${event.panel}|${event.device}|${event.historyId}|${event.time}|${event.kind}`).digest('hex').slice(0, 20)
+  }
+
   overview(value: Overview, sessionMarker = ''): OverviewView {
-    this.history.clear()
+    this.previousHistory = this.history
+    this.history = new Map<string, History>()
+    const seen = new Map<string, number>()
     const events: HistoryView[] = value.events.map(event => {
-      const id = randomUUID()
+      const base = AppSession.eventId(event)
+      const dup = seen.get(base) ?? 0
+      seen.set(base, dup + 1)
+      const id = dup === 0 ? base : `${base}-${dup}`
       this.history.set(id, event)
       const system = event.kind.startsWith('System ')
       const target = this.camera(`${event.panel}:${event.device}`)
@@ -37,7 +47,7 @@ export class AppSession {
     return { arm: value.arm, dvr: value.dvr, historyAvailable: value.historyAvailable, events, signature }
   }
 
-  event(id: string): History | undefined { return this.history.get(id) }
+  event(id: string): History | undefined { return this.history.get(id) ?? this.previousHistory.get(id) }
 
   static thumbKey(e: History): string { return `${e.panel}:${e.device}:${e.historyId}:${e.time}` }
 
@@ -108,6 +118,7 @@ export class AppSession {
   clear(): void {
     this.cameras = []
     this.history.clear()
+    this.previousHistory.clear()
     this.thumbs.clear()
     this.thumbBytes = 0
     if (this.thumbDir) try { rmSync(this.thumbDir, { recursive: true, force: true }) } catch { /* best effort */ }

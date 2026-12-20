@@ -7,10 +7,16 @@ import { LiveVideo } from '../media/LiveVideo'
 import { bool, num, orderCameras, useApp } from '../state'
 import type { CameraView } from '../../../shared/types'
 
-function Tile(props: { camera: CameraView; local: number; selected: boolean; onOpen: (fullscreen: boolean) => void; onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void }): React.JSX.Element {
+function Tile(props: {
+  camera: CameraView; local: number; selected: boolean; audioOn: boolean;
+  onToggleAudio: () => void; onSnapshot: (source: HTMLVideoElement | HTMLCanvasElement | null) => void;
+  onPopout: () => void; onOpen: (fullscreen: boolean) => void;
+  onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void
+}): React.JSX.Element {
   const app = useApp()
   const frame = useRef<HTMLDivElement>(null)
   const [caption, setCaption] = useState<{ text: string; visible: boolean }>({ text: 'Connecting…', visible: true })
+  const [live, setLive] = useState(false)
   const clickTimer = useRef<number | null>(null)
   const favorite = bool(app.prefs.layout, 'favorite:' + props.camera.key, false)
   const source = (): HTMLVideoElement | HTMLCanvasElement | null => activeFrameSource(frame.current)
@@ -24,6 +30,7 @@ function Tile(props: { camera: CameraView; local: number; selected: boolean; onO
     props.onOpen(true)
   }
   useEffect(() => () => { if (clickTimer.current) window.clearTimeout(clickTimer.current) }, [])
+  const stop = (e: React.MouseEvent): void => { e.stopPropagation() }
   return (
     <div className={`tile glass${props.selected ? ' selected' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera`}
       title="Click to open · double-click for full screen · right-click for more"
@@ -31,12 +38,25 @@ function Tile(props: { camera: CameraView; local: number; selected: boolean; onO
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
       onKeyDown={e => { if (e.key === 'Enter') props.onOpen(e.altKey); if (e.key === 'ContextMenu') props.onOptions(source()) }}>
       <div className="frame" ref={frame}>
-        <LiveVideo camera={props.camera} hd={false} audio={false} mode="grid" transcode={app.transcode} delayMs={props.local * 25}
-          onLabel={(text, visible) => setCaption({ text, visible })} onTiming={props.onTiming}
-          onFirstFrame={d => props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))} />
+        <LiveVideo camera={props.camera} hd={false} audio={props.audioOn} mode="grid" transcode={app.transcode} paused={!app.windowVisible} delayMs={props.local * 25}
+          onLabel={(text, visible) => { setCaption({ text, visible }); if (visible && text) setLive(false) }} onTiming={props.onTiming}
+          onFirstFrame={d => {
+            setLive(true)
+            props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))
+          }} />
         {caption.visible && caption.text && <div className="caption">{caption.text}</div>}
+        <div className="tile-actions" onClick={stop} onDoubleClick={stop}>
+          <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}>{props.audioOn ? '🔊' : '🔇'}</button>
+          <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}>📷</button>
+          <button type="button" className="tile-btn" title="Pop out (always on top)" onClick={props.onPopout}>⧉</button>
+          <button type="button" className="tile-btn" title="Open full screen" onClick={() => props.onOpen(true)}>⛶</button>
+        </div>
       </div>
-      <div className="name">{favorite ? '★  ' : ''}{props.camera.name}</div>
+      <div className="name">
+        <span className={`live-dot${live ? ' on' : ''}`} aria-hidden="true" />
+        <span className="tile-label">{favorite ? '★  ' : ''}{props.camera.name}</span>
+        {props.audioOn && <span className="tile-badge">Audio</span>}
+      </div>
     </div>
   )
 }
@@ -82,8 +102,11 @@ export function Grid(): React.JSX.Element {
   const pages = Math.max(1, Math.ceil(cameras.length / capacity))
   const page = Math.max(0, Math.min(app.gridPage, pages - 1))
   const [options, setOptions] = useState<{ camera: CameraView; source: HTMLVideoElement | HTMLCanvasElement | null } | null>(null)
+  const [audioKey, setAudioKey] = useState<string>('')
   const openedAt = useRef(performance.now())
   const timings = useRef(new Map<string, string>())
+  const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
+  const snoozed = snoozeUntil > Date.now()
 
   useEffect(() => { if (page !== app.gridPage) app.setGridPage(page) }, [page, app])
   useEffect(() => {
@@ -105,11 +128,18 @@ export function Grid(): React.JSX.Element {
     <div className="page">
       <Heading title="VintLens" status={app.status || status} />
       <RenewBanner />
+      {snoozed && (
+        <div className="banner info" role="status">
+          <span>Alerts are snoozed until {new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.</span>
+          <Button onClick={() => { void api.snoozeAlerts(0).then(() => api.prefs().then(app.setPrefs)) }}>Resume alerts</Button>
+        </div>
+      )}
       <div className="toolbar">
         <Button onClick={() => app.go({ name: 'list' })}>All cameras</Button>
         <Button onClick={() => app.go({ name: 'activity' })}>Activity</Button>
         <Button onClick={() => app.openSettings()}>Settings</Button>
         <Button onClick={() => app.lock('Camera access locked.')}>Lock</Button>
+        {audioKey && <Button onClick={() => setAudioKey('')} title="Mute dashboard audio">🔇 Mute audio</Button>}
         {pages > 1 && <Button disabled={page === 0} onClick={() => app.setGridPage(page - 1)}>‹ Previous</Button>}
         {pages > 1 && <Button disabled={page + 1 >= pages} onClick={() => app.setGridPage(page + 1)}>Next ›</Button>}
       </div>
@@ -117,6 +147,10 @@ export function Grid(): React.JSX.Element {
         <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
           {visible.map((camera, local) => (
             <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
+              audioOn={audioKey === camera.key}
+              onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
+              onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
+              onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
               onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
               onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
           ))}
@@ -202,7 +236,9 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
 
   const saveGroupOrder = async (group: CameraView[], isFavoritesGroup: boolean): Promise<void> => {
     const merged = isFavoritesGroup ? [...group, ...others] : [...favorites, ...group]
-    for (let i = 0; i < merged.length; i++) await app.setPref('layout', 'order:' + merged[i].key, i)
+    const updates: Record<string, number> = {}
+    for (let i = 0; i < merged.length; i++) updates['order:' + merged[i].key] = i
+    await app.setPrefsMany('layout', updates)
   }
   const moveInGroup = async (group: CameraView[], isFavoritesGroup: boolean, index: number, delta: number): Promise<void> => {
     const other = index + delta

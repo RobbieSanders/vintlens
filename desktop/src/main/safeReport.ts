@@ -38,6 +38,8 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
   const primary = screen.getPrimaryDisplay()
   const cpu = cpus()
   const trimmed = !ffmpegPath().includes('ffmpeg-static')
+  const layoutNum = stores.layout.num('layout', 0)
+  const localCams = options.effectiveLocalCameras(d.vault.sessionMarker(), d.session.cameras)
   const lines = [
     'VintLens safe diagnostic report',
     `Generated: ${display(Date.now())}`,
@@ -56,12 +58,12 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
     '== SESSION & SETTINGS ==',
     `Signed in: ${d.vault.exists() ? 'Yes' : 'No'} · full Vivint sign-in ${sessionEnd > 0 ? `expires in ${Math.max(0, Math.ceil((sessionEnd - Date.now()) / 86400000))} day(s)` : 'not active'}`,
     `PIN mode: ${stores.security.str('mode', 'balanced')} · idle lock ${yes(a('idleLock', false))} · lock after sleep ${yes(stores.security.bool('sleep', false))}`,
-    `Cameras discovered: ${d.session.cameras.length} · dashboard layout ${stores.layout.num('layout', 4)} · keep a camera connected ${stores.app.str('keepConnected', '') ? 'On' : 'Off'}`,
-    `Notifications: ${yes(options.enabled())} · monitoring ${snapshot.monitoring ? 'running' : 'stopped'} · instant alerts ${yes(options.realtime())} · do not disturb ${yes(a('dnd', false))}`,
+    `Cameras discovered: ${d.session.cameras.length} · dashboard layout ${layoutNum === 0 ? 'Auto' : layoutNum} · keep a camera connected ${stores.app.str('keepConnected', '') ? 'On' : 'Off'}`,
+    `Notifications: ${yes(options.enabled())} · monitoring ${snapshot.monitoring ? 'running' : 'stopped'} · instant alerts ${yes(options.realtime())} · do not disturb ${yes(a('dnd', false))} · snoozed ${yes(options.snoozedNow())}`,
     `Alert events: doorbell ${yes(a('doorbell', true))}, people ${yes(a('person', a('motion', false)))}, lingering ${yes(a('linger', true))}, motion ${yes(a('motion', false))} · preset ${options.profile()}`,
     `Alarm modes: home ${yes(a('stay', true))}, away ${yes(a('away', true))}, disarmed ${yes(a('disarmed', false))} · quiet hours ${yes(a('quietEnabled', false))}`,
     `Popup: ${a('overlay', false) ? 'VintLens popup' : 'Windows notification'} · preview ${options.previewMode()} · hands-free ${yes(a('passivePopup', false))} · ${options.size()} ${options.position()} (${options.display()})`,
-    `Local detection: ${yes(options.localDetectionEnabled())} · camera ${options.localMotionCamera(d.vault.sessionMarker()) ? 'selected' : 'none'} · ${options.localDetectionMode()} · ${options.liveDetectionEngine() ? 'Live' : 'Buffered'} engine · preview ${options.localPreviewMode()}`,
+    `Local detection: ${yes(options.localDetectionEnabled())} · ${localCams.length} camera(s) · ${options.localDetectionMode()} · ${options.liveDetectionEngine() ? 'Live' : 'Buffered'} engine · GPU ${yes(options.aiGpu())} · preview ${options.localPreviewMode()} · pause schedule ${yes(a('localQuietEnabled', false))}`,
     '',
     '== NOTIFICATIONS ==', notificationReport(snapshot),
     '',

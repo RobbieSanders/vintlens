@@ -20,20 +20,39 @@ interface Request {
   zone: string
   framing: string
   classes?: DetectionLabel[]
+  gpu?: boolean
 }
 
 let session: ort.InferenceSession | null = null
+let sessionGpu = false
+let activeProvider: 'cpu' | 'dml' = 'cpu'
 let modelPath = ''
 const input = new Float32Array(3 * PLANE)
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
 
-async function initialize(): Promise<ort.InferenceSession> {
-  if (session) return session
+async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
+  if (session && sessionGpu === wantGpu) return session
+  session = null
+  sessionGpu = wantGpu
   if (!modelPath) throw new Error('Model path unavailable')
   const threads = Math.min(4, Math.max(2, Math.floor(cpus().length / 2)))
-  const candidate = await ort.InferenceSession.create(modelPath, {
-    executionProviders: ['cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all'
-  })
+  let candidate: ort.InferenceSession | null = null
+  if (wantGpu) {
+    try {
+      candidate = await ort.InferenceSession.create(modelPath, {
+        executionProviders: ['dml', 'cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all'
+      })
+      activeProvider = 'dml'
+    } catch {
+      candidate = null
+    }
+  }
+  if (!candidate) {
+    candidate = await ort.InferenceSession.create(modelPath, {
+      executionProviders: ['cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all'
+    })
+    activeProvider = 'cpu'
+  }
   if (candidate.inputNames.length < 1 || candidate.outputNames.length < 1) throw new Error('Unsupported AI model')
   session = candidate
   return candidate
@@ -44,7 +63,7 @@ async function infer(request: Request): Promise<unknown> {
   if (width < 160 || height < 90 || !request.pixels || request.pixels.length !== width * height * 3 || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
     throw new Error('Invalid AI frame')
   }
-  const model = await initialize()
+  const model = await initialize(!!request.gpu)
   const started = performance.now()
   const enhanced = enhance(request.pixels, width, height, request.night)
   const pixels = enhanced.pixels
@@ -103,6 +122,7 @@ async function infer(request: Request): Promise<unknown> {
   if (accepted.length) validation = 'Valid shape' + (rejected > 0 ? ` · ${rejected} other box(es) rejected` : '')
   return {
     boxes: accepted, peak, rejected, validation, elapsed: Math.round(performance.now() - started),
+    provider: activeProvider,
     nightState: enhanced.applied ? 'Night enhancement on' : request.night ? 'Standard color input' : 'Night enhancement off'
   }
 }

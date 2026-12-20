@@ -21,7 +21,17 @@ export function EngineDiagnostics(props: { onClose: () => void }): React.JSX.Ele
   const app = useApp()
   const [body, setBody] = useState('Loading…')
   useEffect(() => {
-    const tick = (): void => { void api.diagnostics().then(d => setBody(engineReport(d, str(app.prefs.alerts, 'detectionEngine', 'Buffered') === 'Live')), () => props.onClose()) }
+    const tick = (): void => {
+      void Promise.all([api.diagnostics(), api.motionStatuses().catch(() => [])]).then(([d, list]) => {
+        const base = engineReport(d, str(app.prefs.alerts, 'detectionEngine', 'Live') === 'Live')
+        if (!list.length) { setBody(base); return }
+        const camLines = list.map(s => {
+          const name = app.allCameras.find(c => c.key === s.cameraKey)?.name ?? s.cameraKey
+          return `• ${name}: ${s.state} (${s.mode}, ${s.engine})${s.fps > 0 ? ` · ${s.fps} fps` : ''}${s.inferenceMs > 0 ? ` · ${s.inferenceMs} ms` : ''} · ${s.status}${s.error ? ` · Error: ${s.error}` : ''}`
+        }).join('\n')
+        setBody(`${base}\n\nPER-CAMERA MONITORS (${list.length})\n${camLines}`)
+      }, () => props.onClose())
+    }
     tick()
     const t = window.setInterval(tick, 1000)
     return () => window.clearInterval(t)

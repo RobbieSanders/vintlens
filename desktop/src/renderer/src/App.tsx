@@ -18,6 +18,10 @@ export function App(): React.JSX.Element {
   const [screen, setScreen] = useState<Screen>({ name: 'loading', message: '' })
   const [allCameras, setAllCameras] = useState<CameraView[]>([])
   const [prefs, setPrefs] = useState<PrefsSnapshot>(EMPTY_PREFS)
+  const prefsRef = useRef<PrefsSnapshot>(EMPTY_PREFS)
+  const prefsLoadedRef = useRef(false)
+  prefsRef.current = prefs
+  const [windowVisible, setWindowVisible] = useState(true)
   const [notificationOnly, setNotificationOnly] = useState(false)
   const [overview, setOverview] = useState<OverviewView | null>(null)
   const [overviewAt, setOverviewAt] = useState(0)
@@ -45,7 +49,17 @@ export function App(): React.JSX.Element {
   const go = useCallback((next: Screen) => { setStatus(''); setScreen(next) }, [])
   useEffect(() => { api.screen(screen.name); if (['grid', 'settings'].includes(screen.name)) refreshAccess() }, [screen, refreshAccess])
 
-  const refreshPrefs = useCallback(async () => { try { setPrefs(await api.prefs()) } catch { /* keep previous */ } }, [])
+  const refreshPrefs = useCallback(async (): Promise<PrefsSnapshot> => {
+    try {
+      const next = await api.prefs()
+      prefsRef.current = next
+      prefsLoadedRef.current = true
+      setPrefs(next)
+      return next
+    } catch {
+      return prefsRef.current
+    }
+  }, [])
   useEffect(() => { void refreshPrefs(); api.updateStatus().then(setUpdate, () => {}) }, [refreshPrefs])
 
   const cameras = useMemo(() => orderCameras(allCameras, prefs.layout).filter(c => !bool(prefs.layout, 'hidden:' + c.key, false)), [allCameras, prefs.layout])
@@ -57,33 +71,36 @@ export function App(): React.JSX.Element {
     return Math.min(9, Math.max(1, cameras.length))
   }, [prefs, cameras.length])
 
-  const applyEntry = useCallback((result: EntryResult) => {
+  const applyEntry = useCallback((result: EntryResult, currentPrefs?: PrefsSnapshot) => {
     if (result.state === 'login') { setAllCameras([]); go({ name: 'login', message: result.message }); return }
     if (result.state === 'pin') { go({ name: 'pin', message: result.message }); return }
+    const p = currentPrefs ?? prefsRef.current
     setAllCameras(result.cameras)
     setNotificationOnly(result.notificationOnly)
     void refreshPrefs()
-    const last = typeof prefs.layout.lastCamera === 'string' ? prefs.layout.lastCamera : ''
+    const last = typeof p.layout.lastCamera === 'string' ? p.layout.lastCamera : ''
     if (last) setSelected(last)
     if (result.target) {
-      const camera = result.cameras.find(c => c.name === result.target)
+      const camera = result.cameras.find(c => c.key === result.target || c.name === result.target)
+        ?? result.cameras.find(c => c.name.toLowerCase() === result.target!.toLowerCase())
       if (camera) {
-        const hd = bool(prefs.app, `singleHD:${camera.key}`, false) && camera.qualities.includes('HD')
+        const hd = bool(p.app, `singleHD:${camera.key}`, false) && camera.qualities.includes('HD')
         go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo: result.fromNotification ? 'exit' : 'grid' })
         return
       }
     }
     go({ name: 'grid' })
-  }, [go, prefs, refreshPrefs])
+  }, [go, refreshPrefs])
 
   const entry = useCallback((text: string) => {
     const gen = ++generation.current
     clearStills()
     setOverview(null); setOverviewAt(0); setNotificationOnly(false)
     go({ name: 'loading', message: 'Opening your cameras…' })
-    api.entry(text).then(result => { if (gen === generation.current) applyEntry(result) },
+    const ensurePrefs = prefsLoadedRef.current ? Promise.resolve(prefsRef.current) : refreshPrefs()
+    Promise.all([api.entry(text), ensurePrefs]).then(([result, loadedPrefs]) => { if (gen === generation.current) applyEntry(result, loadedPrefs) },
       e => { if (gen === generation.current) go({ name: 'login', message: message(e) }) })
-  }, [applyEntry, go])
+  }, [applyEntry, go, refreshPrefs])
 
   // The main process answers with access:expired, which re-enters the PIN flow.
   const lock = useCallback((text: string) => {
@@ -106,8 +123,9 @@ export function App(): React.JSX.Element {
         if (p.exit) go({ name: 'blank' })
         else entry(p.message)
       }),
-      api.on('access:suspended', () => { generation.current++; clearStills(); setNotificationOnly(false); go({ name: 'blank' }) }),
-      api.on('access:resume', () => { if (screenRef.current.name === 'blank') entry('') }),
+      api.on('access:suspended', () => { generation.current++; clearStills(); setNotificationOnly(false); setWindowVisible(true); go({ name: 'blank' }) }),
+      api.on('access:resume', () => { setWindowVisible(true); if (screenRef.current.name === 'blank') entry('') }),
+      api.on('window:visibility', visible => setWindowVisible(Boolean(visible))),
       api.on('access:notification-entry', () => entry('')),
       api.on('access:renew-prompt', () => { if (!['blank', 'loading', 'login', 'pin', 'mfa', 'enroll'].includes(screenRef.current.name)) go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' }) }),
       api.on('access:settings-expired', () => {
@@ -170,9 +188,12 @@ export function App(): React.JSX.Element {
   const setPref = useCallback(async (scope: PrefScope, key: string, value: PrefValue) => {
     try { setPrefs(await api.setPref(scope, key, value)) } catch (e) { setStatus(message(e)) }
   }, [])
+  const setPrefsMany = useCallback(async (scope: PrefScope, values: Record<string, PrefValue>) => {
+    try { setPrefs(await api.setPrefs(scope, values)) } catch (e) { setStatus(message(e)) }
+  }, [])
 
   const context: AppContext = {
-    screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, notificationOnly, overview, overviewAt, loadOverview,
+    screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, setPrefsMany, windowVisible, notificationOnly, overview, overviewAt, loadOverview,
     toast: showToast,
     status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, capacity,
     openSettings: category => {

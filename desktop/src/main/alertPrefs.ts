@@ -49,6 +49,14 @@ export class AlertPreferences {
   }
   cameraEnabled(panelId: string, name: string): boolean { return this.get(AlertLogic.cameraKey(panelId, name), true) }
   quietNow(): boolean { return this.get('quietEnabled', false) && AlertLogic.quiet(minuteOfDay(), this.quietStart(), this.quietEnd()) }
+  snoozeUntil(): number { const u = this.prefs.num('snoozeUntil', 0); return u > Date.now() ? u : 0 }
+  snoozedNow(): boolean { return this.snoozeUntil() > Date.now() }
+  setSnoozeUntil(until: number): void { this.prefs.set('snoozeUntil', until > Date.now() ? until : 0) }
+  speakAlerts(): boolean { return this.get('speakAlerts', false) }
+  globalHotkeys(): boolean { return this.get('globalHotkeys', false) }
+  aiGpu(): boolean { return this.get('aiGpu', false) }
+  saveLocalEvents(): boolean { return this.get('saveLocalEvents', true) }
+  localEventsCapMb(): number { const n = this.prefs.num('localEventsCapMb', 500); return [250, 500, 1000, 2000].includes(n) ? n : 500 }
   localDetectionEnabled(): boolean { return this.get('localDetectionEnabled', true) }
   localQuietStart(): number { return this.prefs.num('localQuietStart', 22 * 60) }
   localQuietEnd(): number { return this.prefs.num('localQuietEnd', 7 * 60) }
@@ -121,7 +129,7 @@ export class AlertPreferences {
     return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a) && keyMatch && this.matches(a)
   }
   matches(a: Alert): boolean {
-    if (this.get('dnd', false) || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
+    if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
     if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     const local = AlertPreferences.isLocalMotion(a)
     const camKey = local ? a.key.split(':local-motion:')[0] : ''

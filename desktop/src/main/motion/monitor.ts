@@ -6,7 +6,8 @@ import { basename, dirname, join } from 'node:path'
 import { AlertPreferences } from '../alertPrefs'
 import * as AlertLogic from '../core/alertLogic'
 import * as SecurityPolicy from '../core/securityPolicy'
-import type { Alert, Camera, Stream } from '../core/vivint'
+import { selectStream, type Alert, type Camera, type Stream } from '../core/vivint'
+import type { CameraAiStatus } from '../../shared/types'
 import { FfmpegProcess, rtspInput } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
 import type { Store } from '../store'
@@ -31,6 +32,8 @@ export interface MotionContext {
   /** Shared YOLOX-s worker across monitored cameras so multi-camera AI uses one ONNX process. */
   acquireAi?(): PersonDetector
   releaseAi?(): void
+  /** Reference-counted live-session crash guard managed once by AlertService. */
+  onLiveGuard?(active: boolean): boolean
 }
 
 interface Sample { session: string; data: Uint8Array; boxes: Box[]; at: number }
@@ -61,14 +64,31 @@ export class LocalMotionMonitor {
   private recorder: TimeShiftRecorder | null = null
   private camera: Camera | null = null
   private session = ''; private lastSegment = ''; private lastReport = ''
+  private currentKey = ''
+  private statusState: CameraAiStatus['state'] = 'idle'
+  private lastFps = 0
+  private lastInferenceMs = 0
+  private lastFrameWall = 0
+  private lastDetectionWall = 0
+  private lastErrorText = ''
+  private lastEngineLabel = 'Not started'
   private retryAt = 0; private lastAlert = 0
   private eventPreview: LocalEventPreview | null = null
 
-  constructor(private readonly ctx: MotionContext) {
-    const d = ctx.diagnostics
-    if (d.bool('liveActive54', false)) {
-      if (ctx.options.liveDetectionEngine()) ctx.options.setText('detectionEngine', 'Buffered')
-      d.setMany({ liveActive54: false, liveEngine54: 'Buffered · Previous live session ended without cleanup', liveFallback54: 'Previous live session ended without cleanup; select Live again to retry' }).commit()
+  constructor(private readonly ctx: MotionContext) {}
+
+  cameraStatus(key = this.currentKey): CameraAiStatus {
+    return {
+      cameraKey: key,
+      state: this.statusState,
+      mode: this.options.localDetectionModeFor(key),
+      engine: this.lastEngineLabel,
+      fps: this.lastFps,
+      inferenceMs: this.lastInferenceMs,
+      lastFrameAt: this.lastFrameWall,
+      lastDetectionAt: this.lastDetectionWall,
+      status: this.lastReport || 'Idle',
+      error: this.lastErrorText
     }
   }
 
@@ -84,11 +104,15 @@ export class LocalMotionMonitor {
     if (!this.ctx.visible()) this.d.set('motionBackground53', value)
   }
   private decision(value: string): void {
-    const prefix = this.options.localDetectionMode() === 'AI person' ? 'ai51' : 'basic51'
+    const prefix = this.options.localDetectionModeFor(this.currentKey) === 'AI person' ? 'ai51' : 'basic51'
     this.d.setMany({ motionDecision: value, [prefix + 'Decision']: value })
     if (!this.ctx.visible()) this.d.set('motionBackgroundDecision53', value)
   }
-  private error(value: string): void { this.d.setMany({ motionLastError: value, motionActiveError53: value }) }
+  private error(value: string): void {
+    this.lastErrorText = value
+    this.statusState = 'error'
+    this.d.setMany({ motionLastError: value, motionActiveError53: value })
+  }
   private current(marker: string, key: string): boolean {
     return marker !== '' && marker === this.ctx.vault.sessionMarker() && this.ctx.foregroundAllowed()
       && (this.ctx.testActive() || !this.options.hasExplicitLocalCameras(marker) || this.options.localMotionCameras(marker).includes(key))
@@ -115,7 +139,7 @@ export class LocalMotionMonitor {
     this.availableMiB = Math.floor(free / 1048576)
     this.systemLowMemory = this.availableMiB < 300
     const floor = total < 2500 * 1048576 || this.availableMiB < 350 || cpus().length <= 2 ? 900 : total < 4 * 1073741824 ? 500 : 333
-    const lastInference = this.options.localDetectionMode() === 'AI person' ? this.d.num('personInferenceMs', 0) : 0
+    const lastInference = this.options.localDetectionModeFor(this.currentKey) === 'AI person' ? (this.lastInferenceMs || this.d.num('personInferenceMs', 0)) : 0
     this.sampleInterval = Math.max(floor, Math.min(1500, Math.trunc((lastInference * 3) / 4)))
     this.recorder?.liveFrames()?.intervalMs(this.sampleInterval)
   }
@@ -127,6 +151,7 @@ export class LocalMotionMonitor {
     const fps = this.statsAt === 0 ? 0 : (1000 * Math.max(0, count - this.lastReceived)) / Math.max(1, now - this.statsAt)
     const cpuPct = this.lastCpuAt === 0 ? 0 : Math.max(0, Math.min(1000, Math.round((100 * (cpuMs - this.lastCpu)) / Math.max(1, now - this.lastCpuAt))))
     this.statsAt = now; this.lastReceived = count; this.lastCpuAt = now; this.lastCpu = cpuMs
+    this.lastFps = Math.round(fps * 10) / 10
     this.d.setMany({
       liveReceived54: count, liveSampled54: source.sampled, liveReplaced54: source.replaced, liveThrottled54: source.throttled, liveStale54: this.staleFrames,
       liveFps54: Math.round(fps * 10), liveCpu54: cpuPct, liveRam54: this.availableMiB, liveInterval54: source.intervalMs(),
@@ -145,8 +170,8 @@ export class LocalMotionMonitor {
   awaitingLiveClip(block: string, active: Alert | null, marker: string): boolean {
     const p = this.pendingLiveClip
     return !!p && !!this.recorder?.liveFrames() && !!active && block === 'Another notification is active' && active.key === p.key && marker === p.session
-      && !this.ctx.visible() && this.options.localPreviewMode() === 'Recorded video' && this.options.localMotionMatches(active, marker)
-      && !this.options.get('dnd', false) && !this.options.quietNow()
+      && !this.ctx.visible() && (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && this.options.localMotionMatches(active, marker)
+      && !this.options.get('dnd', false) && !this.options.snoozedNow() && !this.options.quietNow()
   }
 
   pollLiveClip(): LocalEventPreview | null {
@@ -188,15 +213,14 @@ export class LocalMotionMonitor {
   }
 
   private selectStream(camera: Camera, quality: string): Stream | null {
-    return camera.streams.find(s => s.label.startsWith(quality) && !s.label.includes('without Opus'))
-      ?? camera.streams.find(s => s.label.startsWith(quality))
-      ?? (quality === 'HD' ? camera.streams.find(s => s.label.startsWith('SD')) ?? null : null)
+    return selectStream(camera.streams, quality === 'HD')
   }
 
   async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number, targetKey?: string): Promise<Alert | null> {
     this.clearEventPreview(); this.clearPendingLiveClip()
     const now = performance.now()
     const marker = this.ctx.vault.sessionMarker(), key = targetKey ?? this.options.localMotionCamera(marker)
+    this.currentKey = key
     if (!test) clearTestSample()
     if (!key) { this.pause('Off · No camera selected'); return null }
     if (blocked) { this.pause('Paused · ' + blocked); return null }
@@ -213,7 +237,7 @@ export class LocalMotionMonitor {
     const wantLive = this.options.liveDetectionEngine()
     const alwaysAlert = this.options.localAlwaysAlertFor(key)
     const sensitivity = this.options.camText('localMotionSensitivity', key, 'Normal')
-    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, sensitivity, wantLive, this.options.localPreviewMode()].join(':')
+    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, sensitivity, wantLive, this.options.localPreviewMode(), this.options.aiGpu(), this.options.saveLocalEvents()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
         this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
@@ -232,7 +256,7 @@ export class LocalMotionMonitor {
     const effectiveArm = arm ?? (alwaysAlert ? 'Disarmed' : undefined)
     const eligibleArm = effectiveArm !== undefined && (alwaysAlert || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
       && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, alwaysAlert || this.options.get('stay', true), alwaysAlert || this.options.get('away', true), alwaysAlert || this.options.get('disarmed', false), false, false, true, true)
-    const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.quietNow() ? 'Quiet hours'
+    const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.snoozedNow() ? 'Alerts snoozed' : this.options.quietNow() ? 'Quiet hours'
       : !eligibleArm ? (arm === undefined ? 'Alarm mode not yet available' : 'Notifications disabled or stale for ' + arm) : ''
     if (!test && suppression) { this.pause('Paused · ' + suppression); return null }
     if (this.camera && (key !== this.camera.key || marker !== this.session)) this.pause('Camera selection changed')
@@ -257,12 +281,13 @@ export class LocalMotionMonitor {
         this.d.set('aiSource52', stream.label + (this.hdFallback ? ' (HD recovery)' : quality === 'HD' && !stream.label.startsWith('HD') ? ' (HD unavailable)' : ''))
         this.session = marker
         if (usingLive) {
-          this.d.set('liveActive54', true)
-          this.liveGuard = this.d.commit()
+          this.liveGuard = this.ctx.onLiveGuard ? this.ctx.onLiveGuard(true) : (this.d.set('liveActive54', true), this.d.commit())
           if (!this.liveGuard) throw new Error('Cannot save live recovery state')
-          const record = this.options.localPreviewMode() === 'Recorded video' && !this.liveRecordFailed
+          const record = (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && !this.liveRecordFailed
           this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: true, record, sampleInterval: this.sampleInterval, transcode: this.ctx.transcode(), cacheRoot: this.ctx.cacheRoot })
           this.statsAt = 0; this.lastCpuAt = 0; this.lastReceived = 0; this.recordHealthAt = now; this.staleFrames = 0
+          this.lastEngineLabel = 'Live'
+          this.statusState = 'connecting'
           this.d.setMany({
             liveEngine54: 'Live · Hardware decoding preferred', liveRecording54: record, liveLastReceive54: 0,
             liveBufferStatus55: record ? 'Waiting for first completed segment' : this.liveRecordFailed ? 'Disabled after recording failure' : 'Disabled by preview selection',
@@ -271,7 +296,9 @@ export class LocalMotionMonitor {
           this.report(`Connecting to ${this.camera.name} · Waiting for live frames`)
         } else {
           this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: false, record: true, sampleInterval: 1000, transcode: this.ctx.transcode(), cacheRoot: this.ctx.cacheRoot })
-          this.d.setMany({ liveEngine54: this.liveFallback ? 'Buffered fallback' : 'Buffered', liveRecording54: true })
+          this.lastEngineLabel = this.liveFallback ? 'Buffered fallback' : 'Buffered'
+          this.statusState = 'connecting'
+          this.d.setMany({ liveEngine54: this.lastEngineLabel, liveRecording54: true })
           this.report(`Connecting to ${this.camera.name} · Waiting for first segment`)
         }
       } catch (e) {
@@ -365,7 +392,7 @@ export class LocalMotionMonitor {
           this.lastInferenceAt = inferenceStart
           const ai = this.ai
           if (!ai) return null
-          const result = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes)
+          const result = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, this.options.aiGpu())
           if (!this.recorder) return null
           const candidates: Box[] = result.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
           const confirmed = this.tracking.observe(candidates, performance.now(), confirmation)
@@ -378,8 +405,9 @@ export class LocalMotionMonitor {
             aiNightState52: `${result.nightState} · ${framing}`
           })
           if (!this.ctx.visible()) this.decision(confirmed ? `${labelName} confirmed` : `${result.validation} · ${this.tracking.streak()}/${required}`)
-          this.d.set('personRuntimeStatus', `YOLOX-s AI engine · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms`)
+          this.d.set('personRuntimeStatus', `YOLOX-s AI (${result.provider === 'dml' ? 'GPU DirectML' : 'CPU'}) · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms`)
           inference = result.elapsedMs
+          this.lastInferenceMs = inference
           best = result; display = frame; people = result.boxes.length
           peak = Math.max(peak, result.confidence)
           const entered = this.presence.observe(confirmed || (this.presence.isPresent() && candidates.length > 0), performance.now())
@@ -400,6 +428,10 @@ export class LocalMotionMonitor {
     }
     if ((unique === 0 && !usingLive) || (personMode && !best)) { peak = this.d.num(prefix + 'Score', 0); people = personMode ? this.d.num('personCount', 0) : 0 }
     const wall = Date.now()
+    this.lastFrameWall = wall
+    this.lastErrorText = ''
+    this.statusState = 'monitoring'
+    if (detected) this.lastDetectionWall = wall
     const info: Record<string, number | string | boolean> = {
       motionFrames: this.d.num('motionFrames', 0) + frames.length, motionUniqueFrames: this.d.num('motionUniqueFrames', 0) + unique,
       motionDuplicateFrames: this.d.num('motionDuplicateFrames', 0) + repeated, motionLastFrame: wall, motionScore: peak, motionThreshold: threshold,
@@ -423,27 +455,29 @@ export class LocalMotionMonitor {
     if (usingLive && liveFrame) this.d.set('liveSampleToConfirm54', Math.round(Math.max(0, performance.now() - liveFrame.receivedAt)))
     const topBox = triggerResult?.boxes.slice().sort((a, b) => b.confidence - a.confidence)[0]
     const aiKind = topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
+    const aiLabel = topBox?.label === 'vehicle' ? 'Vehicle detected' : topBox?.label === 'animal' ? 'Animal detected' : 'Person detected'
     const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: effectiveArm!, time: eventWall, history: null }
     if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
-    if (triggerFrame && this.options.localPreviewMode() !== 'Text only' && !this.options.get('lowMemory', false) && this.current(marker, key)) {
+    if (triggerFrame && (this.options.localPreviewMode() !== 'Text only' || this.options.saveLocalEvents()) && !this.options.get('lowMemory', false) && this.current(marker, key)) {
       try {
         const boxes = triggerResult ? triggerResult.boxes : []
         const video = this.options.localPreviewMode() === 'Recorded video'
+        const wantClip = video || this.options.saveLocalEvents()
         if (usingLive) {
-          const deferred = video && this.recorder.recordingEnabled()
+          const deferred = wantClip && this.recorder.recordingEnabled()
           this.eventPreview = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes,
-            deferred ? 'Preparing recent recording · Snapshot shown' : video ? 'Live recording unavailable · Snapshot shown' : 'Detection snapshot')
+            deferred && video ? 'Preparing recent recording · Snapshot shown' : video ? 'Live recording unavailable · Snapshot shown' : 'Detection snapshot')
           if (deferred) {
             this.pendingLiveClip = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes, 'Preparing recent recording')
             this.pendingClipDeadline = performance.now() + 6000
             this.pendingClipWall = eventWall
-            this.d.setMany({ liveClipStage55: 'Awaiting popup handoff', liveClipWait55: 0, liveClipPrepare55: 0, liveClipBytes55: 0, liveClipDuration55: 0, liveClipSegments55: 0, liveClipFirstFrame55: 0 })
+            if (video) this.d.setMany({ liveClipStage55: 'Awaiting popup handoff', liveClipWait55: 0, liveClipPrepare55: 0, liveClipBytes55: 0, liveClipDuration55: 0, liveClipSegments55: 0, liveClipFirstFrame55: 0 })
           }
-        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), video)
+        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), wantClip)
       } catch { /* preview is optional */ }
     }
     this.lastAlert = now
-    this.decision((personMode ? 'Person detected' : 'Movement detected') + ' · Submitting local notification')
+    this.decision((personMode ? aiLabel : 'Movement detected') + ' · Submitting local notification')
     return event
   }
 
@@ -451,7 +485,12 @@ export class LocalMotionMonitor {
     let detail = e instanceof Error && e.message ? e.message : (e as Error)?.name ?? 'Error'
     if (detail.length > 200) detail = detail.substring(0, 200)
     this.d.setMany({ personRuntimeStatus: `AI unavailable: ${detail} · Basic motion restored`, personCount: 0, personInferenceMs: 0 })
-    if (this.options.localDetectionMode() === 'AI person') this.options.setText('localDetectionMode', 'Basic motion')
+    if (this.currentKey && this.options.localDetectionModeFor(this.currentKey) === 'AI person') {
+      if (this.options.prefs.has('localDetectionMode:' + this.currentKey)) this.options.setText('localDetectionMode:' + this.currentKey, 'Basic motion')
+      else this.options.setText('localDetectionMode', 'Basic motion')
+    } else if (this.options.localDetectionMode() === 'AI person') {
+      this.options.setText('localDetectionMode', 'Basic motion')
+    }
     this.error('AI unavailable · ' + detail)
     this.decision('AI failed · Basic motion restored')
     this.pause('AI failed · Basic motion restored')
@@ -462,9 +501,14 @@ export class LocalMotionMonitor {
     if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     this.lastInferenceAt = 0
     if (this.recorder) { this.recorder.close(); this.recorder = null }
-    if (this.liveGuard) { this.d.set('liveActive54', false); this.d.commit(); this.liveGuard = false }
+    if (this.liveGuard) {
+      if (this.ctx.onLiveGuard) this.ctx.onLiveGuard(false)
+      else { this.d.set('liveActive54', false); this.d.commit() }
+      this.liveGuard = false
+    }
     this.camera = null; this.session = ''; this.lastSegment = ''
     this.detector.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
+    this.statusState = reason.startsWith('AI failed') || reason.startsWith('Motion analysis failed') ? 'error' : 'paused'
     this.d.setMany({ aiConfirm52: 0, aiPresent53: false })
     clearTestSample()
     this.report(reason)

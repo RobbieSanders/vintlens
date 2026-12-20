@@ -16,7 +16,7 @@ export type Screen =
   | { name: 'refresh'; from?: 'settings' }
   | { name: 'activity' }
   | { name: 'event'; event: HistoryView; download: boolean }
-  | { name: 'recorded'; title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; timings: string; began: number }
+  | { name: 'recorded'; title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number }
   | { name: 'recordings'; from?: 'settings' }
   | { name: 'settingsPin'; then: 'settings' | 'manage' | 'changePin' }
   | { name: 'settings' }
@@ -36,6 +36,8 @@ export interface AppContext {
   prefs: PrefsSnapshot
   setPrefs(prefs: PrefsSnapshot): void
   setPref(scope: PrefScope, key: string, value: PrefValue): Promise<void>
+  setPrefsMany(scope: PrefScope, values: Record<string, PrefValue>): Promise<void>
+  windowVisible: boolean
   notificationOnly: boolean
   overview: OverviewView | null
   overviewAt: number

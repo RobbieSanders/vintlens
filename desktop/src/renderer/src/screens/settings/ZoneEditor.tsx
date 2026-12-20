@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { api, message } from '../../api'
 import { Button, Dialog, Hint, Spinner } from '../../components/ui'
+import { getStill } from '../../media/LiveVideo'
 import { normalizeRect, parseZone, serializeZone, type CameraZone, type ZoneRect } from '../../../../shared/zones'
 
 interface Props {
@@ -34,17 +35,30 @@ export function ZoneEditor(props: Props): React.JSX.Element {
 
   useEffect(() => { grab() }, [grab])
 
+  const cachedStill = getStill(props.cameraKey)
   useEffect(() => {
     const c = bgCanvas.current
-    if (!c || !frame) return
-    c.width = frame.width; c.height = frame.height
-    const ctx = c.getContext('2d')!
-    const img = ctx.createImageData(frame.width, frame.height)
-    for (let i = 0, j = 0; i < frame.pixels.length; i += 3, j += 4) {
-      img.data[j] = frame.pixels[i]; img.data[j + 1] = frame.pixels[i + 1]; img.data[j + 2] = frame.pixels[i + 2]; img.data[j + 3] = 255
+    if (!c) return
+    if (frame) {
+      c.width = frame.width; c.height = frame.height
+      const ctx = c.getContext('2d')!
+      const img = ctx.createImageData(frame.width, frame.height)
+      for (let i = 0, j = 0; i < frame.pixels.length; i += 3, j += 4) {
+        img.data[j] = frame.pixels[i]; img.data[j + 1] = frame.pixels[i + 1]; img.data[j + 2] = frame.pixels[i + 2]; img.data[j + 3] = 255
+      }
+      ctx.putImageData(img, 0, 0)
+      return
     }
-    ctx.putImageData(img, 0, 0)
-  }, [frame])
+    if (cachedStill) {
+      const img = new Image()
+      img.onload = () => {
+        if (!bgCanvas.current) return
+        bgCanvas.current.width = 640; bgCanvas.current.height = 360
+        bgCanvas.current.getContext('2d')?.drawImage(img, 0, 0, 640, 360)
+      }
+      img.src = cachedStill
+    }
+  }, [frame, cachedStill])
 
   const pointOf = (e: MouseEvent): { x: number; y: number } | null => {
     const r = stageRef.current?.getBoundingClientRect()

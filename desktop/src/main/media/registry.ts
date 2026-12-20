@@ -64,8 +64,11 @@ export class MediaRegistry {
 
   async handle(request: Request): Promise<Response> {
     let url: URL
-    try { url = new URL(request.url) } catch { return status(400) }
-    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+    let parts: string[]
+    try {
+      url = new URL(request.url)
+      parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+    } catch { return status(400) }
     switch (url.hostname) {
       case 'live': {
         const body = this.live.claim(parts[0] ?? '')

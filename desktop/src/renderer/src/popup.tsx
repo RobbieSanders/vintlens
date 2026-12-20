@@ -12,15 +12,44 @@ import './styles.css'
 
 const LIVE = 'Live camera', RECORDING = 'Prefer recording (snapshot/live fallback)'
 
-function chime(): void {
+function chime(kind: string): void {
   try {
     const ctx = new AudioContext()
-    const osc = ctx.createOscillator(), gain = ctx.createGain()
-    osc.frequency.value = 880; gain.gain.value = 0.35
-    osc.connect(gain).connect(ctx.destination)
-    osc.start(); osc.stop(ctx.currentTime + 0.18)
-    osc.onended = () => void ctx.close()
+    const now = ctx.currentTime
+    // Distinct pleasant two-note chimes per event type.
+    const tones: [number, number, number][] =
+      kind === 'Doorbell pressed' ? [[659.25, 0, 0.22], [523.25, 0.2, 0.34]]
+      : kind === 'Person seen' || kind === 'Person lingering' ? [[880, 0, 0.12], [1108.73, 0.13, 0.18]]
+      : kind === 'Vehicle seen' ? [[349.23, 0, 0.15], [440, 0.15, 0.2]]
+      : kind === 'Animal seen' ? [[783.99, 0, 0.1], [987.77, 0.11, 0.14]]
+      : [[880, 0, 0.18]]
+    let endAt = now
+    for (const [freq, delay, dur] of tones) {
+      const osc = ctx.createOscillator(), gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = freq
+      gain.gain.setValueAtTime(0.001, now + delay)
+      gain.gain.exponentialRampToValueAtTime(0.32, now + delay + 0.015)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + delay + dur)
+      osc.connect(gain).connect(ctx.destination)
+      osc.start(now + delay)
+      osc.stop(now + delay + dur + 0.02)
+      endAt = Math.max(endAt, now + delay + dur + 0.05)
+    }
+    window.setTimeout(() => void ctx.close(), Math.ceil((endAt - now) * 1000) + 100)
   } catch { /* sound is optional */ }
+}
+
+function speakAlert(title: string, camera: string): void {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+    window.speechSynthesis.cancel()
+    const cleanTitle = title.replace(/^Local\s+/i, '')
+    const utterance = new SpeechSynthesisUtterance(`${cleanTitle} at ${camera}`)
+    utterance.rate = 1.05
+    utterance.volume = 0.85
+    window.speechSynthesis.speak(utterance)
+  } catch { /* speech is optional */ }
 }
 
 function Popup(): React.JSX.Element {
@@ -64,7 +93,8 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
   }, [])
 
   useEffect(() => {
-    if (payload.chime) chime()
+    if (payload.chime) chime(payload.kind)
+    if (payload.speakAlert) speakAlert(payload.title, payload.camera)
     const t = window.setInterval(() => setNow(Date.now()), 1000)
     const key = (e: KeyboardEvent): void => { if (e.key === 'Escape' && payload.interactive && Date.now() - shownAt >= 500) void api.popupAction('escape') }
     window.addEventListener('keydown', key)
@@ -169,7 +199,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       unsupported: () => { if (gen === generation.current) { stop(); setLoading(false); setView(keepSnapshot ? 'local' : 'none'); setStatus(keepSnapshot ? 'Detection snapshot' : 'Preview format not supported'); void api.popupDiag('previewState', 'Video format not supported') } },
       failed: fail, ended: fail,
       ready: () => { output = true; setStatus(keepSnapshot ? 'Detection snapshot · Connecting live…' : 'Connecting video…'); void api.popupDiag('previewState', 'Video output reported; waiting for frames') }
-    }, 1.2)
+    }, payload.fastPreviewBuffer ? 0.5 : 1.2)
     video.muted = true
     player.start()
     const fv = video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }
@@ -286,7 +316,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       {payload.previewAllowed && <div className="meta">{status}</div>}
       {payload.local && <>
         <div className="meta" style={{ color: 'var(--white)' }}>Detection frame · {display(payload.time)}</div>
-        <div className="meta">{localStatus}</div>
+        {(!payload.previewAllowed || view === 'local' || !!localClip) && <div className="meta">{localStatus}</div>}
         {replay && localClip && payload.interactive && <Button className="small" onClick={() => playLocal(localClip)}>Replay recording</Button>}
       </>}
       {!payload.previewAllowed && !payload.local && status && <div className="meta">{status}</div>}

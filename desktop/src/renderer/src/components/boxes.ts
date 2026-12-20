@@ -19,13 +19,15 @@ export function drawZone(ctx: CanvasRenderingContext2D, zone: CameraZone): void 
   const W = ctx.canvas.width, H = ctx.canvas.height
   ctx.save()
   if (zone.mode === 'include') {
-    // Dim everything outside the active rectangles, then outline the active zones in bright green.
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
-    ctx.fillRect(0, 0, W, H)
+    // Dim everything outside the active rectangles using evenodd fill so the video pixels inside remain visible.
+    ctx.beginPath()
+    ctx.rect(0, 0, W, H)
     for (const r of zone.rects) {
       const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
-      ctx.clearRect(x, y, w, h)
+      ctx.rect(x, y, w, h)
     }
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
+    ctx.fill('evenodd')
     ctx.strokeStyle = '#6ee787'
     ctx.fillStyle = 'rgba(110, 231, 135, 0.14)'
     ctx.lineWidth = Math.max(2, W / 240)

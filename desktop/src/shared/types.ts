@@ -121,6 +121,8 @@ export interface PopupPayload {
   interactive: boolean
   durationMs: number
   chime: boolean
+  speakAlert?: boolean
+  fastPreviewBuffer?: boolean
   previewMode: string
   previewAllowed: boolean
   local: null | {
@@ -133,6 +135,36 @@ export interface PopupPayload {
     deferred: boolean
   }
   hasHistory: boolean
+}
+
+export interface CameraAiStatus {
+  cameraKey: string
+  state: 'idle' | 'connecting' | 'monitoring' | 'paused' | 'error'
+  mode: string
+  engine: string
+  fps: number
+  inferenceMs: number
+  lastFrameAt: number
+  lastDetectionAt: number
+  status: string
+  error: string
+}
+
+export interface LocalAiEvent {
+  id: string
+  time: number
+  camera: string
+  cameraKey: string
+  kind: string
+  confidence: number
+  arm: string
+  hasClip: boolean
+  hasSnapshot: boolean
+  boxes: DetectionBox[]
+}
+
+export interface SnoozeState {
+  until: number
 }
 
 export interface DiagnosticsSnapshot {

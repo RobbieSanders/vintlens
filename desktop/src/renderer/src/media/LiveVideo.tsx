@@ -10,6 +10,7 @@ export interface LiveVideoProps {
   audio: boolean
   mode: 'grid' | 'single'
   transcode: boolean
+  paused?: boolean
   delayMs?: number
   onLabel: (text: string, visible: boolean) => void
   onTiming?: (message: string) => void
@@ -66,6 +67,10 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
   latest.current = props
 
   useEffect(() => {
+    if (props.paused) {
+      if (still.current) still.current.style.display = stills.has(props.camera.key) ? 'block' : 'none'
+      return
+    }
     const element = video.current!
     const single = props.mode === 'single'
     const quality = props.hd ? 'HD' : 'SD'
@@ -297,9 +302,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (mainShown) rememberStill(props.camera.key, player instanceof RawPlayer && canvas.current ? canvas.current : element)
       teardown()
     }
-    // A new connection is made whenever the camera, quality or audio choice changes.
+    // A new connection is made whenever the camera, quality, audio, or paused state changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.camera.key, props.hd, props.audio, props.mode])
+  }, [props.camera.key, props.hd, props.audio, props.mode, props.paused])
 
   const picture = stills.get(props.camera.key)
   return <>

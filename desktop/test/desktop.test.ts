@@ -1,5 +1,6 @@
 // Tests for desktop-only logic: RTSP relay authentication, live GOP caching and safe reports.
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +14,10 @@ import { authorization } from '../src/main/media/rtspRelay'
 import { MediaRegistry } from '../src/main/media/registry'
 import { LiveStreamHub } from '../src/main/media/liveStreams'
 import { AppSession } from '../src/main/session'
-import { EventStats } from '../src/main/core/vivint'
+import { EventStats, selectStream } from '../src/main/core/vivint'
+import { cameraView } from '../src/main/access'
+import { setHdStatus } from '../src/main/media/ffmpeg'
+import { LocalEventStore } from '../src/main/motion/localEvents'
 import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
 import { clampPan, clampZoom } from '../src/shared/zoom'
 import { sanitize } from '../src/shared/reports'
@@ -254,5 +258,94 @@ describe('AppSession thumbnail disk cache and pruning', () => {
     // Sign-out wipes everything.
     s3.clear()
     expect(new AppSession(dir).cachedThumb(e2, 'sess-1')).toBeNull()
+  })
+
+  it('produces stable event IDs across refreshes and keeps previous refresh events resolvable', () => {
+    const session = new AppSession()
+    const e1 = { kind: 'Person seen', camera: 'Front Door', time: 1700000001000, panel: '1', device: '10', clip: '', thumbnail: '', storageProvider: 'wasabi', clipAuth: '', hdAuth: '', historyId: 'h-1' }
+    const e2 = { ...e1, time: 1700000002000, historyId: 'h-2' }
+    const first = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e1], stats: new EventStats() })
+    const second = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e1, e2], stats: new EventStats() })
+    expect(second.events[0].id).toBe(first.events[0].id)
+    const third = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e2], stats: new EventStats() })
+    // Event removed in the newest poll is still resolvable for one refresh cycle so mid-refresh clicks succeed.
+    expect(session.event(first.events[0].id)?.historyId).toBe('h-1')
+    expect(third.events[0].id).toBe(second.events[1].id)
+  })
+})
+
+describe('stream selection & HD hiding with Opus streams', () => {
+  it('prefers primary stream over without-Opus variant and hides unavailable HD cleanly', () => {
+    setStreamFixStore({}, () => {})
+    const streams = [
+      { label: 'SD (without Opus option)', address: 'rtsp://10.0.0.2/sd', username: 'u', password: 'p' },
+      { label: 'SD', address: 'rtsp://10.0.0.2/sd,audio=opus', username: 'u', password: 'p' },
+      { label: 'HD (without Opus option)', address: 'rtsp://10.0.0.2/hd', username: 'u', password: 'p' },
+      { label: 'HD', address: 'rtsp://10.0.0.2/hd,audio=opus', username: 'u', password: 'p' }
+    ]
+    expect(selectStream(streams, false)?.address).toBe('rtsp://10.0.0.2/sd,audio=opus')
+    const primaryHd = selectStream(streams, true)!
+    expect(primaryHd.address).toBe('rtsp://10.0.0.2/hd,audio=opus')
+    expect(cameraView({ name: 'Doorbell', key: '1:10', streams }).qualities).toEqual(['SD', 'HD'])
+    setHdStatus(primaryHd, 'unavailable')
+    expect(cameraView({ name: 'Doorbell', key: '1:10', streams }).qualities).toEqual(['SD'])
+  })
+})
+
+describe('alert snooze', () => {
+  it('suppresses matching alerts while snoozed and resumes when cleared', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-snooze-'))
+    const store = new Store(join(dir, 'alerts.json'))
+    store.setMany({ disarmed: true, person: true })
+    const opts = new AlertPreferences(store)
+    const alert = { key: '1:10:event', camera: 'Driveway', kind: 'Person seen', arm: 'Disarmed', time: Date.now(), history: null }
+    expect(opts.matches(alert)).toBe(true)
+    opts.setSnoozeUntil(Date.now() + 60000)
+    expect(opts.snoozedNow()).toBe(true)
+    expect(opts.matches(alert)).toBe(false)
+    opts.setSnoozeUntil(0)
+    expect(opts.snoozedNow()).toBe(false)
+    expect(opts.matches(alert)).toBe(true)
+  })
+})
+
+describe('MediaRegistry malformed URLs', () => {
+  it('returns 400 on malformed percent-encoding instead of throwing', async () => {
+    const registry = new MediaRegistry(new LiveStreamHub())
+    const response = await registry.handle(new Request('vlmedia://live/%ZZ'))
+    expect(response.status).toBe(400)
+  })
+})
+
+describe('drawZone include mode', () => {
+  it('dims outside active zones using evenodd fill without clearing video pixels', () => {
+    const src = readFileSync(join(__dirname, '..', 'src/renderer/src/components/boxes.ts'), 'utf8')
+    expect(src).toContain("fill('evenodd')")
+    expect(src).not.toContain('clearRect(')
+  })
+})
+
+describe('LocalEventStore', () => {
+  it('records, lists, removes and clears local AI events on disk', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-localevents-'))
+    const store = new LocalEventStore(dir)
+    const id = store.record({
+      time: 1700000000000, camera: 'Driveway', cameraKey: '1:11', kind: 'Vehicle seen',
+      confidence: 88, arm: 'Disarmed', pixels: null, width: 640, height: 360,
+      boxes: [{ left: 10, top: 20, right: 200, bottom: 180, confidence: 88, label: 'vehicle' }], capMb: 250
+    })
+    expect(store.list()).toHaveLength(1)
+    expect(store.get(id)?.kind).toBe('Vehicle seen')
+    // Reloading from disk preserves saved events.
+    const reloaded = new LocalEventStore(dir)
+    expect(reloaded.list()).toHaveLength(1)
+    reloaded.remove(id)
+    expect(reloaded.list()).toHaveLength(0)
+    reloaded.record({
+      time: 1700000001000, camera: 'Porch', cameraKey: '1:10', kind: 'Person seen',
+      confidence: 91, arm: 'Armed Stay', pixels: null, width: 640, height: 360, boxes: [], capMb: 250
+    })
+    reloaded.clear()
+    expect(new LocalEventStore(dir).list()).toHaveLength(0)
   })
 })

@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session as electronSession } from 'electron'
+import { BrowserWindow, Menu, Notification, Tray, app, globalShortcut, ipcMain, nativeImage, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session as electronSession } from 'electron'
 import { Updates } from './updates'
 import { AccessController } from './access'
 import { AlertExtras, AlertPreferences } from './alertPrefs'
@@ -11,6 +11,7 @@ import { MediaRegistry, SCHEME } from './media/registry'
 import { TimeShiftRecorder } from './media/timeShift'
 import { RtspRelay } from './media/rtspRelay'
 import { detectHardwareEncoder, setRelay, setStreamFixStore, type StreamFix } from './media/ffmpeg'
+import { LocalEventStore } from './motion/localEvents'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
 import { openStores } from './store'
@@ -50,6 +51,7 @@ app.whenReady().then(async () => {
   const stores = openStores(join(userData, 'preferences'))
   const options = new AlertPreferences(stores.alerts)
   const extras = new AlertExtras(stores.alertHistory)
+  const localEvents = new LocalEventStore(cacheRoot)
   const vault = new SessionVault(join(userData, 'security_vault.bin'), {
     available: () => safeStorage.isEncryptionAvailable(),
     encrypt: plain => safeStorage.encryptString(plain),
@@ -96,6 +98,23 @@ app.whenReady().then(async () => {
     const enabled = vault.exists() && options.enabled() && options.get('startWithWindows', true)
     app.setLoginItemSettings({ openAtLogin: enabled, args: ['--background'] })
   }
+  const applyGlobalHotkeys = (): void => {
+    globalShortcut.unregisterAll()
+    if (!vault.exists() || !options.globalHotkeys()) return
+    try {
+      globalShortcut.register('CommandOrControl+Alt+V', () => {
+        if (windowShown()) hideMain()
+        else showMain()
+      })
+      globalShortcut.register('CommandOrControl+Alt+D', () => alerts.dismissPopup('Global shortcut'))
+      globalShortcut.register('CommandOrControl+Alt+M', () => {
+        const next = !options.get('dnd', false)
+        stores.alerts.set('dnd', next)
+        if (windowShown()) send('toast', next ? 'Do Not Disturb turned on.' : 'Do Not Disturb turned off.')
+      })
+    } catch { /* shortcut may already be claimed by another app */ }
+  }
+  let pendingRenewPrompt = false
   const access = new AccessController(vault, stores.security, stores.alerts, {
     startAlerts: () => alerts.start(),
     stopAlerts: () => alerts.stop(),
@@ -156,7 +175,7 @@ app.whenReady().then(async () => {
   }
 
   alerts = new AlertService({
-    vault, options, extras, diagnostics: stores.diagnostics, security: stores.security, access, popups, live, media, cacheRoot, icon,
+    vault, options, extras, localEvents, diagnostics: stores.diagnostics, security: stores.security, access, popups, live, media, cacheRoot, icon,
     awake: () => awake,
     transcode: () => stores.app.bool('transcodeVideo', false),
     keepWarmKey: () => (stores.app.bool('keepConnectedBackground', false) ? stores.app.str('keepConnected', '') : ''),
@@ -171,15 +190,22 @@ app.whenReady().then(async () => {
   })
 
   ;({ releaseMainMedia } = registerIpc({
-    access, alerts, options, extras, vault, stores, session: appSession, live, media, cacheRoot,
+    access, alerts, options, extras, localEvents, vault, stores, session: appSession, live, media, cacheRoot,
     recordingsDir: join(userData, 'recordings'), licensesDir: join(resources(), 'licenses'),
     mainWindowId: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : -1),
     popupId: () => popups.webContentsId,
     hideMainWindow: () => hideMain(),
     applyLoginItem,
     applyContentProtection,
+    applyGlobalHotkeys,
     windowShown: () => windowShown() || (!!mainWindow && !mainWindow.isDestroyed() && !startHidden && !mainWindow.isMinimized()),
-    onScreen: name => keepAwake(stores.security.bool('keepAwake', true) && ['grid', 'single', 'recorded'].includes(name)),
+    onScreen: name => {
+      keepAwake(stores.security.bool('keepAwake', true) && ['grid', 'single', 'recorded'].includes(name))
+      if (pendingRenewPrompt && ['grid', 'list', 'settings'].includes(name)) {
+        pendingRenewPrompt = false
+        send('access:renew-prompt')
+      }
+    },
     popoutIds: () => [...popouts.keys()],
     openPopout,
     popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
@@ -215,7 +241,14 @@ app.whenReady().then(async () => {
     if (!options.enabled() || Date.now() - stores.app.num('renewNoticeAt', 0) < 20 * 3600000 || !Notification.isSupported()) return
     stores.app.set('renewNoticeAt', Date.now())
     const n = new Notification({ title: 'VintLens: sign in again soon', body: `Sign in again within ${days} day${days === 1 ? '' : 's'} to keep notifications. Select to renew now.`, icon })
-    n.on('click', () => { showMain(); setTimeout(() => send('access:renew-prompt'), 1500) })
+    n.on('click', () => {
+      pendingRenewPrompt = true
+      showMain()
+      if (['grid', 'list', 'settings'].includes(access.screen)) {
+        pendingRenewPrompt = false
+        send('access:renew-prompt')
+      }
+    })
     n.show()
   }
   setTimeout(checkRenewal, 60000)
@@ -236,10 +269,27 @@ app.whenReady().then(async () => {
     if (!tray) return
     tray.setToolTip(status ? `VintLens · ${status}` : 'VintLens')
     const updateState = updates.status()
+    const alertsOn = vault.exists() && options.enabled()
+    const snoozed = options.snoozedNow()
+    const dnd = options.get('dnd', false)
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open VintLens', click: () => showMain() },
       { label: status ?? 'Notifications off', enabled: false },
       { label: 'Dismiss active popup', click: () => alerts.dismissPopup('Dismiss from tray') },
+      ...(alertsOn ? [
+        { type: 'separator' as const },
+        ...(snoozed
+          ? [{ label: 'Resume alerts now', click: () => alerts.snooze(0) }]
+          : [{
+              label: 'Snooze alerts',
+              submenu: [
+                { label: '30 minutes', click: () => alerts.snooze(30) },
+                { label: '1 hour', click: () => alerts.snooze(60) },
+                { label: '2 hours', click: () => alerts.snooze(120) }
+              ]
+            }]),
+        { label: dnd ? 'Disable Do Not Disturb' : 'Do Not Disturb', type: 'checkbox' as const, checked: dnd, click: () => stores.alerts.set('dnd', !dnd) }
+      ] : []),
       ...(updateState.state === 'available' ? [{ label: `Download update (${updateState.version})`, click: () => { showMain(); void updates.download() } }] : []),
       ...(updateState.state === 'ready' ? [{ label: `Restart to update to ${updateState.version}`, click: () => { quitting = true; updates.install() } }] : []),
       { type: 'separator' },
@@ -288,15 +338,23 @@ app.whenReady().then(async () => {
       hideMain()
     })
     // Minimizing keeps camera access only while a pop-out camera window is open.
-    const suspend = (): void => { if (!popouts.size) access.suspend('hidden') }
+    // Even when a pop-out keeps access alive, stop the main window's own background streams.
+    const suspend = (): void => {
+      if (!popouts.size) access.suspend('hidden')
+      else {
+        send('window:visibility', false)
+        live.closeOwner(win.webContents.id)
+      }
+    }
     win.on('hide', suspend)
     win.on('minimize', suspend)
     win.on('show', () => {
       if (pendingMaximize) { pendingMaximize = false; win.maximize() }
       updates.checkIfStale()
+      send('window:visibility', true)
       send('access:resume')
     })
-    win.on('restore', () => { updates.checkIfStale(); send('access:resume') })
+    win.on('restore', () => { updates.checkIfStale(); send('window:visibility', true); send('access:resume') })
     win.webContents.on('render-process-gone', () => { releaseMainMedia(); access.suspend('hidden') })
     win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) releaseMainMedia() })
     win.on('closed', () => {
@@ -349,6 +407,7 @@ app.whenReady().then(async () => {
   // runs in will-quit, which only fires when the app really exits.
   app.on('before-quit', () => { quitting = true })
   app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
     alerts.dispose()
     live.closeAll()
     releaseMainMedia()
@@ -363,4 +422,5 @@ app.whenReady().then(async () => {
   createMain(startHidden)
   if (vault.exists() && options.enabled()) alerts.start()
   applyLoginItem()
+  applyGlobalHotkeys()
 }).catch(() => app.exit(1))

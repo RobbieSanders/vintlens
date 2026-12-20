@@ -211,6 +211,14 @@ function streams(camera: Json, credentials: Json): Stream[] {
   return result
 }
 
+export function selectStream(streams: Stream[], hd: boolean): Stream | null {
+  const wanted = hd ? 'HD' : 'SD'
+  return streams.find(s => s.label.startsWith(wanted) && !s.label.includes('without Opus'))
+    ?? streams.find(s => s.label.startsWith(wanted))
+    ?? streams[0]
+    ?? null
+}
+
 const isCamera = (d: Json): boolean => 'ciu' in d || 'cius' in d
 
 function eventDevice(event: Json): string {

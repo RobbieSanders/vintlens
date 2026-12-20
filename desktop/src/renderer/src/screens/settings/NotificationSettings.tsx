@@ -15,9 +15,17 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const enabled = bool(a, 'enabled', false), setupDone = bool(a, 'notificationSetupDone', false)
+  const snoozeUntil = num(a, 'snoozeUntil', 0)
+  const snoozed = snoozeUntil > Date.now()
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
   useEffect(() => { api.alertCameras().then(setCams, e => app.setStatus(message(e))) }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
   const setup = (): void => app.go({ name: 'setup', returnTo: 'settings' })
+  const snooze = (minutes: number): void => {
+    void api.snoozeAlerts(minutes).then(() => api.prefs()).then(p => {
+      app.setPrefs(p)
+      app.setStatus(minutes > 0 ? `Alerts snoozed for ${minutes >= 60 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`}.` : 'Alerts resumed.')
+    }, e => app.setStatus(message(e)))
+  }
 
   return <>
     {!setupDone && !enabled ? (
@@ -43,6 +51,17 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
           <Button onClick={setup}>Run quick setup</Button>
           <Button onClick={() => setAdvanced(v => !v)}>{advanced ? 'Hide advanced' : 'Advanced settings'}</Button>
         </div>
+        {enabled && (
+          <div className="action-row">
+            {snoozed ? (
+              <Button primary onClick={() => snooze(0)}>Resume alerts (snoozed until {new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })})</Button>
+            ) : <>
+              <Button className="small" onClick={() => snooze(30)}>Snooze 30m</Button>
+              <Button className="small" onClick={() => snooze(60)}>Snooze 1h</Button>
+              <Button className="small" onClick={() => snooze(120)}>Snooze 2h</Button>
+            </>}
+          </div>
+        )}
       </SettingsCard>
     )}
     {advanced && <>
@@ -51,8 +70,10 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {kit.toggle('Start in the background when Windows starts', 'startWithWindows', true)}
         {kit.toggle('Do not disturb', 'dnd', false)}
         {kit.toggle('Instant alerts when available', 'realtime', false)}
-        {kit.toggle('Play notification sound', 'chime', false)}
-        <Hint>While notifications are on, closing the window keeps VintLens running in the system tray.</Hint>
+        {kit.toggle('Play notification sound (distinct chimes per event)', 'chime', false)}
+        {kit.toggle('Speak alert announcements (offline voice)', 'speakAlerts', false)}
+        {kit.toggle('Global Windows hotkeys (Ctrl+Alt+V / D / M)', 'globalHotkeys', false)}
+        <Hint>While notifications are on, closing the window keeps VintLens running in the system tray. Global hotkeys: Ctrl+Alt+V show/hide, Ctrl+Alt+D dismiss popup, Ctrl+Alt+M toggle Do Not Disturb.</Hint>
       </SettingsCard>
       <SettingsCard>
         <Section>Which events to show</Section>

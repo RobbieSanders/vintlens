@@ -1,6 +1,6 @@
 import type {
-  AccessState, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, MotionSample, OverviewView,
-  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest
+  AccessState, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OverviewView,
+  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, SnoozeState, StreamHandle, StreamRequest
 } from '../../shared/types'
 
 const bridge = window.vintlens
@@ -49,6 +49,7 @@ export const api = {
 
   prefs: () => call<PrefsSnapshot>('prefs:get'),
   setPref: (scope: PrefScope, key: string, value: PrefValue) => call<PrefsSnapshot>('prefs:set', scope, key, value),
+  setPrefs: (scope: PrefScope, values: Record<string, PrefValue>) => call<PrefsSnapshot>('prefs:set-many', scope, values),
   applyProfile: (name: string) => call<PrefsSnapshot>('prefs:profile', name),
   setPreviewMode: (mode: string) => call<PrefsSnapshot>('prefs:preview-mode', mode),
   setPopupDuration: (seconds: number) => call<PrefsSnapshot>('prefs:duration', seconds),
@@ -62,9 +63,17 @@ export const api = {
   testAlert: (delayed: boolean, cameraKey?: string) => call<string>('alerts:test', delayed, cameraKey),
   testResult: () => call<string>('alerts:test-result'),
   dismissAlert: () => call<void>('alerts:dismiss'),
+  snoozeAlerts: (minutes: number) => call<SnoozeState>('alerts:snooze', minutes),
   motionTest: (open: boolean, cameraKey?: string) => call<void>('motion:test', open, cameraKey),
   motionSample: () => call<MotionSample | null>('motion:sample'),
+  motionStatuses: () => call<CameraAiStatus[]>('motion:statuses'),
   grabMotionFrame: (cameraKey: string) => call<{ width: number; height: number; pixels: Uint8Array } | null>('motion:grab-frame', cameraKey),
+  localEvents: () => call<{ items: LocalAiEvent[]; bytes: number }>('local-events:list'),
+  localEventSnapshot: (id: string) => call<string | null>('local-events:snapshot', id),
+  playLocalEvent: (id: string) => call<ClipResult>('local-events:play', id),
+  saveLocalEventClip: (id: string) => call<string | null>('local-events:save-clip', id),
+  deleteLocalEvent: (id: string) => call<void>('local-events:delete', id),
+  clearLocalEvents: () => call<void>('local-events:clear'),
   diagnostics: () => call<DiagnosticsSnapshot>('diag:snapshot'),
   alertHistory: () => call<string>('diag:alert-history'),
   report: (kind: 'recording-health' | 'event-capability' | 'retrieval' | 'smart-drive') => call<string>('diag:report', kind),

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, Hint, Section, Toggle } from '../../components/ui'
-import { bool, orderCameras, str, useApp } from '../../state'
+import { Button, ConfirmDialog, Hint, Section, Toggle } from '../../components/ui'
+import { bool, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneSummary } from '../../../../shared/zones'
+import type { CameraAiStatus, PrefValue } from '../../../../shared/types'
 import { SettingRow, SettingsCard, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
@@ -19,8 +20,22 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const [motionTest, setMotionTest] = useState(false)
   const [engine, setEngine] = useState(false)
   const [copying, setCopying] = useState(false)
+  const [clearArchive, setClearArchive] = useState(false)
+  const [statuses, setStatuses] = useState<Record<string, CameraAiStatus>>({})
 
   useEffect(() => { api.localCameras().then(setSelectedKeys, () => {}) }, [app.prefs])
+  useEffect(() => {
+    let active = true
+    const poll = (): void => {
+      api.motionStatuses().then(list => {
+        if (!active) return
+        setStatuses(Object.fromEntries(list.map(s => [s.cameraKey, s])))
+      }, () => {})
+    }
+    poll()
+    const t = window.setInterval(poll, 2000)
+    return () => { active = false; window.clearInterval(t) }
+  }, [])
 
   const ordered = orderCameras(app.allCameras, app.prefs.layout)
   const selectedCameras = ordered.filter(c => selectedKeys.includes(c.key))
@@ -60,16 +75,17 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     setCopying(true)
     try {
       const targets = (selectedCameras.length > 1 ? selectedCameras : ordered).filter(c => c.key !== currentCam.key)
-      let latest = app.prefs
+      const batch: Record<string, PrefValue> = {}
       for (const target of targets) {
         for (const base of PER_CAM_BOOLS) {
-          latest = await api.setPref('alerts', base + ':' + target.key, camBool(currentCam.key, base, base === 'aiDetectPerson'))
+          batch[base + ':' + target.key] = camBool(currentCam.key, base, base === 'aiDetectPerson')
         }
         for (const base of PER_CAM_STRS) {
           const def = base === 'localDetectionMode' ? 'AI person' : base === 'localMotionSensitivity' ? 'Normal' : base === 'aiConfirmMode' ? 'Balanced' : base === 'aiQuality' ? 'SD' : 'Full view'
-          latest = await api.setPref('alerts', base + ':' + target.key, camStr(currentCam.key, base, def))
+          batch[base + ':' + target.key] = camStr(currentCam.key, base, def)
         }
       }
+      const latest = await api.setPrefs('alerts', batch)
       app.setPrefs(latest)
       app.setStatus(`Copied ${currentCam.name}’s AI settings to ${targets.length} other camera${targets.length === 1 ? '' : 's'} (zones kept separate).`)
     } catch (e) {
@@ -77,6 +93,17 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     } finally {
       setCopying(false)
     }
+  }
+
+  const toggleObjectClass = (key: string, field: 'aiDetectPerson' | 'aiDetectVehicle' | 'aiDetectAnimal', next: boolean): void => {
+    const p = field === 'aiDetectPerson' ? next : camBool(key, 'aiDetectPerson', true)
+    const v = field === 'aiDetectVehicle' ? next : camBool(key, 'aiDetectVehicle', false)
+    const an = field === 'aiDetectAnimal' ? next : camBool(key, 'aiDetectAnimal', false)
+    if (!p && !v && !an) {
+      app.setStatus('Keep at least one detection type enabled for YOLOX-s AI.')
+      return
+    }
+    kit.set('alerts', field + ':' + key, next)
   }
 
   const ck = currentCam?.key ?? ''
@@ -96,11 +123,21 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
       {ordered.map(cam => {
         const active = selectedKeys.includes(cam.key)
         const selected = currentCam?.key === cam.key
+        const st = statuses[cam.key]
+        const badge = active && st ? (
+          st.state === 'monitoring' ? `${st.fps > 0 ? `${st.fps} fps` : 'Active'}${st.inferenceMs > 0 ? ` · ${st.inferenceMs} ms` : ''}`
+          : st.state === 'connecting' ? 'Connecting…'
+          : st.state === 'error' ? 'Error'
+          : 'Paused'
+        ) : null
         return (
           <div key={cam.key} className={`manage-row${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
             style={{ cursor: 'pointer' }} onClick={() => setActiveKey(cam.key)}>
             <div className="manage-info">
-              <div className="manage-name">{cam.name}</div>
+              <div className="manage-name">
+                {cam.name}
+                {badge && <span className={`ai-status-pill ${st.state}`}>{badge}</span>}
+              </div>
               <div className="manage-meta">{active ? cameraSummary(cam.key) : 'Vivint alerts only (Local AI off)'}</div>
             </div>
             <div className="manage-actions" onClick={e => e.stopPropagation()}>
@@ -136,9 +173,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           onClick={() => kit.ask({ title: `${currentCam.name} · Detection mode`, options: ['YOLOX-s AI', 'Basic motion'], selected: ai ? 'YOLOX-s AI' : 'Basic motion',
             apply: v => kit.set('alerts', 'localDetectionMode:' + ck, v === 'Basic motion' ? 'Basic motion' : 'AI person') })} />
         {ai && <>
-          <Toggle label="Detect people" checked={camBool(ck, 'aiDetectPerson', true)} onChange={v => kit.set('alerts', 'aiDetectPerson:' + ck, v)} />
-          <Toggle label="Detect vehicles (cars, trucks, motorcycles)" checked={camBool(ck, 'aiDetectVehicle', false)} onChange={v => kit.set('alerts', 'aiDetectVehicle:' + ck, v)} />
-          <Toggle label="Detect animals (dogs, cats, wildlife)" checked={camBool(ck, 'aiDetectAnimal', false)} onChange={v => kit.set('alerts', 'aiDetectAnimal:' + ck, v)} />
+          <Toggle label="Detect people" checked={camBool(ck, 'aiDetectPerson', true)} onChange={v => toggleObjectClass(ck, 'aiDetectPerson', v)} />
+          <Toggle label="Detect vehicles (cars, trucks, motorcycles)" checked={camBool(ck, 'aiDetectVehicle', false)} onChange={v => toggleObjectClass(ck, 'aiDetectVehicle', v)} />
+          <Toggle label="Detect animals (dogs, cats, wildlife)" checked={camBool(ck, 'aiDetectAnimal', false)} onChange={v => toggleObjectClass(ck, 'aiDetectAnimal', v)} />
         </>}
         <SettingRow title="Sensitivity" subtitle={ai ? 'Confidence threshold: Low 70%, Normal 55%, High 45%, Very high 30%.' : 'Pixel change percentage needed to trigger.'}
           value={sens}
@@ -174,14 +211,29 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && (
       <SettingsCard>
-        <Section>Shared popup preview & capture engine</Section>
+        <Section>Shared popup preview, archive & engine</Section>
         {kit.pick('Popup preview', 'localPreview', ['Snapshot + Live video', 'Snapshot', 'Recorded video', 'Text only'], 'Snapshot + Live video',
           'Snapshot + Live video shows the AI box immediately, then switches to live video.')}
         {kit.pick('Capture engine', 'detectionEngine', ['Live', 'Buffered'], 'Live', 'Live analyzes frames in real time; Buffered is the compatibility fallback.')}
+        {kit.toggle('GPU acceleration for YOLOX-s AI (DirectML)', 'aiGpu', false)}
+        <Hint>Uses your Windows GPU when supported by DirectML (falls back to CPU automatically).</Hint>
+        {kit.toggle('Save Local AI detections to Activity archive', 'saveLocalEvents', true)}
+        {bool(a, 'saveLocalEvents', true) && (
+          <SettingRow title="Local archive storage limit" subtitle="Older snapshots and clips are deleted automatically above this limit."
+            value={`${num(a, 'localEventsCapMb', 500)} MB`}
+            onClick={() => kit.ask({ title: 'Local archive storage limit', options: ['250 MB', '500 MB', '1000 MB', '2000 MB'], selected: `${num(a, 'localEventsCapMb', 500)} MB`,
+              apply: (_v, i) => kit.set('alerts', 'localEventsCapMb', [250, 500, 1000, 2000][i]) })} />
+        )}
+        {kit.toggle('Pause Local AI on a schedule', 'localQuietEnabled', false)}
+        {bool(a, 'localQuietEnabled', false) && <>
+          <SettingRow title="Pause starts at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Local AI pause start', 'localQuietStart', num(a, 'localQuietStart', 1320))} />
+          <SettingRow title="Pause ends at" value={minuteLabel(num(a, 'localQuietEnd', 420))} onClick={() => kit.askTime('Local AI pause end', 'localQuietEnd', num(a, 'localQuietEnd', 420))} />
+        </>}
         <div className="action-row">
           <Button onClick={() => setEngine(true)}>Engine diagnostics</Button>
+          <Button onClick={() => setClearArchive(true)}>Clear local AI archive</Button>
         </div>
-        <Hint>Local AI automatically follows Quiet hours and Do Not Disturb under Notifications, and shares one YOLOX-s worker across up to 6 cameras.</Hint>
+        <Hint>Local AI automatically follows Quiet hours, Snooze and Do Not Disturb under Notifications, and shares one YOLOX-s worker across up to 6 cameras.</Hint>
       </SettingsCard>
     )}
 
@@ -192,5 +244,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     )}
     {motionTest && currentCam && <MotionTest cameraKey={currentCam.key} camera={currentCam.name} zoneRaw={zoneFor(currentCam.key)} onClose={() => setMotionTest(false)} />}
     {engine && <EngineDiagnostics onClose={() => setEngine(false)} />}
+    {clearArchive && <ConfirmDialog title="Clear Local AI archive?" confirm="Clear archive"
+      message="This deletes all saved Local AI snapshots and clips stored on this computer. Vivint cloud history is not affected."
+      onClose={() => setClearArchive(false)}
+      onConfirm={() => { setClearArchive(false); void api.clearLocalEvents().then(() => app.setStatus('Local AI archive cleared.'), e => app.setStatus(message(e))) }} />}
   </>
 }

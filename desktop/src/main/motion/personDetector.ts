@@ -12,6 +12,7 @@ export interface DetectionResult {
   rejected: number
   validation: string
   nightState: string
+  provider?: 'cpu' | 'dml'
 }
 
 export function modelPath(): string {
@@ -30,7 +31,7 @@ export class PersonDetector {
   constructor() {
     if (!existsSync(modelPath())) throw new Error('AI model not installed')
     this.child = utilityProcess.fork(join(__dirname, 'aiWorker.js'), [], { serviceName: 'VintLens AI', stdio: 'ignore' })
-    this.child.on('message', (message: { id: number; result?: { boxes: Box[]; peak: number; rejected: number; validation: string; elapsed: number; nightState: string }; error?: string }) => {
+    this.child.on('message', (message: { id: number; result?: { boxes: Box[]; peak: number; rejected: number; validation: string; elapsed: number; nightState: string; provider?: 'cpu' | 'dml' }; error?: string }) => {
       const waiter = this.pending.get(message.id)
       if (!waiter) return
       this.pending.delete(message.id)
@@ -38,7 +39,7 @@ export class PersonDetector {
       if (message.error || !message.result) { waiter.reject(new Error(message.error ?? 'Invalid AI response')); return }
       const r = message.result
       if (!Array.isArray(r.boxes) || r.boxes.length > 100) { waiter.reject(new Error('Invalid AI response')); return }
-      waiter.resolve({ boxes: r.boxes, confidence: r.peak, elapsedMs: r.elapsed, rejected: r.rejected, validation: r.validation, nightState: r.nightState })
+      waiter.resolve({ boxes: r.boxes, confidence: r.peak, elapsedMs: r.elapsed, rejected: r.rejected, validation: r.validation, nightState: r.nightState, provider: r.provider })
     })
     this.child.on('exit', () => this.failed('AI process crashed or disconnected'))
   }
@@ -50,13 +51,13 @@ export class PersonDetector {
     this.pending.clear()
   }
 
-  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person']): Promise<DetectionResult> {
+  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person'], gpu = false): Promise<DetectionResult> {
     if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 15000)
       this.pending.set(id, { resolve, reject, timer })
-      this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing, classes })
+      this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing, classes, gpu })
       this.sentModel = true
     })
   }

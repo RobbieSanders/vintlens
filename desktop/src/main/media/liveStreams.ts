@@ -52,6 +52,7 @@ interface Source {
   moof: Buffer | null
   gop: Buffer[]
   gopBytes: number
+  gopValid: boolean
   consumers: Set<Consumer>
   linger: NodeJS.Timeout | null
   exited: boolean
@@ -236,7 +237,7 @@ export class LiveStreamHub {
     }
     const source: Source = {
       key, process: new FfmpegProcess(args, { stdout: true }), pending: Buffer.alloc(0), init: [], initDone: false, moof: null,
-      gop: [], gopBytes: 0, consumers: new Set(), linger: null, exited: false,
+      gop: [], gopBytes: 0, gopValid: false, consumers: new Set(), linger: null, exited: false,
       host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0, stopping: false,
       raw: !!options.decode, frameBytes: 0
     }
@@ -281,10 +282,13 @@ export class LiveStreamHub {
       } else if (type === 'mdat' && source.moof) {
         const fragment = Buffer.concat([source.moof, box])
         if (!source.videoAt) source.videoAt = Date.now()
-        if (fragmentStartsWithKeyframe(source.moof)) { source.gop = []; source.gopBytes = 0 }
+        const isKey = fragmentStartsWithKeyframe(source.moof)
+        if (isKey) { source.gop = []; source.gopBytes = 0; source.gopValid = true }
         source.moof = null
-        if (source.gopBytes + fragment.length <= MAX_GOP_BYTES) { source.gop.push(fragment); source.gopBytes += fragment.length }
-        else { source.gop = []; source.gopBytes = 0 }
+        if (source.gopValid) {
+          if (source.gopBytes + fragment.length <= MAX_GOP_BYTES) { source.gop.push(fragment); source.gopBytes += fragment.length }
+          else { source.gop = []; source.gopBytes = 0; source.gopValid = false }
+        }
         this.broadcast(source, fragment)
       } else this.broadcast(source, box)
     }

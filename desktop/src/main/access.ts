@@ -2,7 +2,7 @@
 // renderer asks for transitions and is told when access expires.
 import { SafeError, safe } from './core/errors'
 import * as SecurityPolicy from './core/securityPolicy'
-import { VivintClient, type Camera } from './core/vivint'
+import { VivintClient, selectStream, type Camera } from './core/vivint'
 import type { Store } from './store'
 import { hdStatus } from './media/ffmpeg'
 import type { SessionVault } from './vault'
@@ -24,11 +24,17 @@ export interface AccessHooks {
 
 export function cameraView(camera: Camera): CameraView {
   const qualities = new Set<'SD' | 'HD'>()
+  const preferredHd = selectStream(camera.streams, true)
+  const hasSd = camera.streams.some(o => !o.label.startsWith('HD'))
+  const hdHidden = hasSd && (
+    (preferredHd?.label.startsWith('HD') && hdStatus(preferredHd) === 'unavailable')
+    || camera.streams.some(s => s.label.startsWith('HD') && hdStatus(s) === 'unavailable')
+  )
   for (const s of camera.streams) {
     const hd = s.label.startsWith('HD')
     // HD streams found not to work (checked in the background or after failing) are hidden;
     // a camera always keeps at least one quality.
-    if (hd && hdStatus(s) === 'unavailable' && camera.streams.some(o => !o.label.startsWith('HD'))) continue
+    if (hd && hdHidden) continue
     qualities.add(hd ? 'HD' : 'SD')
   }
   return { name: camera.name, key: camera.key, qualities: [...qualities] }
@@ -297,6 +303,7 @@ export class AccessController {
     this.clearIdle()
     this.clearSettingsTimer()
     this.motionTestOpen = false
+    this.motionTestCamera = ''
     this.cancelAuth()
   }
 
@@ -346,6 +353,7 @@ export class AccessController {
       this.settingsTimer = null
       if (['settings', 'changePin', 'manage', 'setup'].includes(this.screen)) {
         this.motionTestOpen = false
+        this.motionTestCamera = ''
         this.settingsUntil = 0
         this.hooks.send('access:settings-expired')
       }
