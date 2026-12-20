@@ -75,6 +75,23 @@ describe('live GOP cache', () => {
     expect(fragmentStartsWithKeyframe(box('moof', box('traf', tfhdKey, trun)))).toBe(true)
     expect(fragmentStartsWithKeyframe(box('moof', box('traf', tfhdDelta, trun)))).toBe(false)
   })
+  it('handles truncated tfhd/trun boxes and 0-sample trun without throwing', () => {
+    const emptyTrun = fullBox('trun', 0x000401, u32(0, 0))
+    const shortTfhd = fullBox('tfhd', 0x020020, u32(1))
+    const shortTrun = fullBox('trun', 0x000004, u32(1))
+    expect(fragmentStartsWithKeyframe(box('moof', box('traf', shortTfhd, emptyTrun)))).toBe(false)
+    expect(fragmentStartsWithKeyframe(box('moof', box('traf', shortTfhd, shortTrun)))).toBe(false)
+  })
+  it('MediaRegistry updates dir owner and releases it on owner teardown', async () => {
+    const registry = new MediaRegistry(new LiveStreamHub())
+    const token = registry.registerDir('/tmp', n => n === 'event.m3u8', -1, undefined, () => '#EXTM3U')
+    registry.setDirOwner(token, 42)
+    const before = await registry.handle(new Request(registry.dirUrl(token, 'event.m3u8')))
+    expect(before.status).toBe(200)
+    registry.releaseOwner(42)
+    const after = await registry.handle(new Request(registry.dirUrl(token, 'event.m3u8')))
+    expect(after.status).toBe(404)
+  })
 })
 
 describe('preference key migration', () => {

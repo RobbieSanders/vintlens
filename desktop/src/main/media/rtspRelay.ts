@@ -8,6 +8,7 @@ import type { Stream } from '../core/vivint'
 
 const TOKEN_TTL_MS = 30000
 const MAX_HEADER = 64 * 1024
+const MAX_BODY = 512 * 1024
 
 interface Target { stream: Stream; expires: number }
 
@@ -34,6 +35,7 @@ class RtspParser {
       if (end < 0) { if (this.buffer.length > MAX_HEADER) this.onError(); return }
       const head = this.buffer.toString('latin1', 0, end)
       const length = Number(/\r\ncontent-length:\s*(\d+)/i.exec(head)?.[1] ?? 0)
+      if (!Number.isFinite(length) || length < 0 || length > MAX_BODY) { this.onError(); return }
       if (end + 4 + length > this.buffer.length) return
       const body = Buffer.from(this.buffer.subarray(end + 4, end + 4 + length))
       this.buffer = this.buffer.subarray(end + 4 + length)
@@ -135,7 +137,7 @@ export class RtspRelay {
     const openCamera = (): void => {
       const socket = connect({ host: cameraHost, port: cameraPort })
       camera = socket
-      const parser = new RtspParser(message => onCameraMessage(message), frame => { client.write(frame) }, () => { fail('invalid response from camera'); closeAll() })
+      const parser = new RtspParser(message => onCameraMessage(message), frame => { if (!closed && !client.destroyed && client.writable) client.write(frame) }, () => { fail('invalid response from camera'); closeAll() })
       socket.setNoDelay(true)
       socket.setTimeout(15000, () => { fail('camera did not respond'); closeAll() })
       socket.once('connect', () => { socket.setTimeout(0); this.onEvent?.(`camera connected${reconnects ? ` (reconnect ${reconnects})` : ''}`) })
@@ -193,7 +195,9 @@ export class RtspRelay {
       const cseq = /\r\ncseq:\s*(\d+)/i.exec(message.head)?.[1]
       if (cseq) sent.set(cseq, { message, retried: sent.get(cseq)?.retried ?? false, answered: false })
       this.debug?.('> ' + lines[0] + (challenge ? ' [auth]' : ''))
-      camera!.write(Buffer.concat([Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1'), message.body]))
+      if (!closed && camera && !camera.destroyed && camera.writable) {
+        camera.write(Buffer.concat([Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1'), message.body]))
+      }
     }
 
     const onCameraMessage = (message: Message): void => {
@@ -218,7 +222,9 @@ export class RtspRelay {
       if (original) original.answered = true
       if (cseq && status !== '401') sent.delete(cseq)
       if (status === '200' && /^RTSP\/1\.0/.test(message.head) && original && /^PLAY /.test(original.message.head)) playing = true
-      client.write(Buffer.concat([Buffer.from(message.head + '\r\n\r\n', 'latin1'), message.body]))
+      if (!closed && !client.destroyed && client.writable) {
+        client.write(Buffer.concat([Buffer.from(message.head + '\r\n\r\n', 'latin1'), message.body]))
+      }
     }
 
     const fromClient = new RtspParser(message => {
@@ -239,7 +245,7 @@ export class RtspRelay {
         openCamera()
       }
       sendToCamera(message)
-    }, frame => { camera?.write(frame) }, closeAll)
+    }, frame => { if (!closed && camera && !camera.destroyed && camera.writable) camera.write(frame) }, closeAll)
 
     client.on('data', chunk => fromClient.push(chunk))
     client.on('error', closeAll)

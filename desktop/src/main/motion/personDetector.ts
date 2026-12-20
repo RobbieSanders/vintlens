@@ -53,6 +53,8 @@ export class PersonDetector {
     this.pending.clear()
   }
 
+  isAlive(): boolean { return !this.dead && !this.closed && !!this.child }
+
   detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person'], gpu = false): Promise<DetectionResult> {
     return this.mutex.run(() => {
       if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))

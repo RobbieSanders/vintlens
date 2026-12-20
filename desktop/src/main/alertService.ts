@@ -85,6 +85,8 @@ export class AlertService {
   private sharedAi: PersonDetector | null = null
   private liveGuardCount = 0
   private savedLocalEventIds = new Map<string, string>()
+  private readonly busyClipFiles = new Set<string>()
+  private readonly deferredDeleteClips = new Set<string>()
   private snoozeTimer: NodeJS.Timeout | null = null
   private localArms = new Map<string, string>()
   private localArmsAt = 0
@@ -172,8 +174,27 @@ export class AlertService {
   }
 
   private acquireSharedAi(): PersonDetector {
+    if (this.sharedAi && !this.sharedAi.isAlive()) {
+      this.sharedAi.close()
+      this.sharedAi = null
+    }
     if (!this.sharedAi) this.sharedAi = new PersonDetector()
     return this.sharedAi
+  }
+  private deleteClipWhenIdle(file: string | null): void {
+    if (!file) return
+    if (this.busyClipFiles.has(file)) {
+      this.deferredDeleteClips.add(file)
+      return
+    }
+    LocalEventPreview.deleteClip(file)
+  }
+  private archiveClip(savedId: string, clipFile: string, deleteAfter: boolean): void {
+    this.busyClipFiles.add(clipFile)
+    void this.deps.localEvents.attachClipFromPlaylist(savedId, clipFile, this.options.localEventsCapMb()).finally(() => {
+      this.busyClipFiles.delete(clipFile)
+      if (deleteAfter || this.deferredDeleteClips.delete(clipFile)) LocalEventPreview.deleteClip(clipFile)
+    })
   }
   private closeSharedAi(): void {
     if (this.sharedAi) { this.sharedAi.close(); this.sharedAi = null }
@@ -507,9 +528,11 @@ export class AlertService {
             const now = Date.now()
             this.recentLocalAlerts.set(key, now)
             for (const [k, at] of this.recentLocalAlerts) if (now - at > 120000) this.recentLocalAlerts.delete(k)
+            let savedId: string | undefined
+            const clipBeforeDeliver = captured?.clip ?? null
             if (this.options.saveLocalEvents()) {
               const peakConf = captured?.boxes.reduce((m, b) => Math.max(m, b.confidence), 0) ?? 0
-              const savedId = this.deps.localEvents.record({
+              savedId = this.deps.localEvents.record({
                 time: event.time, camera: event.camera, cameraKey: key, kind: event.kind,
                 confidence: peakConf, arm: event.arm,
                 pixels: captured?.pixels ?? null, width: FRAME_WIDTH, height: FRAME_HEIGHT,
@@ -517,9 +540,15 @@ export class AlertService {
               })
               this.savedLocalEventIds.set(event.key, savedId)
               if (this.savedLocalEventIds.size > 16) this.savedLocalEventIds.delete(this.savedLocalEventIds.keys().next().value!)
-              if (captured?.clip) void this.deps.localEvents.attachClipFromPlaylist(savedId, captured.clip, this.options.localEventsCapMb())
             }
             this.deliverReal(event, now, now, 0, 0, live ? 'VintLens live detection' : 'VintLens buffered detection')
+            if (savedId && clipBeforeDeliver && this.options.saveLocalEvents()) {
+              if (captured?.clip === clipBeforeDeliver) {
+                this.archiveClip(savedId, captured.detachClip()!, true)
+              } else if (this.popupClip === clipBeforeDeliver) {
+                this.archiveClip(savedId, clipBeforeDeliver, false)
+              }
+            }
             delivered = true
           } else this.diag('motionDecision', 'Alert suppressed: settings or authorization changed')
         } finally {
@@ -619,8 +648,12 @@ export class AlertService {
       overlayShown = this.deps.popups.show(payload, { position: this.options.position(), size: this.options.size(), display: this.options.display(), interactive })
       if (overlayShown) {
         this.activePayload = payload; this.activeOverlay = true
+        if (this.popupClipToken) this.deps.media.setDirOwner(this.popupClipToken, this.deps.popups.webContentsId)
         // Start connecting FFmpeg immediately while the popup window boots its renderer.
         if (payload.previewAllowed && (test || payload.previewMode === AlertLogic.LIVE)) void this.prewarmPopupLive(a)
+      } else {
+        if (this.popupClipToken) { this.deps.media.unregisterDir(this.popupClipToken); this.popupClipToken = null }
+        if (this.popupClip) { this.deleteClipWhenIdle(this.popupClip); this.popupClip = null }
       }
     }
     let posted = false, toast = false, error = ''
@@ -704,7 +737,7 @@ export class AlertService {
 
   private adoptLocalClip(file: string | null): string | null {
     if (!file) return null
-    if (this.popupClip) LocalEventPreview.deleteClip(this.popupClip)
+    if (this.popupClip) this.deleteClipWhenIdle(this.popupClip)
     if (this.popupClipToken) this.deps.media.unregisterDir(this.popupClipToken)
     this.popupClip = file
     const dir = file.substring(0, file.lastIndexOf(file.includes('\\') ? '\\' : '/'))
@@ -731,17 +764,20 @@ export class AlertService {
       const savedId = this.savedLocalEventIds.get(ready.key)
       const wantRecordedPopup = this.options.localPreviewMode() === 'Recorded video'
       const clipFile = ready.clip
-      if (savedId && clipFile && this.options.saveLocalEvents()) {
-        // Attach to local archive before cleaning up temporary HLS folder.
-        const copyFile = wantRecordedPopup ? clipFile : ready.detachClip()!
-        void this.deps.localEvents.attachClipFromPlaylist(savedId, copyFile, this.options.localEventsCapMb()).finally(() => {
-          if (!wantRecordedPopup) LocalEventPreview.deleteClip(copyFile)
-        })
+      const popupCanShow = wantRecordedPopup && this.localImageAllowed(event, ready.session)
+      if (!popupCanShow) {
+        if (savedId && clipFile && this.options.saveLocalEvents()) {
+          this.archiveClip(savedId, ready.detachClip()!, true)
+        }
+        if (wantRecordedPopup) this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance')
+        return
       }
-      if (!wantRecordedPopup) return
-      if (!this.localImageAllowed(event, ready.session)) { this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance'); return }
       this.d.setMany({ localPreview53Status: ready.status, previewState: ready.status })
-      const url = ready.clip ? this.adoptLocalClip(ready.detachClip()) : null
+      const detached = ready.detachClip()
+      const url = detached ? this.adoptLocalClip(detached) : null
+      if (savedId && detached && this.options.saveLocalEvents()) {
+        this.archiveClip(savedId, detached, false)
+      }
       this.deps.popups.send('popup:local-clip', { url, status: ready.status })
     } finally {
       ready.close()
@@ -934,7 +970,7 @@ export class AlertService {
     this.handoff.cancelRequest()
     this.deps.popups.close()
     if (this.popupClipToken) { this.deps.media.unregisterDir(this.popupClipToken); this.popupClipToken = null }
-    if (this.popupClip) { LocalEventPreview.deleteClip(this.popupClip); this.popupClip = null }
+    if (this.popupClip) { this.deleteClipWhenIdle(this.popupClip); this.popupClip = null }
     const n = this.notification
     this.notification = null
     if (n) try { n.close() } catch { /* already closed */ }

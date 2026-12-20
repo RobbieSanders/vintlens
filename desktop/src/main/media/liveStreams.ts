@@ -88,26 +88,31 @@ export function fragmentStartsWithKeyframe(moof: Buffer): boolean {
   const children = boxes(traf.start + 8, traf.end)
   let defaultFlags: number | null = null
   const tfhd = children.find(b => b.type === 'tfhd')
-  if (tfhd) {
+  if (tfhd && tfhd.start + 16 <= tfhd.end) {
     const flags = moof.readUInt32BE(tfhd.start + 8) & 0xffffff
     let o = tfhd.start + 16
     if (flags & 0x1) o += 8
     if (flags & 0x2) o += 4
     if (flags & 0x8) o += 4
     if (flags & 0x10) o += 4
-    if (flags & 0x20) defaultFlags = moof.readUInt32BE(o)
+    if ((flags & 0x20) && o + 4 <= tfhd.end) defaultFlags = moof.readUInt32BE(o)
   }
   const trun = children.find(b => b.type === 'trun')
-  if (!trun) return false
+  if (!trun || trun.start + 16 > trun.end) return false
   const flags = moof.readUInt32BE(trun.start + 8) & 0xffffff
+  const sampleCount = moof.readUInt32BE(trun.start + 12)
+  if (sampleCount === 0) return false
   let o = trun.start + 16
   if (flags & 0x1) o += 4
   let sampleFlags: number | null = null
-  if (flags & 0x4) sampleFlags = moof.readUInt32BE(o)
-  else if (flags & 0x400) {
+  if (flags & 0x4) {
+    if (o + 4 > trun.end) return false
+    sampleFlags = moof.readUInt32BE(o)
+  } else if (flags & 0x400) {
     let p = o
     if (flags & 0x100) p += 4
     if (flags & 0x200) p += 4
+    if (p + 4 > trun.end) return false
     sampleFlags = moof.readUInt32BE(p)
   } else sampleFlags = defaultFlags
   if (sampleFlags === null) return false

@@ -521,12 +521,24 @@ abstract class SettingsScreen extends ActivityScreens {
             meter.setProgress(score);
             details.setText(state+"\nEngine: "+d.getString("liveEngine54","Not started")+(alerts.liveDetectionEngine()?" · Last frame age: "+d.getLong("liveFrameAge54",0)+" ms":"")+"\nMode: "+camMode+" · "+(ai?"AI confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest AI confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
+            android.graphics.Bitmap prevBmp=sample.getTag() instanceof android.graphics.Bitmap?(android.graphics.Bitmap)sample.getTag():null;
             if(frame!=null){
-                android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);
-            }else sample.setImageDrawable(null);
+                android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);
+                sample.setImageBitmap(bitmap);sample.setTag(bitmap);
+                if(prevBmp!=null&&prevBmp!=bitmap&&!prevBmp.isRecycled())prevBmp.recycle();
+            }else{
+                sample.setImageDrawable(null);sample.setTag(null);
+                if(prevBmp!=null&&!prevBmp.isRecycled())prevBmp.recycle();
+            }
             ui.postDelayed(ticker[0],1000L);
         };
-        dialog.setOnDismissListener(d->{motionTestOpen=false;LocalMotionMonitor.clearTestSample();ui.removeCallbacks(ticker[0]);sample.setImageDrawable(null);if(protectedDialog==dialog)protectedDialog=null;});
+        dialog.setOnDismissListener(d->{
+            motionTestOpen=false;LocalMotionMonitor.clearTestSample();ui.removeCallbacks(ticker[0]);
+            android.graphics.Bitmap prevBmp=sample.getTag() instanceof android.graphics.Bitmap?(android.graphics.Bitmap)sample.getTag():null;
+            sample.setImageDrawable(null);sample.setTag(null);
+            if(prevBmp!=null&&!prevBmp.isRecycled())prevBmp.recycle();
+            if(protectedDialog==dialog)protectedDialog=null;
+        });
         dialog.show();ui.post(ticker[0]);
     }
     String localMotionLabel(){

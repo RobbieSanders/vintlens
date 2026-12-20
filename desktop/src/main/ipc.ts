@@ -308,7 +308,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!camera) throw new SafeError('No compatible camera stream')
     const stream = selectStream(camera.streams, !!hd)
     if (!stream) throw new SafeError('No compatible camera stream')
-    for (const [id, entry] of recorders) if (entry.owner === event.sender.id) { entry.recorder.close(); recorders.delete(id) }
+    for (const [id, entry] of recorders) if (entry.owner === event.sender.id) { entry.recorder.close(); media.unregisterDir(entry.token); recorders.delete(id) }
     let recorder: TimeShiftRecorder
     // Vivint cameras allow one stream at a time per camera: the page's live connection (and any
     // warm connection to this camera) must be fully closed before the recorder connects.
@@ -327,7 +327,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('dvr:status', (_e, id: unknown): DvrStatus => {
     const entry = recorders.get(str(id, 64))
     if (!entry) return { healthy: false, ready: false, availableMs: 0, windowStart: 0, failure: 'Recorder stopped', report: '', playlistUrl: '', retentionMinutes: bufferMinutes() }
-    if (!access.canView()) { entry.recorder.close(); recorders.delete(str(id, 64)); throw new SafeError('PIN authorization expired.') }
+    if (!access.canView()) { entry.recorder.close(); media.unregisterDir(entry.token); recorders.delete(str(id, 64)); throw new SafeError('PIN authorization expired.') }
     const r = entry.recorder
     let healthy: boolean
     try { healthy = r.healthy() } catch { healthy = false }

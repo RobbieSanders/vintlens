@@ -20,11 +20,6 @@ export function Single(props: Props): React.JSX.Element {
   // this camera's HD turns out not to work at all, and then HD is no longer offered.
   const liveHd = props.hd
   const hdAvailable = (app.allCameras.find(c => c.key === camera.key) ?? camera).qualities.includes('HD')
-  useEffect(() => {
-    if (!props.hd || hdAvailable) return
-    app.toast("HD isn't available on this camera. Showing SD.")
-    app.go({ name: 'single', camera, hd: false, audio: props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
-  }, [hdAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
   const [label, setLabel] = useState('Connecting to live camera…')
   const [epoch, setEpoch] = useState(0)
   const [options, setOptions] = useState(false)
@@ -36,6 +31,13 @@ export function Single(props: Props): React.JSX.Element {
   const [, setTick] = useState(0)
   const [followLive, setFollowLive] = useState(true)
   const [fullscreen, setFullscreen] = useState(!!props.fullscreen)
+  const fullscreenRef = useRef(fullscreen)
+  fullscreenRef.current = fullscreen
+  useEffect(() => {
+    if (!props.hd || hdAvailable) return
+    app.toast("HD isn't available on this camera. Showing SD.")
+    app.go({ name: 'single', camera, hd: false, audio: props.audio, dvr: false, returnTo: props.returnTo, fullscreen: fullscreenRef.current })
+  }, [hdAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
   const [idle, setIdle] = useState(false)
   const [clipDialog, setClipDialog] = useState(false)
   const [dvrLocalEvents, setDvrLocalEvents] = useState<{ time: number; kind: string }[]>([])

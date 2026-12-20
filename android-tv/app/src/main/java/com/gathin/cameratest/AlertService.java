@@ -266,17 +266,17 @@ public final class AlertService extends AlertPopup {
             for(VivintClient.Alert a:events){
                 if(a.time<started){beforeStart++;continue;}
                 if(!extras.first(a.key,System.currentTimeMillis())){duplicates++;continue;}
-                if(!options.matches(a)){blocked++;extras.record(a.kind,"Suppressed by notification settings");continue;}
+                if(!options.matches(a)){blocked++;extras.record(a.kind,"Suppressed by notification settings",a.camera);continue;}
                 if(crossDuplicate(a,false)){duplicates++;continue;}
                 String camKey=a.history!=null?a.history.panel+":"+a.history.device:"";
                 Long localAt=camKey.isEmpty()?null:recentLocalAlerts.get(camKey);
                 if(!"Doorbell pressed".equals(a.kind)&&localAt!=null&&System.currentTimeMillis()-localAt<=60000L){
-                    duplicates++;extras.record(a.kind,"Suppressed (already alerted by Local AI)");continue;
+                    duplicates++;extras.record(a.kind,"Suppressed (already alerted by Local AI)",a.camera);continue;
                 }
                 eligible++;
                 if(newest==null)newest=a;
-                else if(AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time)){extras.record(newest.kind,"Grouped under higher-priority or newer event");newest=a;}
-                else extras.record(a.kind,"Grouped under higher-priority or newer event");
+                else if(AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time)){extras.record(newest.kind,"Grouped under higher-priority or newer event",newest.camera);newest=a;}
+                else extras.record(a.kind,"Grouped under higher-priority or newer event",a.camera);
             }
             diagnostics().edit().putInt("eligible",eligible)
                 .putString("filterReport","Recent matched: "+events.size()+" · duplicates: "+duplicates
@@ -324,7 +324,7 @@ public final class AlertService extends AlertPopup {
                     +" · "+requestMs+" ms request\nEvent age on receipt: "+Math.max(0,(receivedAt-event.time)/1000)+" seconds"
                     +"\nReceipt to popup submission: "+Math.max(0,deliveryTime-receivedAt)+" ms").apply();
             diagnostics().edit().putString("autoViewState","Manual viewing only; camera opens when View live is selected").apply();
-        }else{extras.record(event.kind,"No notification surface available");if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","No notification surface available").apply();}
+        }else{extras.record(event.kind,"No notification surface available",event.camera);if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","No notification surface available").apply();}
     }
     boolean showEvent(VivintClient.Alert a){
         boolean test=isTest(a);

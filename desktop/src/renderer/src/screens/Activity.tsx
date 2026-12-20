@@ -348,16 +348,18 @@ export function Activity(): React.JSX.Element {
               <div className="title">{item.kind}{item.confidence > 0 ? ` · ${item.confidence}%` : ''}</div>
               <div className="sub">{item.camera}  ·  {eventTime(item.time)}  ·  {item.hasClip ? 'Clip + Snapshot' : 'Snapshot'}</div>
             </div>
-            {item.hasSnapshot && (
+            <div className="action-row" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+              {item.hasSnapshot && (
+                <Button className="small" onClick={() => {
+                  const img = localThumbs[item.id]
+                  if (img) setInspectLocal({ item, image: img })
+                  else void api.localEventSnapshot(item.id).then(data => { if (data) setInspectLocal({ item, image: data }) })
+                }} title="Inspect detection frame">🔍</Button>
+              )}
               <Button className="small" onClick={() => {
-                const img = localThumbs[item.id]
-                if (img) setInspectLocal({ item, image: img })
-                else void api.localEventSnapshot(item.id).then(data => { if (data) setInspectLocal({ item, image: data }) })
-              }} title="Inspect detection frame">🔍</Button>
-            )}
-            <Button className="small" onClick={() => {
-              void api.deleteLocalEvent(item.id).then(() => loadLocal())
-            }} title="Delete event">🗑</Button>
+                void api.deleteLocalEvent(item.id).then(() => loadLocal())
+              }} title="Delete event">🗑</Button>
+            </div>
             <span className="play">{item.hasClip ? '▶' : '👁'}</span>
           </div>
         ))}

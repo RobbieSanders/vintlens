@@ -33,6 +33,7 @@ export class MediaRegistry {
     return token
   }
   dirUrl(token: string, name: string): string { return `${SCHEME}://dir/${token}/${encodeURIComponent(name)}` }
+  setDirOwner(token: string, owner: number): void { const e = this.dirs.get(token); if (e) e.owner = owner }
   unregisterDir(token: string): void { this.dirs.delete(token) }
 
   registerRemote(url: string, owner: number): string {
