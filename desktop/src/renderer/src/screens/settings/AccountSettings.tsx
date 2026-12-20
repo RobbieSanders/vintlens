@@ -62,7 +62,7 @@ function About(props: { version: string; onLicenses: () => void }): React.JSX.El
     <Section>Privacy</Section>
     <div className="about">Your account and compatible camera inventory are retrieved from Vivint. Account session tokens are stored locally, encrypted with Windows data protection for your user account. Your Vivint password is not persisted, and camera passwords are never placed on program command lines. Live video uses local network streams; this app has no developer-operated analytics or video upload service. Camera names and layout preferences remain on your computer. Anyone with access to your Windows account may view cameras according to your PIN settings. Sign out to remove the stored session.</div>
     <Section>Open-source acknowledgments</Section>
-    <div className="about">vivintpy (Nathan Spencer), MIT. Electron, MIT. FFmpeg (LGPL or GPL depending on build). hls.js, Apache 2.0. ONNX Runtime, MIT. SSD MobileNet v1 (ONNX Model Zoo), Apache 2.0. gRPC for Node.js, Apache 2.0. React, MIT. All third-party license rights remain intact.</div>
+    <div className="about">vivintpy (Nathan Spencer), MIT. Electron, MIT. FFmpeg (LGPL or GPL depending on build). hls.js, Apache 2.0. ONNX Runtime, MIT. YOLOX-s (Megvii), Apache 2.0. gRPC for Node.js, Apache 2.0. React, MIT. All third-party license rights remain intact.</div>
     <Button className="block" onClick={props.onLicenses}>License notices</Button>
   </>
 }

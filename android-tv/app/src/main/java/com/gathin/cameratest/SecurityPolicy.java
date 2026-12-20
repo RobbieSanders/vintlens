@@ -47,6 +47,6 @@ final class SecurityPolicy {
     }
     static boolean permitted(String kind,String arm,boolean stay,boolean away,boolean disarmed,boolean lingering,boolean doorbell,boolean motion,boolean person){
         boolean allowed="Armed Stay".equals(arm)?stay:"Armed Away".equals(arm)?away:"Disarmed".equals(arm)&&disarmed;
-        return allowed&&("Person lingering".equals(kind)?lingering:"Doorbell pressed".equals(kind)?doorbell:"Person seen".equals(kind)?person:"Motion detected".equals(kind)&&motion);
+        return allowed&&("Person lingering".equals(kind)?lingering:"Doorbell pressed".equals(kind)?doorbell:("Person seen".equals(kind)||"Vehicle seen".equals(kind)||"Animal seen".equals(kind))?person:"Motion detected".equals(kind)&&motion);
     }
 }

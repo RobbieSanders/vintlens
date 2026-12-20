@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, utilityProcess, type UtilityProcess } from 'electron'
 import type { Box } from './logic'
+import type { DetectionLabel } from './yolox'
 
 export interface DetectionResult {
   boxes: Box[]
@@ -15,7 +16,7 @@ export interface DetectionResult {
 
 export function modelPath(): string {
   const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
-  return join(base, 'models', 'ssd_mobilenet_v1_12.onnx')
+  return join(base, 'models', 'yolox_s.onnx')
 }
 
 export class PersonDetector {
@@ -49,13 +50,13 @@ export class PersonDetector {
     this.pending.clear()
   }
 
-  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string): Promise<DetectionResult> {
+  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person']): Promise<DetectionResult> {
     if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 15000)
       this.pending.set(id, { resolve, reject, timer })
-      this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing })
+      this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing, classes })
       this.sentModel = true
     })
   }

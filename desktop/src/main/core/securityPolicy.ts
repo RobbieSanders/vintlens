@@ -57,5 +57,5 @@ export function permitted(kindValue: string, armValue: string, stay: boolean, aw
   lingering: boolean, doorbell: boolean, motion: boolean, person: boolean = motion): boolean {
   const allowed = armValue === 'Armed Stay' ? stay : armValue === 'Armed Away' ? away : armValue === 'Disarmed' && disarmed
   return allowed && (kindValue === 'Person lingering' ? lingering : kindValue === 'Doorbell pressed' ? doorbell
-    : kindValue === 'Person seen' ? person : kindValue === 'Motion detected' && motion)
+    : (kindValue === 'Person seen' || kindValue === 'Vehicle seen' || kindValue === 'Animal seen') ? person : kindValue === 'Motion detected' && motion)
 }

@@ -6,8 +6,8 @@ android {
         applicationId 'com.gathin.cameratest'
         minSdk 26
         targetSdk 34
-        versionCode 65
-        versionName '0.56.8'
+        versionCode 66
+        versionName '0.57.0'
     }
     signingConfigs {
         release {
@@ -54,6 +54,8 @@ tasks.register('preparePersonModel') {
     outputs.file(target)
     def labelTarget = personModelDir.map { it.file('person-class.txt') }
     outputs.file(labelTarget)
+    def allLabelsTarget = personModelDir.map { it.file('labels.txt') }
+    outputs.file(allLabelsTarget)
     doLast {
         def file = target.get().asFile
         file.parentFile.mkdirs()
@@ -68,18 +70,20 @@ tasks.register('preparePersonModel') {
         tmp.withInputStream { it.read(header) }
         if (new String(header, 4, 4, 'US-ASCII') != 'TFL3') { tmp.delete(); throw new GradleException('Invalid TFLite model') }
         def personIndex = -1
+        List<String> extractedLabels = []
         new java.util.zip.ZipFile(tmp).withCloseable { zip ->
             def entries = java.util.Collections.list(zip.entries())
             for (def entry : entries) {
                 if (!entry.isDirectory() && entry.name.toLowerCase(java.util.Locale.ROOT).contains('label') && entry.size > 0 && entry.size < 100000) {
                     def labels = zip.getInputStream(entry).withCloseable { it.getText('UTF-8').readLines() }
                     def index = labels.findIndexOf { it.trim().equalsIgnoreCase('person') }
-                    if (index >= 0) { personIndex = index; break }
+                    if (index >= 0) { personIndex = index; extractedLabels = labels; break }
                 }
             }
         }
         if (personIndex < 0) { tmp.delete(); throw new GradleException('Person label not found in model metadata') }
         labelTarget.get().asFile.text = personIndex.toString()
+        allLabelsTarget.get().asFile.text = extractedLabels.join('\n')
         java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }

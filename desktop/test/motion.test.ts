@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
 import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, Tracker, enhance, reject, type Box } from '../src/main/motion/logic'
+import { categoryForCocoClass, decodeYolox, nms } from '../src/main/motion/yolox'
 
 const box = (l: number, t: number, r: number, b: number): Box => ({ left: l, top: t, right: r, bottom: b, confidence: 43 })
 
@@ -188,5 +189,39 @@ describe('TimeShiftPlaylist', () => {
     expect(p.initSegment).toBe('init.mp4')
     expect(p.manifest(1)).toContain('#EXT-X-MAP:URI="init.mp4"')
     expect(TimeShiftPlaylist.parse('#EXTM3U\n#EXT-X-MAP:URI="../x.mp4"\n', 10).initSegment).toBeNull()
+  })
+})
+
+describe('YOLOX-s decoder and multi-class NMS', () => {
+  it('maps COCO classes into person, vehicle and animal categories', () => {
+    expect(categoryForCocoClass(0)).toBe('person')
+    expect(categoryForCocoClass(2)).toBe('vehicle')
+    expect(categoryForCocoClass(7)).toBe('vehicle')
+    expect(categoryForCocoClass(16)).toBe('animal')
+    expect(categoryForCocoClass(50)).toBeNull()
+  })
+  it('decodes grid anchors, respects enabled classes, and applies class-aware NMS', () => {
+    const out = new Float32Array(8400 * 85)
+    // Anchor row 0 (stride 8, gx=0, gy=0): person at ~80px center
+    out[0] = 10; out[1] = 10; out[2] = Math.log(8); out[3] = Math.log(16); out[4] = 0.9; out[5 + 0] = 0.95
+    // Anchor row 1 (stride 8, gx=1, gy=0): overlapping duplicate person with lower confidence
+    out[85 + 0] = 9; out[85 + 1] = 10; out[85 + 2] = Math.log(8); out[85 + 3] = Math.log(16); out[85 + 4] = 0.8; out[85 + 5 + 0] = 0.85
+    // Anchor row 2 (stride 8, gx=2, gy=0): car (class 2)
+    out[170 + 0] = 40; out[170 + 1] = 30; out[170 + 2] = Math.log(20); out[170 + 3] = Math.log(10); out[170 + 4] = 0.9; out[170 + 5 + 2] = 0.9
+
+    const personOnly = decodeYolox(out, 640, 0.5, new Set(['person']))
+    expect(personOnly.candidates.length).toBe(2)
+    expect(nms(personOnly.candidates).length).toBe(1)
+    expect(nms(personOnly.candidates)[0].label).toBe('person')
+
+    const both = decodeYolox(out, 640, 0.5, new Set(['person', 'vehicle']))
+    const kept = nms(both.candidates)
+    expect(kept.length).toBe(2)
+    expect(kept.map(b => b.label).sort()).toEqual(['person', 'vehicle'])
+  })
+  it('allows wide aspect ratio for vehicles while rejecting wide person false positives', () => {
+    const wide = { left: 0.2, top: 0.4, right: 0.6, bottom: 0.65, confidence: 80 }
+    expect(reject({ ...wide, label: 'person' }, 'Full frame')).not.toBeNull()
+    expect(reject({ ...wide, label: 'vehicle' }, 'Full frame')).toBeNull()
   })
 })

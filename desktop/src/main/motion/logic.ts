@@ -1,8 +1,8 @@
 // Ports of LocalMotionDetector, PersonPresence, PersonValidation and LocalClipHandoff.
 // Frames are 8-bit RGB (3 bytes per pixel).
 
-export const WIDTH = 320
-export const HEIGHT = 180
+export const WIDTH = 640
+export const HEIGHT = 360
 
 export function luminance(rgb: Uint8Array): Uint8Array {
   const out = new Uint8Array(rgb.length / 3)
@@ -58,7 +58,7 @@ export class PersonPresence {
   reset(): void { this.present = false; this.pause() }
 }
 
-export interface Box { left: number; top: number; right: number; bottom: number; confidence: number }
+export interface Box { left: number; top: number; right: number; bottom: number; confidence: number; label?: 'person' | 'vehicle' | 'animal' }
 
 const width = (b: Box): number => b.right - b.left
 const height = (b: Box): number => b.bottom - b.top
@@ -75,7 +75,8 @@ export function reject(b: Box, zone: string): string | null {
   if (w <= 0 || h <= 0) return 'Invalid box'
   if (f(w * h) > f(0.65) || w > f(0.85)) return 'Rejected oversized box'
   if (w < f(0.015) || h < f(0.03)) return 'Rejected tiny box'
-  if (f(f(w * 320) / f(h * 180)) > f(1.8)) return 'Rejected wide box'
+  const maxAspect = b.label === 'vehicle' || b.label === 'animal' ? 3.6 : 1.8
+  if (f(f(w * 320) / f(h * 180)) > f(maxAspect)) return 'Rejected wide box'
   const center = (clip(b.top) + clip(b.bottom)) / 2
   const cutoff = zone === 'Ignore top 35%' ? 0.35 : zone === 'Ignore top 20%' ? 0.2 : 0
   if (center < cutoff) return 'Outside detection area'

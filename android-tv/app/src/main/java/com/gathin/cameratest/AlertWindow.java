@@ -12,14 +12,15 @@ final class AlertWindow {
             if("Doorbell pressed".equals(kind))return 4;
             if("Person lingering".equals(kind))return 3;
             if("Person seen".equals(kind))return 2;
+            if("Vehicle seen".equals(kind)||"Animal seen".equals(kind))return 1;
         }else if("Armed Stay".equals(arm)){
             if("Person lingering".equals(kind))return 4;
             if("Doorbell pressed".equals(kind))return 3;
-            if("Person seen".equals(kind))return 2;
+            if("Person seen".equals(kind)||"Vehicle seen".equals(kind)||"Animal seen".equals(kind))return 2;
         }else if("Armed Away".equals(arm)){
             if("Person lingering".equals(kind))return 4;
             if("Person seen".equals(kind))return 3;
-            if("Doorbell pressed".equals(kind))return 2;
+            if("Doorbell pressed".equals(kind)||"Vehicle seen".equals(kind)||"Animal seen".equals(kind))return 2;
         }else return 0;
         if("Motion detected".equals(kind))return 1;
         return 0;

@@ -10,14 +10,16 @@ final class PersonValidation {
         float cx(){return (left+right)/2;}float cy(){return (top+bottom)/2;}
     }
     private static float clip(float x){return Math.max(0f,Math.min(1f,x));}
-    static String reject(Box b,String zone){
+    static String reject(Box b,String zone){return reject(b,zone,"person");}
+    static String reject(Box b,String zone,String label){
         if(!Float.isFinite(b.left)||!Float.isFinite(b.top)||!Float.isFinite(b.right)||!Float.isFinite(b.bottom))return "Invalid coordinates";
         if(b.left<-.25f||b.top<-.25f||b.right>1.25f||b.bottom>1.25f)return "Box far outside frame";
         float w=clip(b.right)-clip(b.left),h=clip(b.bottom)-clip(b.top);
         if(w<=0||h<=0)return "Invalid box";
         if(w*h>.65f||w>.85f)return "Rejected oversized box";
         if(w<.015f||h<.03f)return "Rejected tiny box";
-        if(w*320f/(h*180f)>1.8f)return "Rejected wide box";
+        float maxAspect="vehicle".equals(label)||"animal".equals(label)?3.6f:1.8f;
+        if(w*320f/(h*180f)>maxAspect)return "Rejected wide box";
         float cy=(clip(b.top)+clip(b.bottom))/2;
         float cutoff="Ignore top 35%".equals(zone)?.35f:"Ignore top 20%".equals(zone)?.20f:0f;
         if(cy<cutoff)return "Outside detection area";

@@ -30,8 +30,11 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     </SettingsCard>
     {enabled && ai && (
       <SettingsCard>
-        <Section>AI person options</Section>
-        {kit.pick('AI camera quality', 'aiQuality', ['SD', 'HD'], 'SD', 'SD uses less CPU and is recommended for most PCs.')}
+        <Section>AI object detection (YOLOX-s)</Section>
+        {kit.toggle('Detect people', 'aiDetectPerson', true)}
+        {kit.toggle('Detect vehicles (cars, trucks, motorcycles)', 'aiDetectVehicle', false)}
+        {kit.toggle('Detect animals (dogs, cats, wildlife)', 'aiDetectAnimal', false)}
+        {kit.pick('AI camera quality', 'aiQuality', ['SD', 'HD'], 'SD', 'SD uses less CPU; YOLOX-s analyzes 640×360 frames offline.')}
         {kit.toggle('Automatic night vision enhancement', 'aiNight', false)}
         {kit.pick('AI confirmation', 'aiConfirmMode', ['Responsive', 'Balanced', 'Strict'], 'Balanced', 'Balanced requires 2 matches in 5 frames; Responsive 1; Strict 3 in a row.')}
         {kit.pick('AI framing', 'aiFraming', ['Full view', 'Center zoom'], 'Full view')}

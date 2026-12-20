@@ -97,6 +97,7 @@ export interface DetectionBox {
   right: number
   bottom: number
   confidence: number
+  label?: 'person' | 'vehicle' | 'animal'
 }
 
 export type PrefValue = string | number | boolean

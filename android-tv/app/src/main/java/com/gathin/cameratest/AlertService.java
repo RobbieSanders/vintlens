@@ -291,7 +291,7 @@ public final class AlertService extends AlertPopup {
         }
         boolean replacing=activeAlert!=null;
         if(showEvent(event)){
-            if(AlertPreferences.isLocalMotion(event)){String prefix="Person seen".equals(event.kind)?"ai51":"basic51";diagnostics().edit().putLong("motionDelivered",diagnostics().getLong("motionDelivered",0)+1).putLong(prefix+"Delivered",diagnostics().getLong(prefix+"Delivered",0)+1).putString(prefix+"Decision","Notification submitted").putString("motionDecision","Notification submitted").apply();}
+            if(AlertPreferences.isLocalMotion(event)){String prefix="Motion detected".equals(event.kind)?"basic51":"ai51";diagnostics().edit().putLong("motionDelivered",diagnostics().getLong("motionDelivered",0)+1).putLong(prefix+"Delivered",diagnostics().getLong(prefix+"Delivered",0)+1).putString(prefix+"Decision","Notification submitted").putString("motionDecision","Notification submitted").apply();}
             extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted");
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
@@ -323,7 +323,7 @@ public final class AlertService extends AlertPopup {
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                 PendingIntent view=open(a.camera,duration);
                 Notification n=new Notification.Builder(this,ALERT_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?("Person seen".equals(a.kind)?"Local person detected":"Local motion detected"):a.kind))
+                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?("Person seen".equals(a.kind)?"Local person detected":"Vehicle seen".equals(a.kind)?"Local vehicle detected":"Animal seen".equals(a.kind)?"Local animal detected":"Local motion detected"):a.kind))
                     .setContentText(a.camera+" · "+a.arm).setContentIntent(view)
                     .addAction(new Notification.Action.Builder(null,"View",view).build())
                     .addAction(new Notification.Action.Builder(null,"Dismiss",dismiss).build())

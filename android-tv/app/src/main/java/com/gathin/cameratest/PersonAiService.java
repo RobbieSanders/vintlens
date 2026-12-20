@@ -15,6 +15,7 @@ public final class PersonAiService extends Service {
     private Messenger receiver;
     private Interpreter model;
     private int personClass,inputWidth,inputHeight,locations,classes,scores,count,maxResults;
+    private final Map<Integer,String> classCategories=new HashMap<>();
     private ByteBuffer modelBuffer,input;
     @Override public void onCreate(){
         super.onCreate();worker=new HandlerThread("VintLens AI",android.os.Process.THREAD_PRIORITY_BACKGROUND);worker.start();
@@ -28,6 +29,18 @@ public final class PersonAiService extends Service {
             modelBuffer=ByteBuffer.allocateDirect(bytes.size()).order(ByteOrder.nativeOrder());modelBuffer.put(bytes.toByteArray());modelBuffer.rewind();
         }
         try(BufferedReader reader=new BufferedReader(new InputStreamReader(getAssets().open("person-class.txt"),java.nio.charset.StandardCharsets.UTF_8))){personClass=Integer.parseInt(reader.readLine().trim());}
+        classCategories.clear();
+        classCategories.put(personClass,"person");
+        try(BufferedReader reader=new BufferedReader(new InputStreamReader(getAssets().open("labels.txt"),java.nio.charset.StandardCharsets.UTF_8))){
+            String line;int idx=0;
+            while((line=reader.readLine())!=null){
+                String name=line.trim().toLowerCase(Locale.ROOT);
+                if("person".equals(name))classCategories.put(idx,"person");
+                else if("bicycle".equals(name)||"car".equals(name)||"motorcycle".equals(name)||"bus".equals(name)||"truck".equals(name))classCategories.put(idx,"vehicle");
+                else if("bird".equals(name)||"cat".equals(name)||"dog".equals(name)||"horse".equals(name)||"sheep".equals(name)||"cow".equals(name)||"bear".equals(name))classCategories.put(idx,"animal");
+                idx++;
+            }
+        }catch(IOException ignored){}
         int[] order=postprocessOrder(modelBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN));
         Interpreter candidate=new Interpreter(modelBuffer,new Interpreter.Options().setNumThreads(1).setUseNNAPI(false).setUseXNNPACK(false));
         try{
@@ -74,24 +87,29 @@ public final class PersonAiService extends Service {
             float[][][] boxes=new float[1][maxResults][4];float[][] category=new float[1][maxResults],confidence=new float[1][maxResults];float[] number=new float[1];
             Map<Integer,Object> outputs=new HashMap<>();outputs.put(locations,boxes);outputs.put(classes,category);outputs.put(scores,confidence);outputs.put(count,number);
             model.runForMultipleInputsOutputs(new Object[]{input},outputs);
-            ArrayList<Float> coords=new ArrayList<>();ArrayList<Integer> accepted=new ArrayList<>();int peak=0,rejected=0;String validation="No person candidate";
+            boolean detectPerson=data.getBoolean("detectPerson",true),detectVehicle=data.getBoolean("detectVehicle",false),detectAnimal=data.getBoolean("detectAnimal",false);
+            if(!detectPerson&&!detectVehicle&&!detectAnimal)detectPerson=true;
+            ArrayList<Float> coords=new ArrayList<>();ArrayList<Integer> accepted=new ArrayList<>();ArrayList<String> labelsOut=new ArrayList<>();int peak=0,rejected=0;String validation="No object candidate";
             int total=Math.min(maxResults,Math.max(0,(int)number[0]));
             for(int i=0;i<total;i++){
-                float score=confidence[0][i],label=category[0][i];if(!Float.isFinite(score)||!Float.isFinite(label)||Math.round(label)!=personClass)continue;
+                float score=confidence[0][i],label=category[0][i];if(!Float.isFinite(score)||!Float.isFinite(label))continue;
+                String kind=classCategories.get(Math.round(label));
+                if(kind==null)continue;
+                if(("person".equals(kind)&&!detectPerson)||("vehicle".equals(kind)&&!detectVehicle)||("animal".equals(kind)&&!detectAnimal))continue;
                 int pct=Math.max(0,Math.min(100,Math.round(score*100)));peak=Math.max(peak,pct);
                 float[] b=boxes[0][i];
                 if(score<threshold){if(accepted.isEmpty()&&rejected==0)validation="Below confidence threshold";continue;}
                 PersonValidation.Box candidate=framing.map(b[1],b[0],b[3],b[2],pct);
-                String reason=candidate==null?"Rejected padding or oversized analysis region":PersonValidation.reject(candidate,zone);
+                String reason=candidate==null?"Rejected padding or oversized analysis region":PersonValidation.reject(candidate,zone,kind);
                 if(reason!=null){rejected++;validation=reason;continue;}
                 float x1=clip(candidate.left)*width,y1=clip(candidate.top)*height,x2=clip(candidate.right)*width,y2=clip(candidate.bottom)*height;
-                coords.add(x1);coords.add(y1);coords.add(x2);coords.add(y2);accepted.add(pct);
+                coords.add(x1);coords.add(y1);coords.add(x2);coords.add(y2);accepted.add(pct);labelsOut.add(kind);
             }
-            float[] flattened=new float[coords.size()];int[] percentages=new int[accepted.size()];
+            float[] flattened=new float[coords.size()];int[] percentages=new int[accepted.size()];String[] labelArray=labelsOut.toArray(new String[0]);
             for(int i=0;i<flattened.length;i++)flattened[i]=coords.get(i);for(int i=0;i<percentages.length;i++)percentages[i]=accepted.get(i);
             if(!accepted.isEmpty())validation="Valid shape"+(rejected>0?" · "+rejected+" other box(es) rejected":"");
             reply.putInt("rejected",rejected);reply.putString("validation",validation);reply.putString("nightState",enhanced.applied?"Night enhancement on":data.getBoolean("night",false)?"Standard color input":"Night enhancement off");
-            reply.putFloatArray("boxes",flattened);reply.putIntArray("confidence",percentages);reply.putInt("peak",peak);reply.putLong("elapsed",SystemClock.elapsedRealtime()-started);
+            reply.putFloatArray("boxes",flattened);reply.putIntArray("confidence",percentages);reply.putStringArray("labels",labelArray);reply.putInt("peak",peak);reply.putLong("elapsed",SystemClock.elapsedRealtime()-started);
         }catch(Exception|LinkageError e){reply.putString("error","Interpreter: "+e.getClass().getSimpleName());if(model!=null){try{model.close();}catch(RuntimeException ignored){}model=null;}}
         try{if(message.replyTo!=null){Message response=Message.obtain(null,INFER);response.setData(reply);message.replyTo.send(response);}}catch(RemoteException ignored){}
     }

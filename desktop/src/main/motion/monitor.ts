@@ -14,6 +14,7 @@ import type { SessionVault } from '../vault'
 import { LocalEventPreview } from './localPreview'
 import { LocalMotionDetector, PersonPresence, Tracker, luminance, sameFrame, type Box } from './logic'
 import { PersonDetector, type DetectionResult } from './personDetector'
+import type { DetectionLabel } from './yolox'
 
 export const WIDTH = FRAME_WIDTH
 export const HEIGHT = FRAME_HEIGHT
@@ -200,8 +201,13 @@ export class LocalMotionMonitor {
     let quality = personMode && this.options.text('aiQuality', 'SD') === 'HD' ? 'HD' : 'SD'
     const night = this.options.get('aiNight', false), zone = this.options.text('aiZone', 'Full frame')
     const confirmation = this.options.text('aiConfirmMode', 'Balanced'), framing = this.options.text('aiFraming', 'Full view')
+    const classes: DetectionLabel[] = []
+    if (this.options.get('aiDetectPerson', true)) classes.push('person')
+    if (this.options.get('aiDetectVehicle', false)) classes.push('vehicle')
+    if (this.options.get('aiDetectAnimal', false)) classes.push('animal')
+    if (!classes.length) classes.push('person')
     const wantLive = this.options.liveDetectionEngine()
-    const config = [quality, night, zone, confirmation, framing, this.options.text('localMotionSensitivity', 'Normal'), wantLive, this.options.localPreviewMode()].join(':')
+    const config = [quality, night, zone, confirmation, framing, classes.join(','), this.options.text('localMotionSensitivity', 'Normal'), wantLive, this.options.localPreviewMode()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
         this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
@@ -353,18 +359,20 @@ export class LocalMotionMonitor {
           this.lastInferenceAt = inferenceStart
           const ai = this.ai
           if (!ai) return null
-          const result = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing)
+          const result = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes)
           if (!this.recorder) return null
-          const candidates: Box[] = result.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence }))
+          const candidates: Box[] = result.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
           const confirmed = this.tracking.observe(candidates, performance.now(), confirmation)
           const required = Tracker.required(confirmation)
+          const topLabel = candidates.slice().sort((a, b) => b.confidence - a.confidence)[0]?.label ?? 'person'
+          const labelName = topLabel === 'vehicle' ? 'Vehicle' : topLabel === 'animal' ? 'Animal' : 'Person'
           this.d.setMany({
             aiConfirm52: this.tracking.streak(), aiRequired53: required, aiRejected52: this.d.num('aiRejected52', 0) + result.rejected,
-            aiValidation52: confirmed ? 'Person confirmed' : candidates.length ? `Candidate ${this.tracking.streak()}/${required} · ${result.validation}` : result.validation,
+            aiValidation52: confirmed ? `${labelName} confirmed` : candidates.length ? `Candidate ${this.tracking.streak()}/${required} · ${result.validation}` : result.validation,
             aiNightState52: `${result.nightState} · ${framing}`
           })
-          if (!this.ctx.visible()) this.decision(confirmed ? 'Person confirmed' : `${result.validation} · ${this.tracking.streak()}/${required}`)
-          this.d.set('personRuntimeStatus', 'AI inference successful · CPU, 1 thread')
+          if (!this.ctx.visible()) this.decision(confirmed ? `${labelName} confirmed` : `${result.validation} · ${this.tracking.streak()}/${required}`)
+          this.d.set('personRuntimeStatus', `YOLOX-s AI engine · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms`)
           inference = result.elapsedMs
           best = result; display = frame; people = result.boxes.length
           peak = Math.max(peak, result.confidence)
@@ -406,7 +414,9 @@ export class LocalMotionMonitor {
     if (!personMode && this.lastAlert !== 0 && now - this.lastAlert < 60000) { this.decision('Movement detected · 60-second cooldown'); return null }
     const eventWall = usingLive && liveFrame ? liveFrame.wallTime : wall
     if (usingLive && liveFrame) this.d.set('liveSampleToConfirm54', Math.round(Math.max(0, performance.now() - liveFrame.receivedAt)))
-    const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? 'Person seen' : 'Motion detected', arm: arm!, time: eventWall, history: null }
+    const topBox = triggerResult?.boxes.slice().sort((a, b) => b.confidence - a.confidence)[0]
+    const aiKind = topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
+    const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: arm!, time: eventWall, history: null }
     if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
     if (triggerFrame && this.options.localPreviewMode() !== 'Text only' && !this.ctx.visible() && !this.options.get('lowMemory', false) && this.current(marker, key)) {
       try {

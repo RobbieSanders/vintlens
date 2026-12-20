@@ -12,6 +12,7 @@ import * as EventTimestamp from './core/eventTimestamp'
 import type { Alert, Camera, Ding, RealtimeConfig } from './core/vivint'
 import type { LiveStreamHub } from './media/liveStreams'
 import type { MediaRegistry } from './media/registry'
+import { FRAME_HEIGHT, FRAME_WIDTH } from './media/timeShift'
 import { LocalEventPreview } from './motion/localPreview'
 import { LocalClipHandoff } from './motion/logic'
 import { LocalMotionMonitor } from './motion/monitor'
@@ -42,7 +43,12 @@ export interface AlertDeps {
   trayStatus(text: string | null): void
 }
 
-const LOCAL_KINDS: Record<string, string> = { 'Person seen': 'Local person detected', 'Motion detected': 'Local motion detected' }
+const LOCAL_KINDS: Record<string, string> = {
+  'Person seen': 'Local person detected',
+  'Vehicle seen': 'Local vehicle detected',
+  'Animal seen': 'Local animal detected',
+  'Motion detected': 'Local motion detected'
+}
 
 export class AlertService {
   private readonly alertWindow = new AlertWindow()
@@ -394,7 +400,7 @@ export class AlertService {
     const replacing = this.activeAlert !== null
     if (this.showEvent(event)) {
       if (local) {
-        const prefix = event.kind === 'Person seen' ? 'ai51' : 'basic51'
+        const prefix = event.kind === 'Motion detected' ? 'basic51' : 'ai51'
         this.d.setMany({ motionDelivered: this.d.num('motionDelivered', 0) + 1, [prefix + 'Delivered']: this.d.num(prefix + 'Delivered', 0) + 1, [prefix + 'Decision']: 'Notification submitted', motionDecision: 'Notification submitted' })
       }
       this.deps.extras.record(event.kind, replacing ? 'Replaced previous alert' : 'Displayed or submitted')
@@ -486,7 +492,7 @@ export class AlertService {
       const deferred = captured.status.startsWith('Preparing recent recording')
       let clipUrl: string | null = null
       if (this.options.localPreviewMode() === 'Recorded video' && captured.clip) clipUrl = this.adoptLocalClip(captured.detachClip())
-      localPreview = { pixels: captured.pixels, width: 320, height: 180, boxes: captured.boxes, status: captured.status, clipUrl, deferred: deferred && this.options.localPreviewMode() === 'Recorded video' }
+      localPreview = { pixels: captured.pixels, width: FRAME_WIDTH, height: FRAME_HEIGHT, boxes: captured.boxes, status: captured.status, clipUrl, deferred: deferred && this.options.localPreviewMode() === 'Recorded video' }
       this.diag('previewSource', 'Local detection frame')
       if (localPreview.deferred) {
         if (!this.handoff.request(a.key)) {

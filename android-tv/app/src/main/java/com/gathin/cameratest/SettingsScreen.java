@@ -138,6 +138,9 @@ abstract class SettingsScreen extends ActivityScreens {
                     button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Detection mode","localDetectionMode",new String[]{"Basic motion","AI person"}));
                     button("Sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High","Very high"}));
                     if("AI person".equals(alerts.localDetectionMode())){
+                        toggle("Detect people","aiDetectPerson",true,null);
+                        toggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",false,null);
+                        toggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",false,null);
                         button("AI camera quality: "+alerts.prefs.getString("aiQuality","SD"),()->chooseAlertText("AI camera quality","aiQuality",new String[]{"SD","HD"}));
                         toggle("Automatic night vision enhancement","aiNight",false,null);
                         button("AI confirmation: "+alerts.prefs.getString("aiConfirmMode","Balanced"),()->chooseAlertText("AI confirmation","aiConfirmMode",new String[]{"Responsive","Balanced","Strict"}));

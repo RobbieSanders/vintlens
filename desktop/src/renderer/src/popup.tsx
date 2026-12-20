@@ -82,6 +82,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
   useEffect(() => {
     const local = payload.local, c = canvasRef.current
     if (!local || !c) return
+    if (c.width !== local.width || c.height !== local.height) { c.width = local.width; c.height = local.height }
     const ctx = c.getContext('2d')!
     const img = ctx.createImageData(local.width, local.height)
     for (let i = 0, j = 0; i < local.pixels.length; i += 3, j += 4) { img.data[j] = local.pixels[i]; img.data[j + 1] = local.pixels[i + 1]; img.data[j + 2] = local.pixels[i + 2]; img.data[j + 3] = 255 }
@@ -272,7 +273,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       <div className="detail">{payload.title}{'\n'}{payload.camera} · {payload.arm}</div>
       {(payload.previewAllowed || payload.local) && (
         <div className="preview">
-          {payload.local && <canvas ref={canvasRef} width={320} height={180} style={{ visibility: view === 'video' ? 'hidden' : 'visible' }} />}
+          {payload.local && <canvas ref={canvasRef} width={payload.local.width} height={payload.local.height} style={{ visibility: view === 'video' ? 'hidden' : 'visible' }} />}
           <video ref={videoRef} muted playsInline style={{ visibility: view === 'video' ? 'visible' : 'hidden' }} />
           <canvas ref={liveCanvasRef} style={{ visibility: view === 'raw' ? 'visible' : 'hidden' }} />
           {image && view === 'image' && <img src={image} alt="Event snapshot" />}

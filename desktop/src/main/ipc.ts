@@ -19,7 +19,7 @@ import type { LiveStreamHub } from './media/liveStreams'
 import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatus } from './media/ffmpeg'
 import { checkHdStream, type HdCheck } from './media/hdCheck'
 import type { MediaRegistry } from './media/registry'
-import { TimeShiftRecorder } from './media/timeShift'
+import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder } from './media/timeShift'
 import { clearTestSample, testSample } from './motion/monitor'
 import * as Recordings from './recordings'
 import type { AppSession } from './session'
@@ -533,7 +533,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('motion:sample', () => {
     if (!access.motionTestActive()) return null
     const sample = testSample(vault.sessionMarker(), access.motionTestActive())
-    return sample ? { width: 320, height: 180, pixels: sample.data, boxes: sample.boxes } : null
+    return sample ? { width: FRAME_WIDTH, height: FRAME_HEIGHT, pixels: sample.data, boxes: sample.boxes } : null
   })
   handle('diag:snapshot', (): DiagnosticsSnapshot => {
     access.requireSettings()

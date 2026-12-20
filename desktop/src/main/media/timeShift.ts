@@ -9,8 +9,8 @@ import type { Stream } from '../core/vivint'
 import { FfmpegProcess, hostOf, isFormatError, markDirect, markLongProbe, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
 
 export const MIN_FREE = 256 * 1024 * 1024
-export const FRAME_WIDTH = 320
-export const FRAME_HEIGHT = 180
+export const FRAME_WIDTH = 640
+export const FRAME_HEIGHT = 360
 const FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 3
 
 export interface LiveFrame { pixels: Uint8Array; receivedAt: number; wallTime: number; sequence: number }

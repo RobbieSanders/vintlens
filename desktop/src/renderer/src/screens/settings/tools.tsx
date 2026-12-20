@@ -63,6 +63,7 @@ export function MotionTest(props: { camera: string; onClose: () => void }): Reac
         if (!open || !c) return
         const ctx = c.getContext('2d')!
         if (!sample) { ctx.clearRect(0, 0, c.width, c.height); return }
+        if (c.width !== sample.width || c.height !== sample.height) { c.width = sample.width; c.height = sample.height }
         const image = ctx.createImageData(sample.width, sample.height)
         for (let i = 0, j = 0; i < sample.pixels.length; i += 3, j += 4) { image.data[j] = sample.pixels[i]; image.data[j + 1] = sample.pixels[i + 1]; image.data[j + 2] = sample.pixels[i + 2]; image.data[j + 3] = 255 }
         ctx.putImageData(image, 0, 0)
@@ -77,7 +78,7 @@ export function MotionTest(props: { camera: string; onClose: () => void }): Reac
   return (
     <Dialog title={`Local detection test · ${props.camera}`} onClose={props.onClose} wide>
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <canvas ref={canvas} className="sample" width={320} height={180} aria-label="Latest locally analyzed camera sample with detection boxes" />
+      <canvas ref={canvas} className="sample" width={640} height={360} aria-label="Latest locally analyzed camera sample with detection boxes" />
       <div className="meter"><div style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
       <pre>{details}</pre>
       <Hint>Keep this window open and in front while testing. Test mode does not send notifications.</Hint>

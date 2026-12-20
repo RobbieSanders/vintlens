@@ -8,14 +8,15 @@ export function priority(kind: string | null, arm: string | null): number {
     if (kind === 'Doorbell pressed') return 4
     if (kind === 'Person lingering') return 3
     if (kind === 'Person seen') return 2
+    if (kind === 'Vehicle seen' || kind === 'Animal seen') return 1
   } else if (arm === 'Armed Stay') {
     if (kind === 'Person lingering') return 4
     if (kind === 'Doorbell pressed') return 3
-    if (kind === 'Person seen') return 2
+    if (kind === 'Person seen' || kind === 'Vehicle seen' || kind === 'Animal seen') return 2
   } else if (arm === 'Armed Away') {
     if (kind === 'Person lingering') return 4
     if (kind === 'Person seen') return 3
-    if (kind === 'Doorbell pressed') return 2
+    if (kind === 'Doorbell pressed' || kind === 'Vehicle seen' || kind === 'Animal seen') return 2
   } else return 0
   if (kind === 'Motion detected') return 1
   return 0

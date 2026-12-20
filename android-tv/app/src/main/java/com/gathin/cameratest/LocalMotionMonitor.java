@@ -135,8 +135,10 @@ final class LocalMotionMonitor implements AutoCloseable {
         String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality","SD"))?"HD":"SD";
         boolean night=options.get("aiNight",false);String zone=options.prefs.getString("aiZone","Full frame");
         String confirmation=options.prefs.getString("aiConfirmMode","Balanced"),framing=options.prefs.getString("aiFraming","Full view");
+        boolean detectPerson=options.get("aiDetectPerson",true),detectVehicle=options.get("aiDetectVehicle",false),detectAnimal=options.get("aiDetectAnimal",false);
+        if(!detectPerson&&!detectVehicle&&!detectAnimal)detectPerson=true;
         boolean wantLive=options.liveDetectionEngine();
-        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+options.prefs.getString("localMotionSensitivity","Normal")+":"+wantLive+":"+options.localPreviewMode();
+        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+detectPerson+":"+detectVehicle+":"+detectAnimal+":"+options.prefs.getString("localMotionSensitivity","Normal")+":"+wantLive+":"+options.localPreviewMode();
         if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest||!config.equals(previousAiConfig)){
             if(!config.equals(previousAiConfig)||!mode.equals(previousMode)||!identity.equals(presenceKey)){hdFallback=false;liveFallback=false;liveRecordFailed=false;retryAt=0;pause("Detection settings changed");diagnostics.edit().putString("liveFallback54","None").apply();}
             presence.reset();tracking.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;previousAiConfig=config;lastAlert=0;lastInferenceAt=0;
@@ -233,7 +235,7 @@ final class LocalMotionMonitor implements AutoCloseable {
                     long inferenceStart=SystemClock.elapsedRealtime();
                     if(!usingLive&&lastInferenceAt!=0&&inferenceStart-lastInferenceAt<500L)continue;
                     lastInferenceAt=inferenceStart;
-                    PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone,framing);
+                    PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone,framing,detectPerson,detectVehicle,detectAnimal);
                     ArrayList<PersonValidation.Box> candidates=new ArrayList<>();
                     for(PersonDetector.Box b:result.boxes)candidates.add(new PersonValidation.Box(b.bounds.left/WIDTH,b.bounds.top/HEIGHT,b.bounds.right/WIDTH,b.bounds.bottom/HEIGHT,b.confidence));
                     boolean confirmed=tracking.observe(candidates,SystemClock.elapsedRealtime(),confirmation);
@@ -269,7 +271,14 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(!personMode&&lastAlert!=0&&now-lastAlert<60000L){decision("Movement detected · 60-second cooldown");return null;}
         long eventWall=usingLive&&liveFrame!=null?liveFrame.wallTime:wall;
         if(usingLive&&liveFrame!=null)diagnostics.edit().putLong("liveSampleToConfirm54",Math.max(0,SystemClock.elapsedRealtime()-liveFrame.receivedAt)).apply();
-        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?"Person seen":"Motion detected",arm,eventWall);
+        String aiKind="Person seen";
+        if(triggerResult!=null&&!triggerResult.boxes.isEmpty()){
+            PersonDetector.Box top=triggerResult.boxes.get(0);
+            for(PersonDetector.Box b:triggerResult.boxes)if(b.confidence>top.confidence)top=b;
+            if("vehicle".equals(top.label))aiKind="Vehicle seen";
+            else if("animal".equals(top.label))aiKind="Animal seen";
+        }
+        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?aiKind:"Motion detected",arm,eventWall);
         if(!options.localMotionMatches(event,marker)){decision("Detection · Notification preferences blocked alert");return null;}
         if(triggerFrame!=null&&!"Text only".equals(options.localPreviewMode())&&!MainActivity.visible&&!options.get("lowMemory",false)&&current(marker,key)){
             try{
