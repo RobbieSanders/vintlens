@@ -127,10 +127,19 @@ async function infer(request: Request): Promise<unknown> {
   }
 }
 
+// Serialize requests so the shared `input` tensor buffer and ONNX session are never accessed
+// concurrently by multiple cameras.
+let queue: Promise<void> = Promise.resolve()
+
 port.on('message', ({ data }) => {
   if (data.modelPath) modelPath = data.modelPath
-  infer(data).then(result => port.postMessage({ id: data.id, result }), error => {
-    session = null
-    port.postMessage({ id: data.id, error: 'Interpreter: ' + (error instanceof Error ? error.message : 'Error').slice(0, 120) })
+  queue = queue.then(async () => {
+    try {
+      const result = await infer(data)
+      port.postMessage({ id: data.id, result })
+    } catch (error) {
+      session = null
+      port.postMessage({ id: data.id, error: 'Interpreter: ' + (error instanceof Error ? error.message : 'Error').slice(0, 120) })
+    }
   })
 })

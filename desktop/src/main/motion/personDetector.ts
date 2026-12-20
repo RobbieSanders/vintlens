@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, utilityProcess, type UtilityProcess } from 'electron'
+import { Mutex } from '../core/mutex'
 import type { Box } from './logic'
 import type { DetectionLabel } from './yolox'
 
@@ -26,6 +27,7 @@ export class PersonDetector {
   private closed = false
   private nextId = 1
   private sentModel = false
+  private readonly mutex = new Mutex()
   private pending = new Map<number, { resolve: (r: DetectionResult) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
 
   constructor() {
@@ -52,13 +54,15 @@ export class PersonDetector {
   }
 
   detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person'], gpu = false): Promise<DetectionResult> {
-    if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 15000)
-      this.pending.set(id, { resolve, reject, timer })
-      this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing, classes, gpu })
-      this.sentModel = true
+    return this.mutex.run(() => {
+      if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
+      const id = this.nextId++
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 15000)
+        this.pending.set(id, { resolve, reject, timer })
+        this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing, classes, gpu })
+        this.sentModel = true
+      })
     })
   }
 
