@@ -133,7 +133,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         String mode=options.localDetectionMode();boolean personMode="AI person".equals(mode);
         String identity=marker+":"+key;
         String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality","SD"))?"HD":"SD";
-        boolean night=options.get("aiNight",false);String zone=options.prefs.getString("aiZone","Full frame");
+        boolean night=options.get("aiNight",false);String zone=options.aiZoneFor(key);
         String confirmation=options.prefs.getString("aiConfirmMode","Balanced"),framing=options.prefs.getString("aiFraming","Full view");
         boolean detectPerson=options.get("aiDetectPerson",true),detectVehicle=options.get("aiDetectVehicle",false),detectAnimal=options.get("aiDetectAnimal",false);
         if(!detectPerson&&!detectVehicle&&!detectAnimal)detectPerson=true;
@@ -241,8 +241,15 @@ final class LocalMotionMonitor implements AutoCloseable {
                     ArrayList<PersonValidation.Box> candidates=new ArrayList<>();
                     for(PersonDetector.Box b:result.boxes)candidates.add(new PersonValidation.Box(b.bounds.left/WIDTH,b.bounds.top/HEIGHT,b.bounds.right/WIDTH,b.bounds.bottom/HEIGHT,b.confidence));
                     boolean confirmed=tracking.observe(candidates,SystemClock.elapsedRealtime(),confirmation);
-                    diagnostics.edit().putInt("aiConfirm52",tracking.streak()).putInt("aiRequired53",PersonValidation.Tracker.required(confirmation)).putLong("aiRejected52",diagnostics.getLong("aiRejected52",0)+result.rejected).putString("aiValidation52",confirmed?"Person confirmed":!candidates.isEmpty()?"Candidate "+tracking.streak()+"/"+PersonValidation.Tracker.required(confirmation)+" · "+result.validation:result.validation).putString("aiNightState52",result.nightState+" · "+framing).apply();
-                    if(!MainActivity.visible)decision(confirmed?"Person confirmed":result.validation+" · "+tracking.streak()+"/"+PersonValidation.Tracker.required(confirmation));
+                    String topLabel="person";
+                    if(!result.boxes.isEmpty()){
+                        PersonDetector.Box topBox=result.boxes.get(0);
+                        for(PersonDetector.Box bx:result.boxes)if(bx.confidence>topBox.confidence)topBox=bx;
+                        topLabel=topBox.label;
+                    }
+                    String confirmedName="vehicle".equals(topLabel)?"Vehicle":"animal".equals(topLabel)?"Animal":"Person";
+                    diagnostics.edit().putInt("aiConfirm52",tracking.streak()).putInt("aiRequired53",PersonValidation.Tracker.required(confirmation)).putLong("aiRejected52",diagnostics.getLong("aiRejected52",0)+result.rejected).putString("aiValidation52",confirmed?confirmedName+" confirmed":!candidates.isEmpty()?"Candidate "+tracking.streak()+"/"+PersonValidation.Tracker.required(confirmation)+" · "+result.validation:result.validation).putString("aiNightState52",result.nightState+" · "+framing).apply();
+                    if(!MainActivity.visible)decision(confirmed?confirmedName+" confirmed":result.validation+" · "+tracking.streak()+"/"+PersonValidation.Tracker.required(confirmation));
                     diagnostics.edit().putString("personRuntimeStatus","AI inference successful · CPU, 1 thread").apply();
                     inference=result.elapsedMs;
                     best=result;display=frame;people=result.boxes.size();
@@ -268,33 +275,46 @@ final class LocalMotionMonitor implements AutoCloseable {
         info.apply();
         if(test&&MainActivity.motionTestActive()&&(usingLive||unique>0||preview==null)){if(personMode&&best!=null)display=best.annotate(display,WIDTH,HEIGHT);preview=new Sample(marker,display);}
         report(usingLive?"Live monitoring "+camera.name+" · "+mode:unique==0?"Repeated image content · Waiting for a changed frame":"Monitoring "+camera.name+" · "+mode+" · "+unique+" unique frame(s)");
-        if(test){if(detected)decision((personMode?"Test person detected":"Test movement detected")+(suppression.isEmpty()?" · Test mode, no popup":" · Normal alerts blocked: "+suppression));return null;}
+        if(test){
+            String testLabel="person";
+            if(best!=null&&!best.boxes.isEmpty()){
+                PersonDetector.Box topBox=best.boxes.get(0);
+                for(PersonDetector.Box bx:best.boxes)if(bx.confidence>topBox.confidence)topBox=bx;
+                testLabel=topBox.label;
+            }
+            if(detected)decision((personMode?"Test "+testLabel+" detected":"Test movement detected")+(suppression.isEmpty()?" · Test mode, no popup":" · Normal alerts blocked: "+suppression));
+            return null;
+        }
         if(!detected)return null;
         if(!personMode&&lastAlert!=0&&now-lastAlert<60000L){decision("Movement detected · 60-second cooldown");return null;}
         long eventWall=usingLive&&liveFrame!=null?liveFrame.wallTime:wall;
         if(usingLive&&liveFrame!=null)diagnostics.edit().putLong("liveSampleToConfirm54",Math.max(0,SystemClock.elapsedRealtime()-liveFrame.receivedAt)).apply();
         String aiKind="Person seen";
+        String aiWord="Person";
         if(triggerResult!=null&&!triggerResult.boxes.isEmpty()){
             PersonDetector.Box top=triggerResult.boxes.get(0);
             for(PersonDetector.Box b:triggerResult.boxes)if(b.confidence>top.confidence)top=b;
-            if("vehicle".equals(top.label))aiKind="Vehicle seen";
-            else if("animal".equals(top.label))aiKind="Animal seen";
+            if("vehicle".equals(top.label)){aiKind="Vehicle seen";aiWord="Vehicle";}
+            else if("animal".equals(top.label)){aiKind="Animal seen";aiWord="Animal";}
         }
         VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?aiKind:"Motion detected",effectiveArm,eventWall);
         if(!options.localMotionMatches(event,marker)){decision("Detection · Notification preferences blocked alert");return null;}
-        if(triggerFrame!=null&&!"Text only".equals(options.localPreviewMode())&&!MainActivity.visible&&!options.get("lowMemory",false)&&current(marker,key)){
+        if(triggerFrame!=null&&!"Text only".equals(options.localPreviewMode())&&!options.get("lowMemory",false)&&current(marker,key)){
             try{
                 int[] image=triggerResult==null?triggerFrame:triggerResult.annotate(triggerFrame,WIDTH,HEIGHT);
                 boolean video="Recorded video".equals(options.localPreviewMode());
+                boolean liveMode="Snapshot + Live video".equals(options.localPreviewMode());
                 if(usingLive){
                     boolean deferred=video&&recorder.recordingEnabled();
-                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,deferred?"Preparing recent recording · Snapshot shown":video?"Live recording unavailable · Snapshot shown":"Detection snapshot");
+                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,deferred?"Preparing recent recording · Snapshot shown":video?"Live recording unavailable · Snapshot shown":liveMode?"Detection snapshot · Connecting live video…":"Detection snapshot");
                     if(deferred){pendingLiveClip=LocalEventPreview.snapshot(event.key,marker,image,"Preparing recent recording");pendingClipDeadline=SystemClock.elapsedRealtime()+6000L;pendingClipWall=eventWall;
                         diagnostics.edit().putString("liveClipStage55","Awaiting popup handoff").putLong("liveClipWait55",0).putLong("liveClipPrepare55",0).putLong("liveClipBytes55",0).putLong("liveClipDuration55",0).putInt("liveClipSegments55",0).putLong("liveClipFirstFrame55",0).apply();}
+                }else if(liveMode){
+                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,"Detection snapshot · Connecting live video…");
                 }else eventPreview=LocalEventPreview.capture(context,event.key,marker,image,latest,recorder.playlist(),video);
             }catch(RuntimeException|LinkageError ignored){}
         }
-        lastAlert=now;decision((personMode?"Person detected":"Movement detected")+" · Submitting local notification");return event;
+        lastAlert=now;decision((personMode?aiWord+" detected":"Movement detected")+" · Submitting local notification");return event;
     }
     private List<int[]> sample(File file){
         List<int[]> frames=decodeSegment(file);

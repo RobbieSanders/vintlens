@@ -48,6 +48,7 @@ abstract class AlertPopup extends Service {
     volatile int previewGeneration;
     java.io.File popupClip;
     LocalEventPreview pendingLocalPreview;
+    org.videolan.libvlc.util.VLCVideoLayout localLiveLayout;
     TextView localClipStatus;
     Button localReplay;
     boolean localFirstFrame;
@@ -118,11 +119,12 @@ abstract class AlertPopup extends Service {
         if(!awake()||!vault.exists())return false;
         SharedPreferences security=getSharedPreferences("view_security",MODE_PRIVATE);
         long grant=vault.rememberedUntil(security.getString("mode","balanced"),security.getInt("hours",168));
-        return grant>System.currentTimeMillis()&&!(security.getBoolean("sleep",false)&&!MainActivity.visible);
+        return grant>System.currentTimeMillis();
     }
     boolean testPreviewAllowed(VivintClient.Alert event){
         boolean test=event!=null&&"test".equals(event.key);
-        return (previewAuthorized()||(test&&MainActivity.visible))&&(!MainActivity.visible||test);
+        boolean local=AlertPreferences.isLocalMotion(event);
+        return (previewAuthorized()||(test&&MainActivity.visible))&&(!MainActivity.visible||test||local);
     }
     void playChime(){
         try{
@@ -151,12 +153,18 @@ abstract class AlertPopup extends Service {
                     chosen=first;
                 }
                 final VivintClient.Stream stream=matches==1?chosen:null;
+                final boolean local=AlertPreferences.isLocalMotion(event);
                 ui.post(()->{
-                    if(generation!=previewGeneration||overlay==null||!testPreviewAllowed(event))return;
+                    if(generation!=previewGeneration||overlay==null||!(local?localImageAllowed(event,vault.sessionMarker()):testPreviewAllowed(event)))return;
                     previewCacheHit=cacheHit;
                     previewLookupMs=SystemClock.elapsedRealtime()-previewRequestedAt;
                     diagnostics().edit().putString("previewLookup",(cacheHit?"Memory cache hit":"Camera lookup (cache miss or queued refresh)")+" · "+previewLookupMs+" ms").apply();
-                    if(stream==null){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","No unique compatible stream").apply();return;}
+                    if(stream==null){
+                        finishPreviewLoading();
+                        if(local){if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);if(state!=null)state.setText("Detection snapshot · Live video unavailable");}
+                        else if(state!=null)state.setText("Preview unavailable");
+                        diagnostics().edit().putString("previewState","No unique compatible stream").apply();return;
+                    }
                     try{
                         int cacheMs=options.fastPreviewBuffer()?350:500;
                         ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching="+cacheMs,"--no-video-title-show"));
@@ -173,8 +181,13 @@ abstract class AlertPopup extends Service {
                             int count=type==org.videolan.libvlc.MediaPlayer.Event.Vout?e.getVoutCount():0;
                             ui.post(()->{
                                 if(generation!=previewGeneration)return;
-                                if(count>0){previewOutput=true;state.setText("Connecting video…");diagnostics().edit().putString("previewState","Video output reported; waiting for frames").apply();}
-                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){vault.invalidateCameraInventory();stopPreview();state.setText("Preview unavailable · Open camera to retry");diagnostics().edit().putString("previewState","Player ended or reported error").apply();}
+                                if(count>0){previewOutput=true;if(state!=null)state.setText(local?"Detection snapshot · Connecting live video…":"Connecting video…");diagnostics().edit().putString("previewState","Video output reported; waiting for frames").apply();}
+                                if(type==org.videolan.libvlc.MediaPlayer.Event.EncounteredError||type==org.videolan.libvlc.MediaPlayer.Event.EndReached){
+                                    vault.invalidateCameraInventory();
+                                    if(local){stopVlcOnly();if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);if(state!=null)state.setText("Detection snapshot · Live video unavailable");}
+                                    else{stopPreview();if(state!=null)state.setText("Preview unavailable · Open camera to retry");}
+                                    diagnostics().edit().putString("previewState","Player ended or reported error").apply();
+                                }
                             });
                         });
                         previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;previewFallbackReported=false;
@@ -183,21 +196,26 @@ abstract class AlertPopup extends Service {
                         previewPlayer.play();
                         previewTimeout=()->{
                             if(generation==previewGeneration&&!previewOutput){
-                                stopPreview();state.setText("Preview unavailable · Open camera to retry");
+                                if(local){stopVlcOnly();if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);if(state!=null)state.setText("Detection snapshot · Live video unavailable");}
+                                else{stopPreview();if(state!=null)state.setText("Preview unavailable · Open camera to retry");}
                                 diagnostics().edit().putString("previewState","Video output startup timed out").apply();
                             }
                         };
                         ui.postDelayed(previewTimeout,20000L);
                         previewGuard=new Runnable(){public void run(){
                             if(generation!=previewGeneration)return;
-                            if(!testPreviewAllowed(event)||!options.previewEnabled()){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
+                            boolean allowed=local?localImageAllowed(event,vault.sessionMarker()):(testPreviewAllowed(event)&&options.previewEnabled());
+                            if(!allowed){stopPreview();if(state!=null)state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
                             updatePreviewProgress(event,state);
                             ui.postDelayed(this,1000);
                         }};
                         ui.postDelayed(previewGuard,1000);
-                    }catch(RuntimeException|LinkageError e){stopPreview();state.setText("Preview unavailable");}
+                    }catch(RuntimeException|LinkageError e){
+                        if(local){stopVlcOnly();if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);if(state!=null)state.setText("Detection snapshot · Live video unavailable");}
+                        else{stopPreview();if(state!=null)state.setText("Preview unavailable");}
+                    }
                 });
-            }catch(Exception e){ui.post(()->{if(generation==previewGeneration){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","Camera discovery failed").apply();}});}
+            }catch(Exception e){ui.post(()->{if(generation==previewGeneration){finishPreviewLoading();if(AlertPreferences.isLocalMotion(event)){if(popupImage!=null)popupImage.setVisibility(View.VISIBLE);if(state!=null)state.setText("Detection snapshot · Live video unavailable");}else if(state!=null)state.setText("Preview unavailable");diagnostics().edit().putString("previewState","Camera discovery failed").apply();}});}
         });
     }
     void startHistoricalPreview(VivintClient.Alert event,org.videolan.libvlc.util.VLCVideoLayout layout,TextView state){
@@ -340,21 +358,21 @@ abstract class AlertPopup extends Service {
             previewReadySince=0;
             state.setText("Preview buffering…");
         }
-        if(previewReadySince>0){finishPreviewLoading();state.setText("Live preview · Muted");}
+        if(previewReadySince>0){
+            finishPreviewLoading();
+            if(AlertPreferences.isLocalMotion(event)&&popupImage!=null)popupImage.setVisibility(View.INVISIBLE);
+            if(state!=null)state.setText("Live preview · Muted");
+        }
         else if(previewOutput&&now-previewPlayerAt>=10000L){
-            finishPreviewLoading();state.setText("Preview connected · Muted");
+            finishPreviewLoading();
+            if(AlertPreferences.isLocalMotion(event)&&popupImage!=null)popupImage.setVisibility(View.INVISIBLE);
+            if(state!=null)state.setText("Preview connected · Muted");
             if(!previewFallbackReported){previewFallbackReported=true;diagnostics().edit().putString("previewState","Video output reported; displayed frames not confirmed · "+(now-previewRequestedAt)+" ms").apply();}
         }
     }
 
     void finishPreviewLoading(){if(previewLoading!=null)previewLoading.setVisibility(View.GONE);}
-    void stopPreview(){
-        previewGeneration++;
-        finishPreviewLoading();
-        if(popupStream!=null){androidx.media3.exoplayer.ExoPlayer old=popupStream;popupStream=null;try{old.release();}catch(RuntimeException ignored){}}
-        if(popupStreamFrame!=null)popupStreamFrame.setVisibility(View.GONE);
-        if(historicalGuard!=null){ui.removeCallbacks(historicalGuard);historicalGuard=null;}
-        if(popupImage!=null){popupImage.setImageDrawable(null);popupImage.setVisibility(View.GONE);}
+    void stopVlcOnly(){
         previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;
         if(previewTimeout!=null){ui.removeCallbacks(previewTimeout);previewTimeout=null;}
         if(previewGuard!=null){ui.removeCallbacks(previewGuard);previewGuard=null;}
@@ -365,6 +383,16 @@ abstract class AlertPopup extends Service {
         }
         if(previewMedia!=null){try{previewMedia.release();}catch(RuntimeException ignored){}previewMedia=null;}
         if(previewVlc!=null){try{previewVlc.release();}catch(RuntimeException ignored){}previewVlc=null;}
+    }
+    void stopPreview(){
+        previewGeneration++;
+        finishPreviewLoading();
+        if(popupStream!=null){androidx.media3.exoplayer.ExoPlayer old=popupStream;popupStream=null;try{old.release();}catch(RuntimeException ignored){}}
+        if(popupStreamFrame!=null)popupStreamFrame.setVisibility(View.GONE);
+        if(historicalGuard!=null){ui.removeCallbacks(historicalGuard);historicalGuard=null;}
+        if(popupImage!=null){popupImage.setImageDrawable(null);popupImage.setVisibility(View.GONE);}
+        stopVlcOnly();
+        localLiveLayout=null;
         if(popupClip!=null){LocalEventPreview.deleteClip(popupClip);popupClip=null;}
         if(localReplay!=null)localReplay.setVisibility(View.GONE);
         localReplay=null;localClipStatus=null;localFirstFrame=false;
@@ -372,7 +400,7 @@ abstract class AlertPopup extends Service {
         if(localPopupBitmap!=null){localPopupBitmap.recycle();localPopupBitmap=null;}
     }
     boolean localImageAllowed(VivintClient.Alert event,String marker){
-        return running&&!MainActivity.visible&&previewAuthorized()&&!options.get("lowMemory",false)&&!marker.isEmpty()&&marker.equals(vault.sessionMarker())&&options.localMotionMatches(event,marker)&&!"Text only".equals(options.localPreviewMode());
+        return running&&previewAuthorized()&&!options.get("lowMemory",false)&&!marker.isEmpty()&&marker.equals(vault.sessionMarker())&&options.localMotionMatches(event,marker)&&!"Text only".equals(options.localPreviewMode());
     }
     void attachLocalPreview(LinearLayout box,VivintClient.Alert event,int width){
         LocalEventPreview captured=pendingLocalPreview;
@@ -382,7 +410,11 @@ abstract class AlertPopup extends Service {
         localPopupBitmap=android.graphics.Bitmap.createBitmap(captured.pixels,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);
         popupImage=new ImageView(this);popupImage.setScaleType(ImageView.ScaleType.FIT_CENTER);popupImage.setImageBitmap(localPopupBitmap);
         boolean deferred=captured.status.startsWith("Preparing recent recording");
-        if("Recorded video".equals(options.localPreviewMode())&&(captured.clip!=null||deferred)){
+        if("Snapshot + Live video".equals(options.localPreviewMode())){
+            localLiveLayout=new org.videolan.libvlc.util.VLCVideoLayout(this);
+            localLiveLayout.setFocusable(false);
+            frame.addView(localLiveLayout,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        }else if("Recorded video".equals(options.localPreviewMode())&&(captured.clip!=null||deferred)){
             popupStreamFrame=new androidx.media3.ui.AspectRatioFrameLayout(this);popupStreamFrame.setAspectRatio(16f/9f);popupStreamFrame.setFocusable(false);popupStreamFrame.setVisibility(View.INVISIBLE);
             popupTexture=new TextureView(this);popupTexture.setFocusable(false);popupStreamFrame.addView(popupTexture,new FrameLayout.LayoutParams(-1,-1));frame.addView(popupStreamFrame,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
             popupClip=captured.detachClip();
@@ -404,13 +436,19 @@ abstract class AlertPopup extends Service {
     @androidx.media3.common.util.UnstableApi
     void startLocalPreview(VivintClient.Alert event){
         LocalEventPreview captured=pendingLocalPreview;if(captured==null)return;
-        final String marker=captured.session;final int generation=++previewGeneration;
+        final String marker=captured.session;
         if(!localImageAllowed(event,marker)){stopPreview();return;}
+        diagnostics().edit().putString("previewSource","Local detection frame").apply();
+        if("Snapshot + Live video".equals(options.localPreviewMode())&&localLiveLayout!=null){
+            localStatus("Detection snapshot · Connecting live video…");
+            startPreview(event,localLiveLayout,localClipStatus);
+            return;
+        }
+        final int generation=++previewGeneration;
         historicalGuard=new Runnable(){public void run(){
             if(generation!=previewGeneration)return;
             if(!localImageAllowed(event,marker)){stopPreview();return;}ui.postDelayed(this,500L);
         }};ui.postDelayed(historicalGuard,500L);
-        diagnostics().edit().putString("previewSource","Local detection frame").apply();
         if(popupClip==null||popupTexture==null){
             if(captured.status.startsWith("Preparing recent recording")){
                 if(popupTexture==null||!localClipHandoff.request(event.key)){

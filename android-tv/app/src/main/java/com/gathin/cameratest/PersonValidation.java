@@ -20,9 +20,7 @@ final class PersonValidation {
         if(w<.015f||h<.03f)return "Rejected tiny box";
         float maxAspect="vehicle".equals(label)||"animal".equals(label)?3.6f:1.8f;
         if(w*320f/(h*180f)>maxAspect)return "Rejected wide box";
-        float cy=(clip(b.top)+clip(b.bottom))/2;
-        float cutoff="Ignore top 35%".equals(zone)?.35f:"Ignore top 20%".equals(zone)?.20f:0f;
-        if(cy<cutoff)return "Outside detection area";
+        if(!DetectionZones.allows(b.left,b.top,b.right,b.bottom,zone))return "Outside detection area";
         return null;
     }
     static boolean related(Box a,Box b){
@@ -92,7 +90,12 @@ final class PersonValidation {
         int low=0,high=255,sum=0;
         while(low<255&&(sum+=histogram[low])<Math.max(1,n/20))low++;
         sum=0;while(high>0&&(sum+=histogram[high])<Math.max(1,n/20))high--;
-        float gain=Math.min(1.18f,Math.max(1f,210f/Math.max(1,high-low)));
+        int span=Math.max(1,high-low);
+        int[] lut=new int[256];
+        for(int i=0;i<256;i++){
+            double norm=Math.max(0.0,Math.min(1.0,(i-low)/(double)span));
+            lut[i]=Math.max(0,Math.min(255,(int)Math.round(Math.pow(norm,0.72)*255.0)));
+        }
         int[] gray=new int[pixels.length],out=new int[pixels.length];
         for(int i=0;i<gray.length;i++)gray[i]=lum(pixels[i]);
         for(int y=0;y<height;y++)for(int x=0;x<width;x++){
@@ -101,7 +104,7 @@ final class PersonValidation {
             if(x+1<width&&Math.abs(gray[i+1]-v)<=18){total+=gray[i+1];weight++;}
             if(y>0&&Math.abs(gray[i-width]-v)<=18){total+=gray[i-width];weight++;}
             if(y+1<height&&Math.abs(gray[i+width]-v)<=18){total+=gray[i+width];weight++;}
-            int value=Math.max(0,Math.min(255,Math.round((total/(float)weight-128)*gain+128)));
+            int value=lut[Math.max(0,Math.min(255,Math.round(total/(float)weight)))];
             out[i]=0xff000000|(value<<16)|(value<<8)|value;
         }
         return new Enhancement(out,true);

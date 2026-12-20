@@ -51,14 +51,24 @@ final class AlertPreferences {
         return get("quietEnabled",false)&&AlertExtras.quiet(c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE),quietStart(),quietEnd());
     }
     boolean localDetectionEnabled(){return get("localDetectionEnabled",true);}
-    int localQuietStart(){return prefs.getInt("localQuietStart",22*60);}
-    int localQuietEnd(){return prefs.getInt("localQuietEnd",7*60);}
-    boolean localQuietNow(){
-        java.util.Calendar now=java.util.Calendar.getInstance();
-        return get("localQuietEnabled",false)&&AlertExtras.quiet(now.get(java.util.Calendar.HOUR_OF_DAY)*60+now.get(java.util.Calendar.MINUTE),localQuietStart(),localQuietEnd());
-    }
+    boolean localQuietNow(){return false;}
     boolean liveDetectionEngine(){return "Live".equals(prefs.getString("detectionEngine","Buffered"));}
-    String localPreviewMode(){String p=prefs.getString("localPreview","Snapshot");return "Recorded video".equals(p)||"Text only".equals(p)?p:"Snapshot";}
+    String localPreviewMode(){
+        String p=prefs.getString("localPreview","Snapshot + Live video");
+        return "Snapshot + Live video".equals(p)||"Snapshot".equals(p)||"Recorded video".equals(p)||"Text only".equals(p)?p:"Snapshot + Live video";
+    }
+    String aiZoneFor(String cameraKey){
+        if(cameraKey!=null&&!cameraKey.isEmpty()){
+            String custom=prefs.getString("aiZone:"+cameraKey,null);
+            if(custom!=null&&!custom.isEmpty())return custom;
+        }
+        return prefs.getString("aiZone","Full frame");
+    }
+    void setAiZoneFor(String cameraKey,String value){
+        SharedPreferences.Editor e=prefs.edit().putString("aiZone",value);
+        if(cameraKey!=null&&!cameraKey.isEmpty())e.putString("aiZone:"+cameraKey,value);
+        e.apply();
+    }
     String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode","Basic motion"))?"AI person":"Basic motion";}
     static boolean isLocalMotion(VivintClient.Alert a){return a!=null&&a.key.contains(":local-motion:");}
     String localMotionCamera(String session){

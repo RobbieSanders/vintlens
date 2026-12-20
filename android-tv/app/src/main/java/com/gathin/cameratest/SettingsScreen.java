@@ -40,8 +40,9 @@ abstract class SettingsScreen extends ActivityScreens {
         LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(dp(180),-1);np.rightMargin=dp(12);shell.addView(nav,np);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);shell.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(12),dp(5),dp(12),dp(8));content.setBackground(glass());scroll.addView(content);
+        if("Local detection".equals(settingsCategory))settingsCategory="AI camera settings";
         Button chosen=null;
-        for(String category:new String[]{"Cameras","Playback","Security","Notifications","Local detection","Popups","Diagnostics","Account"}){
+        for(String category:new String[]{"Cameras","Playback","Security","Notifications","AI camera settings","Popups","Diagnostics","Account"}){
             Button b=makeButton((settingsCategory.equals(category)?"●  ":"")+category,()->{settingsCategory=category;showSettings();});
             b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(37));bp.bottomMargin=dp(3);nav.addView(b,bp);
             if(settingsCategory.equals(category))chosen=b;
@@ -124,44 +125,42 @@ abstract class SettingsScreen extends ActivityScreens {
                 toggle("Allow highest-priority alerts","quietOverride",false,null);
                 root=notificationContent;schedule.setVisibility(quiet.isChecked()?View.VISIBLE:View.GONE);
                 quiet.setOnCheckedChangeListener((v,on)->{alerts.put("quietEnabled",on);schedule.setVisibility(on?View.VISIBLE:View.GONE);});
+                section("Local AI detection zone (this TV only)");
+                button("Edit AI zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(alerts.localMotionCamera(vault.sessionMarker()))),this::showZoneEditor);
+                button("Open AI camera settings",()->{settingsCategory="AI camera settings";showSettings();});
+                root.addView(text("Zones apply only to VintLens’s on-device AI on this TV and do not change your Vivint app settings.",13,MUTED));
                 section("Manage alerts");
                 button("Notification history",this::showAlertHistory);
                 button("Popup appearance & tests",()->{settingsCategory="Popups";showSettings();});
                 break;
-            case "Local detection":
-                section("Monitoring");
-                toggle("Enable local detection","localDetectionEnabled",true,this::showSettings);
+            case "AI camera settings":
+                section("On-device AI & detection zones (this TV only)");
+                root.addView(text("These settings and zones control VintLens’s offline AI on this TV — they do not modify your Vivint app settings.",13,MUTED));
+                toggle("Enable local AI & motion detection","localDetectionEnabled",true,this::showSettings);
                 button("Camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
                 if(alerts.localDetectionEnabled()){
                     button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine",new String[]{"Live","Buffered"}));
-                    root.addView(text("Live (experimental) analyzes fresh frames without waiting for recording. Buffered is the compatibility engine. Live falls back if the video path fails and pauses when Android reports low memory.",13,MUTED));
+                    root.addView(text("Live analyzes fresh frames without waiting for recording. Buffered is the compatibility engine. Live falls back if the video path fails and pauses when Android reports low memory.",13,MUTED));
                     button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Detection mode","localDetectionMode",new String[]{"Basic motion","AI person"}));
                     button("Sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High","Very high"}));
                     if("AI person".equals(alerts.localDetectionMode())){
                         toggle("Detect people","aiDetectPerson",true,null);
                         toggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",false,null);
                         toggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",false,null);
+                        button("Edit AI detection zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(alerts.localMotionCamera(vault.sessionMarker()))),this::showZoneEditor);
                         button("AI camera quality: "+alerts.prefs.getString("aiQuality","SD"),()->chooseAlertText("AI camera quality","aiQuality",new String[]{"SD","HD"}));
                         toggle("Automatic night vision enhancement","aiNight",false,null);
                         button("AI confirmation: "+alerts.prefs.getString("aiConfirmMode","Balanced"),()->chooseAlertText("AI confirmation","aiConfirmMode",new String[]{"Responsive","Balanced","Strict"}));
                         button("AI framing: "+alerts.prefs.getString("aiFraming","Full view"),()->chooseAlertText("AI framing","aiFraming",new String[]{"Full view","Center zoom"}));
-                        button("Detection area: "+alerts.prefs.getString("aiZone","Full frame"),()->chooseAlertText("Detection area","aiZone",new String[]{"Full frame","Ignore top 20%","Ignore top 35%"}));
-                        root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. Center zoom analyzes the center only, not the edges. SD is recommended for older TVs.",13,MUTED));
+                        root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. SD is recommended for older TVs.",13,MUTED));
                     }
                     button("Live detection test",this::showLocalMotionTest);
                     button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
-                    section("Local event preview");
-                    button("Preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview",new String[]{"Snapshot","Recorded video","Text only"}));
-                    root.addView(text("Snapshot shows the detection frame immediately. With Live, Recorded video prepares recent footage after the alert, then offers replay if available. With Buffered, it uses completed footage. No additional monitoring camera connection.",13,MUTED));
+                    section("Alerts & popup preview");
+                    button("Popup preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview",new String[]{"Snapshot + Live video","Snapshot","Recorded video","Text only"}));
+                    root.addView(text("Snapshot + Live video shows the AI detection frame immediately, then transitions smoothly into live video. Local AI automatically follows Quiet hours and Do Not Disturb under Notifications.",13,MUTED));
+                    toggle("Alert always (even when Disarmed)","localAlwaysAlert",false,null);
                 }
-                section("Pause schedule");
-                toggle("Alert always (even when Disarmed)","localAlwaysAlert",false,null);
-                toggle("Pause local detection during scheduled hours","localQuietEnabled",false,this::showSettings);
-                if(alerts.get("localQuietEnabled",false)){
-                    button("Pause at "+minuteLabel(alerts.localQuietStart()),()->chooseLocalQuietTime(true));
-                    button("Resume at "+minuteLabel(alerts.localQuietEnd()),()->chooseLocalQuietTime(false));
-                }
-                root.addView(text("Turning detection off or scheduling a pause stops local camera analysis without changing Vivint alerts. Your camera selection is saved. Normal alerts still follow notification and PIN settings.",13,MUTED));
                 break;
             case "Popups":
                 section("Appearance & controls");
@@ -323,7 +322,8 @@ abstract class SettingsScreen extends ActivityScreens {
         showSettings();
     }
     void renderAbout(){
-        root.addView(text("VintLens · Version 0.56.4",22,WHITE));
+        String ver=appVersion();
+        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.57.2":ver),22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -467,13 +467,167 @@ abstract class SettingsScreen extends ActivityScreens {
             .setNegativeButton("Cancel",null).show();
     }
     String minuteLabel(int minute){return String.format(java.util.Locale.US,"%02d:%02d",minute/60,minute%60);}
-    void chooseLocalQuietTime(boolean start){
+    void showZoneEditor(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        int value=start?alerts.localQuietStart():alerts.localQuietEnd();
-        protectedDialog=new android.app.TimePickerDialog(this,(view,h,m)->{
-            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.setMinute(start?"localQuietStart":"localQuietEnd",h*60+m);showSettings();}
-        },value/60,value%60,true);
-        protectedDialog.show();
+        final String marker=vault.sessionMarker();
+        final String camKey=alerts.localMotionCamera(marker);
+        final String camName=localMotionLabel();
+        final DetectionZones.Zone initial=DetectionZones.parse(alerts.aiZoneFor(camKey));
+        final String[] mode={"include".equals(initial.mode)?"include":"exclude"};
+        final boolean[][] grid=DetectionZones.toGrid(initial);
+        final int[] cursor={0,0};
+        final android.graphics.Bitmap[] frameBmp={null};
+        closeProtectedDialog();
+
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16),dp(10),dp(16),dp(10));
+        TextView help=text("D-pad arrows move the yellow square. Press OK to toggle cells. Press Down from the bottom row for buttons. Applies to VintLens local AI only.",13,MUTED);
+        panel.addView(help);
+        final TextView summaryView=text("",14,ACCENT);
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,-2);sp.topMargin=dp(4);sp.bottomMargin=dp(6);
+        panel.addView(summaryView,sp);
+
+        final android.graphics.Paint pFill=new android.graphics.Paint();pFill.setStyle(android.graphics.Paint.Style.FILL);
+        final android.graphics.Paint pBorder=new android.graphics.Paint();pBorder.setStyle(android.graphics.Paint.Style.STROKE);pBorder.setStrokeWidth(dp(2));
+        final android.graphics.Paint pGrid=new android.graphics.Paint();pGrid.setStyle(android.graphics.Paint.Style.STROKE);pGrid.setColor(0x55ffffff);pGrid.setStrokeWidth(1f);
+        final android.graphics.Paint pCursor=new android.graphics.Paint();pCursor.setStyle(android.graphics.Paint.Style.STROKE);pCursor.setColor(0xffffd166);pCursor.setStrokeWidth(dp(3));
+        final android.graphics.Paint pText=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);pText.setColor(0xffa8bdd0);pText.setTextSize(dp(13));pText.setTextAlign(android.graphics.Paint.Align.CENTER);
+
+        final Runnable[] refreshSummary=new Runnable[1];
+        final View gridView=new View(this){
+            @Override protected void onDraw(android.graphics.Canvas canvas){
+                super.onDraw(canvas);
+                int w=getWidth(),h=getHeight();
+                if(w<=0||h<=0)return;
+                canvas.drawColor(0xff0f172a);
+                android.graphics.Bitmap bmp=frameBmp[0];
+                if(bmp!=null&&!bmp.isRecycled()){
+                    canvas.drawBitmap(bmp,null,new android.graphics.Rect(0,0,w,h),null);
+                }else{
+                    canvas.drawText(camKey.isEmpty()?"Select an AI camera first to preview live image":"Waiting for camera frame… (you can select cells now)",w/2f,h/2f,pText);
+                }
+                float cw=w/(float)DetectionZones.COLS,ch=h/(float)DetectionZones.ROWS;
+                boolean inc="include".equals(mode[0]);
+                pFill.setColor(inc?0x554ade80:0x66f87171);
+                pBorder.setColor(inc?0xff4ade80:0xfff87171);
+                for(int r=0;r<DetectionZones.ROWS;r++){
+                    for(int c=0;c<DetectionZones.COLS;c++){
+                        float x1=c*cw,y1=r*ch,x2=(c+1)*cw,y2=(r+1)*ch;
+                        if(grid[r][c]){
+                            canvas.drawRect(x1,y1,x2,y2,pFill);
+                            canvas.drawRect(x1+1,y1+1,x2-1,y2-1,pBorder);
+                        }
+                        canvas.drawRect(x1,y1,x2,y2,pGrid);
+                    }
+                }
+                if(hasFocus()){
+                    float x1=cursor[1]*cw,y1=cursor[0]*ch,x2=(cursor[1]+1)*cw,y2=(cursor[0]+1)*ch;
+                    canvas.drawRect(x1+dp(2),y1+dp(2),x2-dp(2),y2-dp(2),pCursor);
+                }
+            }
+            @Override protected void onFocusChanged(boolean gain,int dir,android.graphics.Rect prev){
+                super.onFocusChanged(gain,dir,prev);invalidate();
+            }
+            @Override public boolean onKeyDown(int keyCode,KeyEvent event){
+                if(keyCode==KeyEvent.KEYCODE_DPAD_LEFT){if(cursor[1]>0){cursor[1]--;invalidate();}return true;}
+                if(keyCode==KeyEvent.KEYCODE_DPAD_RIGHT){if(cursor[1]<DetectionZones.COLS-1){cursor[1]++;invalidate();}return true;}
+                if(keyCode==KeyEvent.KEYCODE_DPAD_UP){if(cursor[0]>0){cursor[0]--;invalidate();}return true;}
+                if(keyCode==KeyEvent.KEYCODE_DPAD_DOWN){if(cursor[0]<DetectionZones.ROWS-1){cursor[0]++;invalidate();return true;}return false;}
+                if(keyCode==KeyEvent.KEYCODE_DPAD_CENTER||keyCode==KeyEvent.KEYCODE_ENTER||keyCode==KeyEvent.KEYCODE_NUMPAD_ENTER||keyCode==KeyEvent.KEYCODE_SPACE){
+                    grid[cursor[0]][cursor[1]]=!grid[cursor[0]][cursor[1]];
+                    if(refreshSummary[0]!=null)refreshSummary[0].run();
+                    invalidate();return true;
+                }
+                return super.onKeyDown(keyCode,event);
+            }
+            @Override public boolean onTouchEvent(MotionEvent ev){
+                if(ev.getAction()==MotionEvent.ACTION_UP&&getWidth()>0&&getHeight()>0){
+                    int c=Math.max(0,Math.min(DetectionZones.COLS-1,(int)(ev.getX()*DetectionZones.COLS/getWidth())));
+                    int r=Math.max(0,Math.min(DetectionZones.ROWS-1,(int)(ev.getY()*DetectionZones.ROWS/getHeight())));
+                    cursor[0]=r;cursor[1]=c;grid[r][c]=!grid[r][c];
+                    if(refreshSummary[0]!=null)refreshSummary[0].run();
+                    invalidate();return true;
+                }
+                return true;
+            }
+        };
+        gridView.setFocusable(true);
+        gridView.setFocusableInTouchMode(true);
+        int previewW=Math.min(dp(480),Math.round(getResources().getDisplayMetrics().widthPixels*0.62f));
+        int previewH=Math.round(previewW*9f/16f);
+        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(previewW,previewH);
+        gp.gravity=Gravity.CENTER_HORIZONTAL;
+        panel.addView(gridView,gp);
+
+        LinearLayout row=new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.topMargin=dp(10);
+        panel.addView(row,rp);
+
+        final Button modeBtn=makeButton("",null);
+        refreshSummary[0]=()->{
+            int count=DetectionZones.countCells(grid);
+            boolean inc="include".equals(mode[0]);
+            modeBtn.setText(inc?"Mode: Active (green)":"Mode: Masked (red)");
+            summaryView.setText(count==0?"Full frame (no cells selected — detects everywhere)":(inc?"Active zone: only detect inside ":"Masked zone: ignore inside ")+count+(count==1?" cell":" cells"));
+        };
+        modeBtn.setOnClickListener(v->{mode[0]="include".equals(mode[0])?"exclude":"include";refreshSummary[0].run();gridView.invalidate();});
+        Button topBtn=makeButton("Mask top 20%",()->{
+            mode[0]="exclude";
+            for(int r=0;r<DetectionZones.ROWS;r++)for(int c=0;c<DetectionZones.COLS;c++)grid[r][c]=(r==0);
+            refreshSummary[0].run();gridView.invalidate();
+        });
+        Button clearBtn=makeButton("Full frame",()->{
+            for(int r=0;r<DetectionZones.ROWS;r++)for(int c=0;c<DetectionZones.COLS;c++)grid[r][c]=false;
+            refreshSummary[0].run();gridView.invalidate();
+        });
+        LinearLayout.LayoutParams b1=new LinearLayout.LayoutParams(0,dp(42),1.4f);b1.rightMargin=dp(6);
+        LinearLayout.LayoutParams b2=new LinearLayout.LayoutParams(0,dp(42),1f);b2.rightMargin=dp(6);
+        LinearLayout.LayoutParams b3=new LinearLayout.LayoutParams(0,dp(42),1f);
+        row.addView(modeBtn,b1);row.addView(topBtn,b2);row.addView(clearBtn,b3);
+        refreshSummary[0].run();
+
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
+            .setTitle("Local AI zone (this TV only) · "+(camKey.isEmpty()?"Default":camName))
+            .setView(scroll)
+            .setPositiveButton("Save zone",(d,w)->{
+                if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
+                    String serialized=DetectionZones.serialize(mode[0],DetectionZones.fromGrid(grid));
+                    alerts.setAiZoneFor(camKey,serialized);
+                    status.setText("Saved local AI zone: "+DetectionZones.summary(serialized));
+                    showSettings();
+                }
+            })
+            .setNegativeButton("Cancel",null)
+            .create();
+        protectedDialog=dialog;
+
+        final boolean liveFeed=alerts.enabled()&&!camKey.isEmpty()&&motionSettingsAllowed();
+        if(liveFeed){motionTestOpen=true;AlertService.start(this);}
+        final Runnable[] ticker=new Runnable[1];
+        ticker[0]=()->{
+            if(!dialog.isShowing())return;
+            int[] pixels=LocalMotionMonitor.testSample(marker);
+            if(pixels!=null){
+                android.graphics.Bitmap old=frameBmp[0];
+                frameBmp[0]=android.graphics.Bitmap.createBitmap(pixels,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);
+                if(old!=null&&!old.isRecycled())old.recycle();
+                gridView.invalidate();
+            }
+            if(liveFeed)ui.postDelayed(ticker[0],1000L);
+        };
+        dialog.setOnDismissListener(d->{
+            ui.removeCallbacks(ticker[0]);
+            if(liveFeed){motionTestOpen=false;LocalMotionMonitor.clearTestSample();}
+            if(frameBmp[0]!=null&&!frameBmp[0].isRecycled())frameBmp[0].recycle();
+            frameBmp[0]=null;
+            if(protectedDialog==dialog)protectedDialog=null;
+        });
+        dialog.show();
+        gridView.requestFocus();
+        ui.post(ticker[0]);
     }
     void chooseQuietTime(boolean start){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
