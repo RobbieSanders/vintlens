@@ -91,13 +91,24 @@ public final class PersonAiService extends Service {
             if(!detectPerson&&!detectVehicle&&!detectAnimal)detectPerson=true;
             ArrayList<Float> coords=new ArrayList<>();ArrayList<Integer> accepted=new ArrayList<>();ArrayList<String> labelsOut=new ArrayList<>();int peak=0,rejected=0;String validation="No object candidate";
             int total=Math.min(maxResults,Math.max(0,(int)number[0]));
+            ArrayList<float[]> otherBoxes=new ArrayList<>();
+            for(int i=0;i<total;i++){
+                float score=confidence[0][i],label=category[0][i];if(!Float.isFinite(score)||!Float.isFinite(label)||score<0.25f)continue;
+                String kind=classCategories.get(Math.round(label));
+                boolean enabled=kind!=null&&(("person".equals(kind)&&detectPerson)||("vehicle".equals(kind)&&detectVehicle)||("animal".equals(kind)&&detectAnimal));
+                if(!enabled){
+                    float[] b=boxes[0][i];
+                    if(Float.isFinite(b[0])&&Float.isFinite(b[1])&&Float.isFinite(b[2])&&Float.isFinite(b[3]))otherBoxes.add(new float[]{b[1],b[0],b[3],b[2],score});
+                }
+            }
             for(int i=0;i<total;i++){
                 float score=confidence[0][i],label=category[0][i];if(!Float.isFinite(score)||!Float.isFinite(label))continue;
                 String kind=classCategories.get(Math.round(label));
                 if(kind==null)continue;
                 if(("person".equals(kind)&&!detectPerson)||("vehicle".equals(kind)&&!detectVehicle)||("animal".equals(kind)&&!detectAnimal))continue;
-                int pct=Math.max(0,Math.min(100,Math.round(score*100)));peak=Math.max(peak,pct);
                 float[] b=boxes[0][i];
+                if(PersonValidation.suppressedByOtherClass(b[1],b[0],b[3],b[2],score,otherBoxes)){rejected++;if(accepted.isEmpty())validation="Rejected non-target object";continue;}
+                int pct=Math.max(0,Math.min(100,Math.round(score*100)));peak=Math.max(peak,pct);
                 if(score<threshold){if(accepted.isEmpty()&&rejected==0)validation="Below confidence threshold";continue;}
                 PersonValidation.Box candidate=framing.map(b[1],b[0],b[3],b[2],pct);
                 String reason=candidate==null?"Rejected padding or oversized analysis region":PersonValidation.reject(candidate,zone,kind);

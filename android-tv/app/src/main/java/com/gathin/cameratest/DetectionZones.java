@@ -166,4 +166,52 @@ final class DetectionZones {
         }
         return "include".equals(z.mode) ? hit : !hit;
     }
+
+    static final class MaskResult {
+        final String serialized;
+        final boolean added;
+        final String reason;
+        MaskResult(String serialized, boolean added, String reason) {
+            this.serialized = serialized;
+            this.added = added;
+            this.reason = reason;
+        }
+    }
+
+    /** Adds a padded masked (exclude) rectangle around a normalized [0..1] false-positive box. */
+    static MaskResult addMaskedBox(String raw, float left, float top, float right, float bottom) {
+        return addMaskedBox(raw, left, top, right, bottom, 0.025f);
+    }
+
+    static MaskResult addMaskedBox(String raw, float left, float top, float right, float bottom, float pad) {
+        Rect rect = normalize(
+            clip(Math.min(left, right) - pad),
+            clip(Math.min(top, bottom) - pad),
+            clip(Math.max(left, right) + pad),
+            clip(Math.max(top, bottom) + pad)
+        );
+        Zone current = parse(raw);
+        String currentSerialized = serialize(current.mode, current.rects);
+        if (rect == null) return new MaskResult(currentSerialized, false, "Detection box is too small to mask.");
+        if ("include".equals(current.mode)) {
+            return new MaskResult(currentSerialized, false, "This camera uses active zones. Edit its zone in AI camera settings.");
+        }
+        float cx = (rect.left + rect.right) / 2f;
+        float cy = (rect.top + rect.bottom) / 2f;
+        float rectArea = (rect.right - rect.left) * (rect.bottom - rect.top);
+        for (Rect r : current.rects) {
+            if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
+            float ix = Math.max(0f, Math.min(r.right, rect.right) - Math.max(r.left, rect.left));
+            float iy = Math.max(0f, Math.min(r.bottom, rect.bottom) - Math.max(r.top, rect.top));
+            if (rectArea > 0f && (ix * iy) / rectArea >= 0.7f) {
+                return new MaskResult(currentSerialized, false, "This spot is already masked.");
+            }
+        }
+        if (current.rects.size() >= 40) {
+            return new MaskResult(currentSerialized, false, "Maximum masked zones reached for this camera.");
+        }
+        ArrayList<Rect> next = new ArrayList<>(current.rects);
+        next.add(rect);
+        return new MaskResult(serialize("exclude", next), true, null);
+    }
 }

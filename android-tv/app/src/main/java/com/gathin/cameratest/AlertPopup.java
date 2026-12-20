@@ -451,6 +451,27 @@ abstract class AlertPopup extends Service {
             localReplay.setOnClickListener(v->{if(overlay!=null&&localImageAllowed(event,captured.session)&&popupStream==null)playLocalClip(event,captured.session,previewGeneration);});
             box.addView(localReplay,new LinearLayout.LayoutParams(-1,dp(36)));
         }
+        if(captured.topBox!=null&&captured.topBox.length==4&&!options.get("passivePopup",false)&&!isTest(event)){
+            final float[] boxCoords=captured.topBox.clone();
+            Button ignoreBtn=popupButton("Ignore this spot (false alert)",false);
+            ignoreBtn.setTextSize(12);
+            ignoreBtn.setOnClickListener(v->{
+                int idx=event.key.indexOf(":local-motion:");
+                String camKey=idx>0?event.key.substring(0,idx):"";
+                if(camKey.isEmpty()){dismissPopup("Dismiss button");return;}
+                DetectionZones.MaskResult res=DetectionZones.addMaskedBox(options.aiZoneFor(camKey),boxCoords[0],boxCoords[1],boxCoords[2],boxCoords[3]);
+                if(res.added){
+                    options.setAiZoneFor(camKey,res.serialized);
+                    Toast.makeText(this,"Masked false detection spot on "+event.camera,Toast.LENGTH_SHORT).show();
+                    dismissPopup("Masked false detection spot");
+                }else{
+                    Toast.makeText(this,res.reason!=null?res.reason:"Could not mask this spot",Toast.LENGTH_SHORT).show();
+                    dismissPopup(res.reason!=null?res.reason:"Mask skipped");
+                }
+            });
+            LinearLayout.LayoutParams igp=new LinearLayout.LayoutParams(-1,dp(34));igp.topMargin=dp(4);
+            box.addView(ignoreBtn,igp);
+        }
     }
     void localStatus(String message){
         if(localClipStatus!=null)localClipStatus.setText(message);

@@ -214,6 +214,7 @@ abstract class SettingsScreen extends ActivityScreens {
                             Button sdOnly=button("AI camera quality: SD only (HD unavailable)",()->status.setText("HD is not available on "+camLabel+"; SD is used automatically."));
                             sdOnly.setEnabled(false);sdOnly.setFocusable(false);
                         }
+                        camToggle("Ignore static objects (TVs, furniture, parked cars)","aiIgnoreStatic",camKey,true,null);
                         camToggle("Automatic night vision enhancement","aiNight",camKey,false,null);
                         button("AI confirmation: "+alerts.camText("aiConfirmMode",camKey,"Balanced"),()->chooseCamAlertText(camLabel+" · AI confirmation","aiConfirmMode",camKey,new String[]{"Responsive","Balanced","Strict"},"Balanced"));
                         button("AI framing: "+alerts.camText("aiFraming",camKey,"Full view"),()->chooseCamAlertText(camLabel+" · AI framing","aiFraming",camKey,new String[]{"Full view","Center zoom"},"Full view"));

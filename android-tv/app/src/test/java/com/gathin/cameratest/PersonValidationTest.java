@@ -54,4 +54,38 @@ public class PersonValidationTest {
         b=zoom.map(.3f,.2f,.7f,.8f,50);assertNotNull(b);assertEquals(.3875f,b.left,.001f);
         assertNull(zoom.map(0,0,1,1,50));
     }
+    @Test public void suppressesOverlappingNonTargetClass(){
+        List<float[]> others=Collections.singletonList(new float[]{0.75f,0.25f,0.95f,0.75f,0.82f});
+        assertTrue(PersonValidation.suppressedByOtherClass(0.76f,0.26f,0.94f,0.74f,0.56f,others));
+        assertFalse(PersonValidation.suppressedByOtherClass(0.76f,0.26f,0.94f,0.74f,0.90f,others));
+        assertFalse(PersonValidation.suppressedByOtherClass(0.10f,0.20f,0.30f,0.70f,0.56f,others));
+    }
+    private static int[] makeFrame(int w,int h,int fill,int px0,int py0,int px1,int py1,int pval){
+        int[] buf=new int[w*h];
+        int c=0xff000000|(fill<<16)|(fill<<8)|fill;
+        Arrays.fill(buf,c);
+        int pc=0xff000000|(pval<<16)|(pval<<8)|pval;
+        for(int y=py0;y<py1;y++)for(int x=px0;x<px1;x++)buf[y*w+x]=pc;
+        return buf;
+    }
+    @Test public void sceneBackgroundRejectsStaticObjectAndAcceptsEnteringPerson(){
+        PersonValidation.SceneBackground bg=new PersonValidation.SceneBackground();
+        int w=40,h=24;
+        PersonValidation.Box tv=new PersonValidation.Box(0.75f,0.25f,0.95f,0.75f,56);
+        int[] room=makeFrame(w,h,80,30,6,38,18,20);
+        assertTrue(bg.evaluate(room,w,h,Collections.singletonList(tv),false).active.isEmpty());
+        PersonValidation.SceneBackground.Evaluation r2=bg.evaluate(room,w,h,Collections.singletonList(tv),false);
+        assertTrue(r2.active.isEmpty());
+        assertEquals(1,r2.staticRejected);
+        int[] brighter=makeFrame(w,h,120,30,6,38,18,60);
+        assertTrue(bg.evaluate(brighter,w,h,Collections.singletonList(tv),false).active.isEmpty());
+
+        PersonValidation.Box person=new PersonValidation.Box(0.25f,0.25f,0.50f,0.75f,82);
+        int[] withPerson=makeFrame(w,h,120,10,6,20,18,230);
+        PersonValidation.SceneBackground.Evaluation entered=bg.evaluate(withPerson,w,h,Collections.singletonList(person),false);
+        assertEquals(1,entered.active.size());
+        for(int i=0;i<15;i++){
+            assertEquals(1,bg.evaluate(withPerson,w,h,Collections.singletonList(person),true).active.size());
+        }
+    }
 }

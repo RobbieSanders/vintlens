@@ -46,4 +46,19 @@ public class DetectionZonesTest {
         assertEquals("full", DetectionZones.parse("garbage").mode);
         assertTrue(DetectionZones.allows(.5f, .5f, .6f, .6f, "garbage"));
     }
+
+    @Test public void addMaskedBoxPadsDeduplicatesAndProtectsIncludeZones() {
+        DetectionZones.MaskResult first = DetectionZones.addMaskedBox("Full frame", .80f, .35f, .96f, .70f);
+        assertTrue(first.added);
+        assertFalse(DetectionZones.allows(.80f, .35f, .96f, .70f, first.serialized));
+        assertTrue(DetectionZones.allows(.20f, .35f, .36f, .70f, first.serialized));
+
+        DetectionZones.MaskResult dup = DetectionZones.addMaskedBox(first.serialized, .80f, .35f, .96f, .70f);
+        assertFalse(dup.added);
+
+        String includeRaw = DetectionZones.serialize("include", Collections.singletonList(new DetectionZones.Rect(.1f, .1f, .9f, .9f)));
+        DetectionZones.MaskResult kept = DetectionZones.addMaskedBox(includeRaw, .80f, .35f, .96f, .70f);
+        assertFalse(kept.added);
+        assertEquals(includeRaw, kept.serialized);
+    }
 }

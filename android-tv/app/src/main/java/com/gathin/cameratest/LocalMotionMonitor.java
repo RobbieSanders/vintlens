@@ -18,6 +18,7 @@ final class LocalMotionMonitor implements AutoCloseable {
     private final LocalMotionDetector detector=new LocalMotionDetector();
     private final PersonPresence presence=new PersonPresence();
     private final PersonValidation.Tracker tracking=new PersonValidation.Tracker();
+    private final PersonValidation.SceneBackground scene=new PersonValidation.SceneBackground();
     private String previousAiConfig="";
     private boolean hdFallback,liveFallback,liveGuard,liveRecordFailed,systemLowMemory;
     private long memoryCheckedAt,statsAt,staleFrames,lastCpuAt,lastCpuMs,lastReceived,recordHealthAt;
@@ -141,11 +142,12 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(!detectPerson&&!detectVehicle&&!detectAnimal)detectPerson=true;
         boolean wantLive=options.liveDetectionEngine();
         boolean alwaysAlert=options.localAlwaysAlertFor(key);
+        boolean ignoreStatic=options.camBool("aiIgnoreStatic",key,true);
         String sensitivity=options.camText("localMotionSensitivity",key,"Normal");
-        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+detectPerson+":"+detectVehicle+":"+detectAnimal+":"+alwaysAlert+":"+sensitivity+":"+wantLive+":"+options.localPreviewMode();
+        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+detectPerson+":"+detectVehicle+":"+detectAnimal+":"+alwaysAlert+":"+ignoreStatic+":"+sensitivity+":"+wantLive+":"+options.localPreviewMode();
         if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest||!config.equals(previousAiConfig)){
             if(!config.equals(previousAiConfig)||!mode.equals(previousMode)||!identity.equals(presenceKey)){hdFallback=false;liveFallback=false;liveRecordFailed=false;retryAt=0;pause("Detection settings changed");diagnostics.edit().putString("liveFallback54","None").apply();}
-            presence.reset();tracking.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;previousAiConfig=config;lastAlert=0;lastInferenceAt=0;
+            presence.reset();tracking.reset();detector.reset();scene.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;previousAiConfig=config;lastAlert=0;lastInferenceAt=0;
             diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Waiting for fresh frames").apply();
         }
         if(hdFallback)quality="SD";
@@ -235,7 +237,7 @@ final class LocalMotionMonitor implements AutoCloseable {
             decodeFails=0;
         }
         if(!current(marker,key)){pause("Session or camera changed during decoding");return null;}
-        int threshold=personMode?("Very high".equals(sensitivity)?25:"High".equals(sensitivity)?40:"Low".equals(sensitivity)?70:55):("Very high".equals(sensitivity)?2:"High".equals(sensitivity)?4:"Low".equals(sensitivity)?15:8);
+        int threshold=personMode?("Very high".equals(sensitivity)?35:"High".equals(sensitivity)?50:"Low".equals(sensitivity)?72:60):("Very high".equals(sensitivity)?2:"High".equals(sensitivity)?4:"Low".equals(sensitivity)?15:8);
         String prefix=personMode?"ai51":"basic51";
         int[] triggerFrame=null;PersonDetector.Result triggerResult=null;
         boolean detected=false,lingering=false;int peak=0,people=0,unique=0,repeated=0;long inference=0;
@@ -250,9 +252,21 @@ final class LocalMotionMonitor implements AutoCloseable {
                     long inferenceStart=SystemClock.elapsedRealtime();
                     if(!usingLive&&lastInferenceAt!=0&&inferenceStart-lastInferenceAt<500L)continue;
                     lastInferenceAt=inferenceStart;
-                    PersonDetector.Result result=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone,framing,detectPerson,detectVehicle,detectAnimal);
-                    ArrayList<PersonValidation.Box> candidates=new ArrayList<>();
-                    for(PersonDetector.Box b:result.boxes)candidates.add(new PersonValidation.Box(b.bounds.left/WIDTH,b.bounds.top/HEIGHT,b.bounds.right/WIDTH,b.bounds.bottom/HEIGHT,b.confidence));
+                    PersonDetector.Result rawResult=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone,framing,detectPerson,detectVehicle,detectAnimal);
+                    ArrayList<PersonValidation.Box> rawCandidates=new ArrayList<>();
+                    for(PersonDetector.Box b:rawResult.boxes)rawCandidates.add(new PersonValidation.Box(b.bounds.left/WIDTH,b.bounds.top/HEIGHT,b.bounds.right/WIDTH,b.bounds.bottom/HEIGHT,b.confidence));
+                    PersonValidation.SceneBackground.Evaluation bg=ignoreStatic?scene.evaluate(frame,WIDTH,HEIGHT,rawCandidates,presence.isPresent()):null;
+                    List<PersonValidation.Box> candidates=bg!=null?bg.active:rawCandidates;
+                    int staticRejected=bg!=null?bg.staticRejected:0;
+                    PersonDetector.Result result;
+                    if(staticRejected>0){
+                        ArrayList<PersonDetector.Box> keptBoxes=new ArrayList<>(bg.keptIndices.size());
+                        for(int idx:bg.keptIndices)keptBoxes.add(rawResult.boxes.get(idx));
+                        String vText=!keptBoxes.isEmpty()?rawResult.validation+" · "+staticRejected+" static rejected":"Rejected static background object";
+                        result=new PersonDetector.Result(keptBoxes,rawResult.confidence,rawResult.elapsedMs,rawResult.rejected+staticRejected,vText,rawResult.nightState);
+                    }else{
+                        result=rawResult;
+                    }
                     boolean confirmed=tracking.observe(candidates,SystemClock.elapsedRealtime(),confirmation);
                     String topLabel="person";
                     if(!result.boxes.isEmpty()){
@@ -321,16 +335,22 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(triggerFrame!=null&&!"Text only".equals(options.localPreviewMode())&&!options.get("lowMemory",false)&&current(marker,key)){
             try{
                 int[] image=triggerResult==null?triggerFrame:triggerResult.annotate(triggerFrame,WIDTH,HEIGHT);
+                float[] topBox=null;
+                if(triggerResult!=null&&!triggerResult.boxes.isEmpty()){
+                    PersonDetector.Box bestBox=triggerResult.boxes.get(0);
+                    for(PersonDetector.Box b:triggerResult.boxes)if(b.confidence>bestBox.confidence)bestBox=b;
+                    topBox=new float[]{bestBox.bounds.left/WIDTH,bestBox.bounds.top/HEIGHT,bestBox.bounds.right/WIDTH,bestBox.bounds.bottom/HEIGHT};
+                }
                 boolean video="Recorded video".equals(options.localPreviewMode());
                 boolean liveMode="Snapshot + Live video".equals(options.localPreviewMode());
                 if(usingLive){
                     boolean deferred=video&&recorder.recordingEnabled();
-                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,deferred?"Preparing recent recording · Snapshot shown":video?"Live recording unavailable · Snapshot shown":liveMode?"Detection snapshot · Connecting live video…":"Detection snapshot");
-                    if(deferred){pendingLiveClip=LocalEventPreview.snapshot(event.key,marker,image,"Preparing recent recording");pendingClipDeadline=SystemClock.elapsedRealtime()+6000L;pendingClipWall=eventWall;
+                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,deferred?"Preparing recent recording · Snapshot shown":video?"Live recording unavailable · Snapshot shown":liveMode?"Detection snapshot · Connecting live video…":"Detection snapshot",topBox);
+                    if(deferred){pendingLiveClip=LocalEventPreview.snapshot(event.key,marker,image,"Preparing recent recording",topBox);pendingClipDeadline=SystemClock.elapsedRealtime()+6000L;pendingClipWall=eventWall;
                         diagnostics.edit().putString("liveClipStage55","Awaiting popup handoff").putLong("liveClipWait55",0).putLong("liveClipPrepare55",0).putLong("liveClipBytes55",0).putLong("liveClipDuration55",0).putInt("liveClipSegments55",0).putLong("liveClipFirstFrame55",0).apply();}
                 }else if(liveMode){
-                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,"Detection snapshot · Connecting live video…");
-                }else eventPreview=LocalEventPreview.capture(context,event.key,marker,image,latest,recorder.playlist(),video);
+                    eventPreview=LocalEventPreview.snapshot(event.key,marker,image,"Detection snapshot · Connecting live video…",topBox);
+                }else eventPreview=LocalEventPreview.capture(context,event.key,marker,image,latest,recorder.playlist(),video,250L,topBox);
             }catch(RuntimeException|LinkageError ignored){}
         }
         lastAlert=now;decision((personMode?aiWord+" detected":"Movement detected")+" · Submitting local notification");return event;
@@ -422,7 +442,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(ai!=null){ai.close();ai=null;}lastInferenceAt=0;
         if(recorder!=null){recorder.close();recorder=null;}
         if(liveGuard){diagnostics.edit().putBoolean("liveActive54",false).commit();liveGuard=false;}
-        camera=null;session="";lastSegment="";decodeFails=0;detector.reset();previousFrame=null;presence.pause();tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putBoolean("aiPresent53",false).apply();clearTestSample();report(reason);
+        camera=null;session="";lastSegment="";decodeFails=0;detector.reset();scene.reset();previousFrame=null;presence.pause();tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putBoolean("aiPresent53",false).apply();clearTestSample();report(reason);
     }
     @Override public void close(){clearEventPreview();pause("Stopped");presence.reset();if(ai!=null){ai.close();ai=null;}}
 }

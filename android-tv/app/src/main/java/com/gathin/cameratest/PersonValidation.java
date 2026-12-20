@@ -10,6 +10,21 @@ final class PersonValidation {
         float cx(){return (left+right)/2;}float cy(){return (top+bottom)/2;}
     }
     private static float clip(float x){return Math.max(0f,Math.min(1f,x));}
+    static float iou(float l1,float t1,float r1,float b1,float l2,float t2,float r2,float b2){
+        float ix=Math.max(0f,Math.min(r1,r2)-Math.max(l1,l2)),iy=Math.max(0f,Math.min(b1,b2)-Math.max(t1,t2));
+        float inter=ix*iy;if(inter<=0f)return 0f;
+        float a1=Math.max(0f,r1-l1)*Math.max(0f,b1-t1),a2=Math.max(0f,r2-l2)*Math.max(0f,b2-t2);
+        float union=a1+a2-inter;return union>0f?inter/union:0f;
+    }
+    /** True when a higher-or-equal confidence non-target detection (e.g. tv, chair, couch) overlaps the box. */
+    static boolean suppressedByOtherClass(float l,float t,float r,float b,float score,List<float[]> otherBoxes){
+        if(otherBoxes==null||otherBoxes.isEmpty())return false;
+        for(float[] o:otherBoxes){
+            if(o==null||o.length<5)continue;
+            if(o[4]>=score&&iou(l,t,r,b,o[0],o[1],o[2],o[3])>=0.50f)return true;
+        }
+        return false;
+    }
     static String reject(Box b,String zone){return reject(b,zone,"person");}
     static String reject(Box b,String zone,String label){
         if(!Float.isFinite(b.left)||!Float.isFinite(b.top)||!Float.isFinite(b.right)||!Float.isFinite(b.bottom))return "Invalid coordinates";
@@ -110,5 +125,127 @@ final class PersonValidation {
             out[i]=0xff000000|(value<<16)|(value<<8)|value;
         }
         return new Enhancement(out,true);
+    }
+
+    /** Per-camera adaptive background & motion-in-box filter for suppressing static false positives. */
+    static final class SceneBackground {
+        static final class Evaluation {
+            final List<Box> active;
+            final List<Integer> keptIndices;
+            final int staticRejected;
+            Evaluation(List<Box> active,List<Integer> keptIndices,int staticRejected){
+                this.active=active;this.keptIndices=keptIndices;this.staticRejected=staticRejected;
+            }
+        }
+        private float[] bg;
+        private int[] prev;
+        private int gw,gh;
+        void reset(){bg=null;prev=null;gw=0;gh=0;}
+        private static int[] downsample(int[] pixels,int width,int height,int gw,int gh){
+            int[] out=new int[gw*gh];
+            float sx=width/(float)gw,sy=height/(float)gh;
+            for(int gy=0;gy<gh;gy++){
+                int y0=(int)(gy*sy),y1=Math.max(y0+1,Math.min(height,(int)((gy+1)*sy)));
+                for(int gx=0;gx<gw;gx++){
+                    int x0=(int)(gx*sx),x1=Math.max(x0+1,Math.min(width,(int)((gx+1)*sx)));
+                    int sum=0,count=0;
+                    for(int y=y0;y<y1;y++){
+                        int row=y*width;
+                        for(int x=x0;x<x1;x++){sum+=lum(pixels[row+x]);count++;}
+                    }
+                    out[gy*gw+gx]=count>0?Math.round(sum/(float)count):0;
+                }
+            }
+            return out;
+        }
+        private static int medianShift(int[] curr,float[] ref){
+            int[] hist=new int[511];
+            for(int i=0;i<curr.length;i++){
+                int d=Math.max(-255,Math.min(255,Math.round(curr[i]-ref[i])));
+                hist[d+255]++;
+            }
+            int acc=0,half=curr.length/2;
+            for(int i=0;i<hist.length;i++){acc+=hist[i];if(acc>half)return i-255;}
+            return 0;
+        }
+        private static int medianShift(int[] curr,int[] ref){
+            int[] hist=new int[511];
+            for(int i=0;i<curr.length;i++){
+                int d=Math.max(-255,Math.min(255,curr[i]-ref[i]));
+                hist[d+255]++;
+            }
+            int acc=0,half=curr.length/2;
+            for(int i=0;i<hist.length;i++){acc+=hist[i];if(acc>half)return i-255;}
+            return 0;
+        }
+        Evaluation evaluate(int[] pixels,int width,int height,List<Box> boxes,boolean keepPresent){
+            if(pixels==null||width<=0||height<=0||pixels.length<width*height){
+                ArrayList<Integer> idx=new ArrayList<>(boxes.size());
+                for(int i=0;i<boxes.size();i++)idx.add(i);
+                return new Evaluation(new ArrayList<>(boxes),idx,0);
+            }
+            int nextGw=Math.min(width,80),nextGh=Math.min(height,45);
+            int[] curr=downsample(pixels,width,height,nextGw,nextGh);
+            if(bg==null||prev==null||gw!=nextGw||gh!=nextGh){
+                gw=nextGw;gh=nextGh;bg=new float[curr.length];
+                for(int i=0;i<curr.length;i++)bg[i]=curr[i];
+                prev=curr;
+                return new Evaluation(Collections.emptyList(),Collections.emptyList(),boxes.size());
+            }
+            int total=gw*gh;
+            int bgShift=medianShift(curr,bg),prevShift=medianShift(curr,prev);
+            int rawGlobalFg=0,globalFg=0,globalMot=0;
+            for(int i=0;i<total;i++){
+                if(Math.abs(curr[i]-bg[i])>=18f)rawGlobalFg++;
+                if(Math.abs(curr[i]-bg[i]-bgShift)>=18f)globalFg++;
+                if(Math.abs(curr[i]-prev[i]-prevShift)>=16)globalMot++;
+            }
+            if(!keepPresent&&rawGlobalFg/(float)total>0.78f&&globalFg/(float)total>=0.40f&&globalMot/(float)total>=0.40f){
+                for(int i=0;i<total;i++)bg[i]=curr[i];
+                prev=curr;
+                return new Evaluation(Collections.emptyList(),Collections.emptyList(),boxes.size());
+            }
+            ArrayList<Box> active=new ArrayList<>();
+            ArrayList<Integer> kept=new ArrayList<>();
+            ArrayList<int[]> regions=new ArrayList<>();
+            int staticRejected=0;
+            for(int idx=0;idx<boxes.size();idx++){
+                Box b=boxes.get(idx);
+                int x0=Math.max(0,Math.min(gw-1,(int)Math.floor(clip(b.left)*gw)));
+                int y0=Math.max(0,Math.min(gh-1,(int)Math.floor(clip(b.top)*gh)));
+                int x1=Math.max(x0+1,Math.min(gw,(int)Math.ceil(clip(b.right)*gw)));
+                int y1=Math.max(y0+1,Math.min(gh,(int)Math.ceil(clip(b.bottom)*gh)));
+                int fg=0,mot=0,cells=0;
+                for(int y=y0;y<y1;y++){
+                    int row=y*gw;
+                    for(int x=x0;x<x1;x++){
+                        int i=row+x;
+                        if(Math.abs(curr[i]-bg[i]-bgShift)>=18f)fg++;
+                        if(Math.abs(curr[i]-prev[i]-prevShift)>=16)mot++;
+                        cells++;
+                    }
+                }
+                float fgRatio=cells>0?fg/(float)cells:0f;
+                float motRatio=cells>0?mot/(float)cells:0f;
+                if(fgRatio>=0.08f||motRatio>=0.04f||(keepPresent&&fgRatio>=0.03f)){
+                    active.add(b);kept.add(idx);
+                    regions.add(new int[]{x0,y0,x1,y1,(keepPresent||motRatio>=0.02f)?1:0});
+                }else{
+                    staticRejected++;
+                }
+            }
+            float[] alphaMap=new float[total];
+            Arrays.fill(alphaMap,0.05f);
+            for(int[] r:regions){
+                float a=r[4]==1?0f:0.004f;
+                for(int y=r[1];y<r[3];y++){
+                    int row=y*gw;
+                    for(int x=r[0];x<r[2];x++)if(a<alphaMap[row+x])alphaMap[row+x]=a;
+                }
+            }
+            for(int i=0;i<total;i++)if(alphaMap[i]>0f)bg[i]+=alphaMap[i]*(curr[i]-bg[i]);
+            prev=curr;
+            return new Evaluation(active,kept,staticRejected);
+        }
     }
 }
