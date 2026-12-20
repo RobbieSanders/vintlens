@@ -35,7 +35,8 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
   const [details, setDetails] = useState('Starting YOLOX-s frame analysis…')
   const [score, setScore] = useState(0)
   const [error, setError] = useState('')
-  const ai = str(app.prefs.alerts, 'localDetectionMode', 'AI person') !== 'Basic motion'
+  const modeRaw = str(app.prefs.alerts, 'localDetectionMode:' + props.cameraKey, '') || str(app.prefs.alerts, 'localDetectionMode', 'AI person')
+  const ai = modeRaw !== 'Basic motion'
   const live = str(app.prefs.alerts, 'detectionEngine', 'Live') === 'Live'
   const zone = parseZone(props.zoneRaw)
 

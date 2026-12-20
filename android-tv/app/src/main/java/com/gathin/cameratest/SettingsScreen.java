@@ -30,6 +30,24 @@ abstract class SettingsScreen extends ActivityScreens {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
         s.setOnCheckedChangeListener((v,on)->{alerts.put(key,on);if(changed!=null)changed.run();});
     }
+    void camToggle(String title,String base,String camKey,boolean def,Runnable changed){
+        Switch s=new Switch(this);s.setText(title);s.setTextSize(16);s.setTextColor(WHITE);
+        s.setPadding(dp(10),dp(4),dp(10),dp(4));s.setBackground(focusBackground());
+        s.setChecked(alerts.camBool(base,camKey,def));s.setFocusable(true);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
+        s.setOnCheckedChangeListener((v,on)->{alerts.setCamBool(base,camKey,on);if(changed!=null)changed.run();});
+    }
+    void chooseCamAlertText(String title,String base,String camKey,String[] values,String def){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
+        String current=alerts.camText(base,camKey,def);
+        int selected=java.util.Arrays.asList(values).indexOf(current);
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(values,selected,(d,i)->{
+            if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
+                alerts.setCamText(base,camKey,values[i]);
+                d.dismiss();showSettings();
+            }else d.dismiss();
+        }).setNegativeButton("Cancel",null).show();
+    }
     void showSettings(){
         if(notificationOnly){finish();return;}
         if(settingsUntil<=SystemClock.elapsedRealtime()){verifySettings();return;}
@@ -133,35 +151,40 @@ abstract class SettingsScreen extends ActivityScreens {
                 button("Notification history",this::showAlertHistory);
                 button("Popup appearance & tests",()->{settingsCategory="Popups";showSettings();});
                 break;
-            case "AI camera settings":
+            case "AI camera settings":{
+                final String camKey=alerts.localMotionCamera(vault.sessionMarker());
+                final String camLabel=localMotionLabel();
                 section("On-device AI & detection zones (this TV only)");
-                root.addView(text("These settings and zones control VintLens’s offline AI on this TV — they do not modify your Vivint app settings.",13,MUTED));
+                root.addView(text("These settings and zones control VintLens’s offline AI on this TV — they do not modify your Vivint app settings. Every AI setting below is remembered individually per camera.",13,MUTED));
                 toggle("Enable local AI & motion detection","localDetectionEnabled",true,this::showSettings);
-                button("Camera: "+localMotionLabel(),this::chooseLocalMotionCamera);
+                button("Camera: "+camLabel,this::chooseLocalMotionCamera);
                 if(alerts.localDetectionEnabled()){
-                    button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine",new String[]{"Live","Buffered"}));
-                    root.addView(text("Live analyzes fresh frames without waiting for recording. Buffered is the compatibility engine. Live falls back if the video path fails and pauses when Android reports low memory.",13,MUTED));
-                    button("Detection mode: "+alerts.localDetectionMode(),()->chooseAlertText("Detection mode","localDetectionMode",new String[]{"Basic motion","AI person"}));
-                    button("Sensitivity: "+alerts.prefs.getString("localMotionSensitivity","Normal"),()->chooseAlertText("Sensitivity","localMotionSensitivity",new String[]{"Low","Normal","High","Very high"}));
-                    if("AI person".equals(alerts.localDetectionMode())){
-                        toggle("Detect people","aiDetectPerson",true,null);
-                        toggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",false,null);
-                        toggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",false,null);
-                        button("Edit AI detection zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(alerts.localMotionCamera(vault.sessionMarker()))),this::showZoneEditor);
-                        button("AI camera quality: "+alerts.prefs.getString("aiQuality","SD"),()->chooseAlertText("AI camera quality","aiQuality",new String[]{"SD","HD"}));
-                        toggle("Automatic night vision enhancement","aiNight",false,null);
-                        button("AI confirmation: "+alerts.prefs.getString("aiConfirmMode","Balanced"),()->chooseAlertText("AI confirmation","aiConfirmMode",new String[]{"Responsive","Balanced","Strict"}));
-                        button("AI framing: "+alerts.prefs.getString("aiFraming","Full view"),()->chooseAlertText("AI framing","aiFraming",new String[]{"Full view","Center zoom"}));
+                    section("Per-camera AI settings · "+(camKey.isEmpty()?"Default":camLabel));
+                    String camMode=alerts.localDetectionModeFor(camKey);
+                    String camSens=alerts.camText("localMotionSensitivity",camKey,"Normal");
+                    button("Detection mode: "+camMode,()->chooseCamAlertText(camLabel+" · Detection mode","localDetectionMode",camKey,new String[]{"Basic motion","AI person"},"Basic motion"));
+                    button("Sensitivity: "+camSens,()->chooseCamAlertText(camLabel+" · Sensitivity","localMotionSensitivity",camKey,new String[]{"Low","Normal","High","Very high"},"Normal"));
+                    if("AI person".equals(camMode)){
+                        camToggle("Detect people","aiDetectPerson",camKey,true,null);
+                        camToggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",camKey,false,null);
+                        camToggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",camKey,false,null);
+                        button("Edit AI detection zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(camKey)),this::showZoneEditor);
+                        button("AI camera quality: "+alerts.camText("aiQuality",camKey,"SD"),()->chooseCamAlertText(camLabel+" · AI camera quality","aiQuality",camKey,new String[]{"SD","HD"},"SD"));
+                        camToggle("Automatic night vision enhancement","aiNight",camKey,false,null);
+                        button("AI confirmation: "+alerts.camText("aiConfirmMode",camKey,"Balanced"),()->chooseCamAlertText(camLabel+" · AI confirmation","aiConfirmMode",camKey,new String[]{"Responsive","Balanced","Strict"},"Balanced"));
+                        button("AI framing: "+alerts.camText("aiFraming",camKey,"Full view"),()->chooseCamAlertText(camLabel+" · AI framing","aiFraming",camKey,new String[]{"Full view","Center zoom"},"Full view"));
                         root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. SD is recommended for older TVs.",13,MUTED));
                     }
+                    camToggle("Alert always (even when Disarmed)","localAlwaysAlert",camKey,false,null);
                     button("Live detection test",this::showLocalMotionTest);
-                    button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
-                    section("Alerts & popup preview");
+                    section("Shared preview & capture engine");
                     button("Popup preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview",new String[]{"Snapshot + Live video","Snapshot","Recorded video","Text only"}));
+                    button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine",new String[]{"Live","Buffered"}));
+                    button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
                     root.addView(text("Snapshot + Live video shows the AI detection frame immediately, then transitions smoothly into live video. Local AI automatically follows Quiet hours and Do Not Disturb under Notifications.",13,MUTED));
-                    toggle("Alert always (even when Disarmed)","localAlwaysAlert",false,null);
                 }
                 break;
+            }
             case "Popups":
                 section("Appearance & controls");
                 toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
@@ -421,12 +444,13 @@ abstract class SettingsScreen extends ActivityScreens {
             SharedPreferences d=getSharedPreferences("alert_diagnostics",MODE_PRIVATE);
             String state=d.getString("localMotion","Starting");
             long frames=d.getLong("motionFrames",0),last=d.getLong("motionLastFrame",0),movement=d.getLong("motionLastMovement",0);
-            boolean ai="AI person".equals(alerts.localDetectionMode());
+            String camMode=alerts.localDetectionModeFor(alerts.localMotionCamera(vault.sessionMarker()));
+            boolean ai="AI person".equals(camMode);
             String prefix=ai?"ai51":"basic51";
             int score=d.getInt(prefix+"Score",0),threshold=d.getInt(prefix+"Threshold",0);
             movement=d.getLong(prefix+"Last",0);
             meter.setProgress(score);
-            details.setText(state+"\nEngine: "+d.getString("liveEngine54","Not started")+(alerts.liveDetectionEngine()?" · Last frame age: "+d.getLong("liveFrameAge54",0)+" ms":"")+"\nMode: "+alerts.localDetectionMode()+" · "+(ai?"Person confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest person confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
+            details.setText(state+"\nEngine: "+d.getString("liveEngine54","Not started")+(alerts.liveDetectionEngine()?" · Last frame age: "+d.getLong("liveFrameAge54",0)+" ms":"")+"\nMode: "+camMode+" · "+(ai?"AI confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest AI confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
             if(frame!=null){
                 android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(frame,LocalMotionMonitor.WIDTH,LocalMotionMonitor.HEIGHT,android.graphics.Bitmap.Config.ARGB_8888);sample.setImageBitmap(bitmap);

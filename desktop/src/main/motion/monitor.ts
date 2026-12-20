@@ -200,19 +200,20 @@ export class LocalMotionMonitor {
     if (!test) clearTestSample()
     if (!key) { this.pause('Off · No camera selected'); return null }
     if (blocked) { this.pause('Paused · ' + blocked); return null }
-    const mode = this.options.localDetectionMode(), personMode = mode === 'AI person'
+    const mode = this.options.localDetectionModeFor(key), personMode = mode === 'AI person'
     const identity = marker + ':' + key
-    let quality = personMode && this.options.text('aiQuality', 'SD') === 'HD' ? 'HD' : 'SD'
-    const night = this.options.get('aiNight', false), zone = this.options.cameraZone(key)
-    const confirmation = this.options.text('aiConfirmMode', 'Balanced'), framing = this.options.text('aiFraming', 'Full view')
+    let quality = personMode && this.options.camText('aiQuality', key, 'SD') === 'HD' ? 'HD' : 'SD'
+    const night = this.options.camBool('aiNight', key, false), zone = this.options.cameraZone(key)
+    const confirmation = this.options.camText('aiConfirmMode', key, 'Balanced'), framing = this.options.camText('aiFraming', key, 'Full view')
     const classes: DetectionLabel[] = []
-    if (this.options.get('aiDetectPerson', true)) classes.push('person')
-    if (this.options.get('aiDetectVehicle', false)) classes.push('vehicle')
-    if (this.options.get('aiDetectAnimal', false)) classes.push('animal')
+    if (this.options.camBool('aiDetectPerson', key, true)) classes.push('person')
+    if (this.options.camBool('aiDetectVehicle', key, false)) classes.push('vehicle')
+    if (this.options.camBool('aiDetectAnimal', key, false)) classes.push('animal')
     if (!classes.length) classes.push('person')
     const wantLive = this.options.liveDetectionEngine()
-    const alwaysAlert = this.options.localAlwaysAlert()
-    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, this.options.text('localMotionSensitivity', 'Normal'), wantLive, this.options.localPreviewMode()].join(':')
+    const alwaysAlert = this.options.localAlwaysAlertFor(key)
+    const sensitivity = this.options.camText('localMotionSensitivity', key, 'Normal')
+    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, sensitivity, wantLive, this.options.localPreviewMode()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
         this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
@@ -346,7 +347,6 @@ export class LocalMotionMonitor {
       }
     }
     if (!this.current(marker, key)) { this.pause('Session or camera changed during decoding'); return null }
-    const sensitivity = this.options.text('localMotionSensitivity', 'Normal')
     const threshold = personMode ? (sensitivity === 'Very high' ? 30 : sensitivity === 'High' ? 45 : sensitivity === 'Low' ? 70 : 55)
       : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
     const prefix = personMode ? 'ai51' : 'basic51'

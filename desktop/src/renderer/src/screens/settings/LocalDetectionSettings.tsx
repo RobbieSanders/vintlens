@@ -1,53 +1,110 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, Hint, Section } from '../../components/ui'
+import { Button, Hint, Section, Toggle } from '../../components/ui'
 import { bool, orderCameras, str, useApp } from '../../state'
 import { zoneSummary } from '../../../../shared/zones'
 import { SettingRow, SettingsCard, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
 
+const PER_CAM_BOOLS = ['aiDetectPerson', 'aiDetectVehicle', 'aiDetectAnimal', 'aiNight', 'localAlwaysAlert'] as const
+const PER_CAM_STRS = ['localDetectionMode', 'localMotionSensitivity', 'aiConfirmMode', 'aiQuality', 'aiFraming'] as const
+
 export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const a = kit.a
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
+  const [activeKey, setActiveKey] = useState('')
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
-  const [testCameraKey, setTestCameraKey] = useState('')
   const [motionTest, setMotionTest] = useState(false)
   const [engine, setEngine] = useState(false)
+  const [copying, setCopying] = useState(false)
 
   useEffect(() => { api.localCameras().then(setSelectedKeys, () => {}) }, [app.prefs])
 
   const ordered = orderCameras(app.allCameras, app.prefs.layout)
   const selectedCameras = ordered.filter(c => selectedKeys.includes(c.key))
-  const testCamera = selectedCameras.find(c => c.key === testCameraKey) ?? selectedCameras[0] ?? ordered[0] ?? null
+  const currentCam = ordered.find(c => c.key === activeKey) ?? selectedCameras[0] ?? ordered[0] ?? null
   const enabled = bool(a, 'localDetectionEnabled', true)
-  const ai = str(a, 'localDetectionMode', 'AI person') !== 'Basic motion'
-  const alwaysAlert = bool(a, 'localAlwaysAlert', false)
+
+  const has = (key: string): boolean => Object.prototype.hasOwnProperty.call(a, key)
+  const camBool = (camKey: string, base: string, fallback: boolean): boolean =>
+    has(base + ':' + camKey) ? bool(a, base + ':' + camKey, fallback) : bool(a, base, fallback)
+  const camStr = (camKey: string, base: string, fallback: string): string =>
+    has(base + ':' + camKey) ? str(a, base + ':' + camKey, fallback) : str(a, base, fallback)
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
 
   const toggleCamera = (key: string): void => {
-    const next = selectedKeys.includes(key)
-      ? selectedKeys.filter(k => k !== key)
-      : [...selectedKeys, key].slice(0, 6)
+    const turningOn = !selectedKeys.includes(key)
+    const next = turningOn ? [...selectedKeys, key].slice(0, 6) : selectedKeys.filter(k => k !== key)
+    if (turningOn) setActiveKey(key)
     void api.setLocalCameras(next).then(p => { app.setPrefs(p); return api.localCameras() }).then(setSelectedKeys, e => app.setStatus(message(e)))
   }
 
+  const cameraSummary = (key: string): string => {
+    const isAi = camStr(key, 'localDetectionMode', 'AI person') !== 'Basic motion'
+    const sens = camStr(key, 'localMotionSensitivity', 'Normal')
+    if (!isAi) return `Basic motion · ${sens}`
+    const what: string[] = []
+    if (camBool(key, 'aiDetectPerson', true)) what.push('People')
+    if (camBool(key, 'aiDetectVehicle', false)) what.push('Vehicles')
+    if (camBool(key, 'aiDetectAnimal', false)) what.push('Animals')
+    if (!what.length) what.push('People')
+    const extras = [what.join(', '), sens, zoneSummary(zoneFor(key))]
+    if (camBool(key, 'localAlwaysAlert', false)) extras.push('24/7')
+    return extras.join(' · ')
+  }
+
+  const copySettingsToAll = async (): Promise<void> => {
+    if (!currentCam || ordered.length < 2) return
+    setCopying(true)
+    try {
+      const targets = (selectedCameras.length > 1 ? selectedCameras : ordered).filter(c => c.key !== currentCam.key)
+      let latest = app.prefs
+      for (const target of targets) {
+        for (const base of PER_CAM_BOOLS) {
+          latest = await api.setPref('alerts', base + ':' + target.key, camBool(currentCam.key, base, base === 'aiDetectPerson'))
+        }
+        for (const base of PER_CAM_STRS) {
+          const def = base === 'localDetectionMode' ? 'AI person' : base === 'localMotionSensitivity' ? 'Normal' : base === 'aiConfirmMode' ? 'Balanced' : base === 'aiQuality' ? 'SD' : 'Full view'
+          latest = await api.setPref('alerts', base + ':' + target.key, camStr(currentCam.key, base, def))
+        }
+      }
+      app.setPrefs(latest)
+      app.setStatus(`Copied ${currentCam.name}’s AI settings to ${targets.length} other camera${targets.length === 1 ? '' : 's'} (zones kept separate).`)
+    } catch (e) {
+      app.setStatus(message(e))
+    } finally {
+      setCopying(false)
+    }
+  }
+
+  const ck = currentCam?.key ?? ''
+  const ai = ck ? camStr(ck, 'localDetectionMode', 'AI person') !== 'Basic motion' : true
+  const sens = ck ? camStr(ck, 'localMotionSensitivity', 'Normal') : 'Normal'
+  const confirm = ck ? camStr(ck, 'aiConfirmMode', 'Balanced') : 'Balanced'
+  const quality = ck ? camStr(ck, 'aiQuality', 'SD') : 'SD'
+  const framing = ck ? camStr(ck, 'aiFraming', 'Full view') : 'Full view'
+  const alwaysAlert = ck ? camBool(ck, 'localAlwaysAlert', false) : false
+  const camActive = ck ? selectedKeys.includes(ck) : false
+
   return <>
     <SettingsCard>
-      <Section>Cameras & local AI zones (this PC only)</Section>
+      <Section>Cameras & local AI status (this PC only)</Section>
       {kit.toggle('Enable local YOLOX-s AI & motion detection', 'localDetectionEnabled', true)}
-      <Hint>These settings and zones control VintLens’s offline YOLOX-s AI on this PC — they do not modify your Vivint app settings. Local AI pops up in ~1 s (including indoor cameras) and suppresses duplicate Vivint popups for 60 s while Vivint still logs Activity clips.</Hint>
+      <Hint>These settings and zones control VintLens’s offline YOLOX-s AI on this PC — they do not modify your Vivint app settings. Click any camera below to tune its individual sensitivity, objects, night IR, schedule, and zone.</Hint>
       {ordered.map(cam => {
         const active = selectedKeys.includes(cam.key)
+        const selected = currentCam?.key === cam.key
         return (
-          <div key={cam.key} className={`manage-row${active ? '' : ' muted-row'}`}>
+          <div key={cam.key} className={`manage-row${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
+            style={{ cursor: 'pointer' }} onClick={() => setActiveKey(cam.key)}>
             <div className="manage-info">
               <div className="manage-name">{cam.name}</div>
-              <div className="manage-meta">{active ? `YOLOX-s AI on · Zone: ${zoneSummary(zoneFor(cam.key))}` : 'Vivint alerts only (Local AI off)'}</div>
+              <div className="manage-meta">{active ? cameraSummary(cam.key) : 'Vivint alerts only (Local AI off)'}</div>
             </div>
-            <div className="manage-actions">
-              {active && <Button className="small" onClick={() => setZoneCamera({ key: cam.key, name: cam.name })}>Edit zone…</Button>}
+            <div className="manage-actions" onClick={e => e.stopPropagation()}>
+              {active && <Button className="small" onClick={() => setZoneCamera({ key: cam.key, name: cam.name })}>Zone…</Button>}
               <Button className={`small${active ? ' primary' : ''}`} onClick={() => toggleCamera(cam.key)}>{active ? 'AI On' : 'Enable AI'}</Button>
             </div>
           </div>
@@ -55,56 +112,76 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
       })}
     </SettingsCard>
 
-    {enabled && (
+    {enabled && currentCam && (
       <SettingsCard>
-        <Section>Alerts & popup preview</Section>
-        <SettingRow title="When to alert" subtitle="Choose whether local AI cameras alert 24/7 or follow Vivint’s armed modes."
-          value={alwaysAlert ? 'Always (even Disarmed)' : 'Match Vivint modes'}
-          onClick={() => kit.ask({ title: 'When should Local AI alert?', options: ['Match Vivint alarm modes', 'Always (even when Disarmed)'],
-            selected: alwaysAlert ? 'Always (even when Disarmed)' : 'Match Vivint alarm modes',
-            apply: (_v, i) => kit.set('alerts', 'localAlwaysAlert', i === 1) })} />
-        {kit.pick('Popup preview', 'localPreview', ['Snapshot + Live video', 'Snapshot', 'Recorded video', 'Text only'], 'Snapshot + Live video',
-          'Snapshot + Live video shows the AI box immediately, then switches to live video.')}
-        <Hint>Local AI automatically follows your Quiet hours and Do Not Disturb settings under Notifications, and shares one YOLOX-s process while VintLens is minimized or in the system tray.</Hint>
-      </SettingsCard>
-    )}
-
-    {enabled && (
-      <SettingsCard>
-        <Section>YOLOX-s AI settings</Section>
+        <Section>Per-camera AI settings · {currentCam.name}</Section>
+        {ordered.length > 1 && (
+          <div className="cam-tabs" role="tablist" aria-label="Choose camera to configure">
+            {ordered.map(cam => (
+              <button key={cam.key} type="button" role="tab" aria-selected={cam.key === currentCam.key}
+                className={`cam-tab${cam.key === currentCam.key ? ' active' : ''}`}
+                onClick={() => setActiveKey(cam.key)}>
+                {selectedKeys.includes(cam.key) ? '● ' : ''}{cam.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {!camActive && (
+          <Hint>Local AI is currently off for {currentCam.name}. Your settings below are saved and apply as soon as you click Enable AI.</Hint>
+        )}
+        <SettingRow title="Detection zone (this PC only)" subtitle="Draw green active areas or red masked areas (e.g. parked cars)."
+          value={zoneSummary(zoneFor(ck))} onClick={() => setZoneCamera({ key: ck, name: currentCam.name })} />
         <SettingRow title="Detection mode" subtitle="YOLOX-s (640×360 offline AI) recognizes objects accurately; Basic motion detects pixel changes."
           value={ai ? 'YOLOX-s AI' : 'Basic motion'}
-          onClick={() => kit.ask({ title: 'Detection mode', options: ['YOLOX-s AI', 'Basic motion'], selected: ai ? 'YOLOX-s AI' : 'Basic motion',
-            apply: v => kit.set('alerts', 'localDetectionMode', v === 'Basic motion' ? 'Basic motion' : 'AI person') })} />
+          onClick={() => kit.ask({ title: `${currentCam.name} · Detection mode`, options: ['YOLOX-s AI', 'Basic motion'], selected: ai ? 'YOLOX-s AI' : 'Basic motion',
+            apply: v => kit.set('alerts', 'localDetectionMode:' + ck, v === 'Basic motion' ? 'Basic motion' : 'AI person') })} />
         {ai && <>
-          {kit.toggle('Detect people', 'aiDetectPerson', true)}
-          {kit.toggle('Detect vehicles (cars, trucks, motorcycles)', 'aiDetectVehicle', false)}
-          {kit.toggle('Detect animals (dogs, cats, wildlife)', 'aiDetectAnimal', false)}
+          <Toggle label="Detect people" checked={camBool(ck, 'aiDetectPerson', true)} onChange={v => kit.set('alerts', 'aiDetectPerson:' + ck, v)} />
+          <Toggle label="Detect vehicles (cars, trucks, motorcycles)" checked={camBool(ck, 'aiDetectVehicle', false)} onChange={v => kit.set('alerts', 'aiDetectVehicle:' + ck, v)} />
+          <Toggle label="Detect animals (dogs, cats, wildlife)" checked={camBool(ck, 'aiDetectAnimal', false)} onChange={v => kit.set('alerts', 'aiDetectAnimal:' + ck, v)} />
         </>}
-        {kit.pick('Sensitivity', 'localMotionSensitivity', ['Low', 'Normal', 'High', 'Very high'], 'Normal',
-          ai ? 'Confidence threshold: Low 70%, Normal 55%, High 45%, Very high 30%.' : 'Pixel change percentage needed to trigger.')}
+        <SettingRow title="Sensitivity" subtitle={ai ? 'Confidence threshold: Low 70%, Normal 55%, High 45%, Very high 30%.' : 'Pixel change percentage needed to trigger.'}
+          value={sens}
+          onClick={() => kit.ask({ title: `${currentCam.name} · Sensitivity`, options: ['Low', 'Normal', 'High', 'Very high'], selected: sens,
+            apply: v => kit.set('alerts', 'localMotionSensitivity:' + ck, v) })} />
         {ai && <>
-          {kit.pick('Confirmation frames', 'aiConfirmMode', ['Responsive', 'Balanced', 'Strict'], 'Balanced', 'Responsive: 1 frame · Balanced: 2 of 5 frames · Strict: 3 in a row.')}
-          {kit.toggle('Automatic night vision enhancement', 'aiNight', false)}
-          {kit.pick('Camera stream quality', 'aiQuality', ['SD', 'HD'], 'SD', 'SD uses less CPU; YOLOX-s analyzes 640×360 frames offline.')}
-          {kit.pick('Camera framing', 'aiFraming', ['Full view', 'Center zoom'], 'Full view')}
+          <SettingRow title="Confirmation frames" subtitle="Responsive: 1 frame · Balanced: 2 of 5 frames · Strict: 3 in a row."
+            value={confirm}
+            onClick={() => kit.ask({ title: `${currentCam.name} · Confirmation frames`, options: ['Responsive', 'Balanced', 'Strict'], selected: confirm,
+              apply: v => kit.set('alerts', 'aiConfirmMode:' + ck, v) })} />
+          <Toggle label="Automatic night vision enhancement" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)} />
+          <SettingRow title="Camera stream quality" subtitle="SD uses less CPU; HD gives YOLOX-s sharper edges for distant or dark objects."
+            value={quality}
+            onClick={() => kit.ask({ title: `${currentCam.name} · Camera stream quality`, options: ['SD', 'HD'], selected: quality,
+              apply: v => kit.set('alerts', 'aiQuality:' + ck, v) })} />
+          <SettingRow title="Camera framing" value={framing}
+            onClick={() => kit.ask({ title: `${currentCam.name} · Camera framing`, options: ['Full view', 'Center zoom'], selected: framing,
+              apply: v => kit.set('alerts', 'aiFraming:' + ck, v) })} />
         </>}
+        <SettingRow title="When to alert" subtitle="Choose whether this camera alerts 24/7 or follows Vivint’s armed modes."
+          value={alwaysAlert ? 'Always (even Disarmed)' : 'Match Vivint modes'}
+          onClick={() => kit.ask({ title: `${currentCam.name} · When should Local AI alert?`, options: ['Match Vivint alarm modes', 'Always (even when Disarmed)'],
+            selected: alwaysAlert ? 'Always (even when Disarmed)' : 'Match Vivint alarm modes',
+            apply: (_v, i) => kit.set('alerts', 'localAlwaysAlert:' + ck, i === 1) })} />
+        <div className="action-row">
+          <Button primary onClick={() => setMotionTest(true)}>Live YOLOX test · {currentCam.name}</Button>
+          {ordered.length > 1 && (
+            <Button disabled={copying} onClick={() => void copySettingsToAll()}>Copy settings to all AI cameras</Button>
+          )}
+        </div>
       </SettingsCard>
     )}
 
     {enabled && (
       <SettingsCard>
-        <Section>Live YOLOX test & engine</Section>
-        {ordered.length > 1 && (
-          <SettingRow title="Camera to test" value={testCamera?.name ?? 'None'}
-            onClick={() => kit.ask({ title: 'Camera to test', options: ordered.map(c => c.name), selected: testCamera?.name,
-              apply: (_v, i) => setTestCameraKey(ordered[i].key) })} />
-        )}
+        <Section>Shared popup preview & capture engine</Section>
+        {kit.pick('Popup preview', 'localPreview', ['Snapshot + Live video', 'Snapshot', 'Recorded video', 'Text only'], 'Snapshot + Live video',
+          'Snapshot + Live video shows the AI box immediately, then switches to live video.')}
+        {kit.pick('Capture engine', 'detectionEngine', ['Live', 'Buffered'], 'Live', 'Live analyzes frames in real time; Buffered is the compatibility fallback.')}
         <div className="action-row">
-          <Button primary disabled={!testCamera} onClick={() => setMotionTest(true)}>Live YOLOX test</Button>
           <Button onClick={() => setEngine(true)}>Engine diagnostics</Button>
         </div>
-        {kit.pick('Capture engine', 'detectionEngine', ['Live', 'Buffered'], 'Live', 'Live analyzes frames in real time; Buffered is the compatibility fallback.')}
+        <Hint>Local AI automatically follows Quiet hours and Do Not Disturb under Notifications, and shares one YOLOX-s worker across up to 6 cameras.</Hint>
       </SettingsCard>
     )}
 
@@ -113,7 +190,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         onClose={() => setZoneCamera(null)}
         onSave={serialized => kit.set('alerts', 'aiZone:' + zoneCamera.key, serialized)} />
     )}
-    {motionTest && testCamera && <MotionTest cameraKey={testCamera.key} camera={testCamera.name} zoneRaw={zoneFor(testCamera.key)} onClose={() => setMotionTest(false)} />}
+    {motionTest && currentCam && <MotionTest cameraKey={currentCam.key} camera={currentCam.name} zoneRaw={zoneFor(currentCam.key)} onClose={() => setMotionTest(false)} />}
     {engine && <EngineDiagnostics onClose={() => setEngine(false)} />}
   </>
 }

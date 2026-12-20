@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store, migrateKeys } from '../src/main/store'
+import { AlertPreferences } from '../src/main/alertPrefs'
 import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES } from '../src/shared/prefKeys'
 import { describe, expect, it } from 'vitest'
 import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
@@ -86,6 +87,29 @@ describe('preference key migration', () => {
     migrateKeys(app, {}, RENAMED_PREFIXES)
     expect(app.bool('singleHD:1:10', false)).toBe(true)
     expect(app.has('singleHD43:1:10')).toBe(false)
+  })
+})
+
+describe('per-camera AI settings', () => {
+  it('overrides sensitivity, object types and always-alert per camera with global fallbacks', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-camai-'))
+    const store = new Store(join(dir, 'alerts.json'))
+    store.setMany({
+      localMotionSensitivity: 'Normal',
+      aiDetectAnimal: false,
+      localAlwaysAlert: false,
+      disarmed: false,
+      'localMotionSensitivity:1:33': 'High',
+      'aiDetectAnimal:1:46': true,
+      'localAlwaysAlert:1:33': true
+    })
+    const opts = new AlertPreferences(store)
+    expect(opts.camText('localMotionSensitivity', '1:33', 'Normal')).toBe('High')
+    expect(opts.camText('localMotionSensitivity', '1:46', 'Normal')).toBe('Normal')
+    expect(opts.camBool('aiDetectAnimal', '1:46', false)).toBe(true)
+    expect(opts.camBool('aiDetectAnimal', '1:33', false)).toBe(false)
+    expect(opts.matches({ key: '1:33:local-motion:1', camera: 'Driveway', kind: 'Person seen', arm: 'Disarmed', time: 1, history: null })).toBe(true)
+    expect(opts.matches({ key: '1:46:local-motion:2', camera: 'Backyard', kind: 'Animal seen', arm: 'Disarmed', time: 2, history: null })).toBe(false)
   })
 })
 

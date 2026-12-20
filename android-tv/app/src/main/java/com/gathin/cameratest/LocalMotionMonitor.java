@@ -130,15 +130,17 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(!test)clearTestSample();
         if(key.isEmpty()){pause("Off · No camera selected");return null;}
         if(!blocked.isEmpty()){pause("Paused · "+blocked);return null;}
-        String mode=options.localDetectionMode();boolean personMode="AI person".equals(mode);
+        String mode=options.localDetectionModeFor(key);boolean personMode="AI person".equals(mode);
         String identity=marker+":"+key;
-        String quality=personMode&&"HD".equals(options.prefs.getString("aiQuality","SD"))?"HD":"SD";
-        boolean night=options.get("aiNight",false);String zone=options.aiZoneFor(key);
-        String confirmation=options.prefs.getString("aiConfirmMode","Balanced"),framing=options.prefs.getString("aiFraming","Full view");
-        boolean detectPerson=options.get("aiDetectPerson",true),detectVehicle=options.get("aiDetectVehicle",false),detectAnimal=options.get("aiDetectAnimal",false);
+        String quality=personMode&&"HD".equals(options.camText("aiQuality",key,"SD"))?"HD":"SD";
+        boolean night=options.camBool("aiNight",key,false);String zone=options.aiZoneFor(key);
+        String confirmation=options.camText("aiConfirmMode",key,"Balanced"),framing=options.camText("aiFraming",key,"Full view");
+        boolean detectPerson=options.camBool("aiDetectPerson",key,true),detectVehicle=options.camBool("aiDetectVehicle",key,false),detectAnimal=options.camBool("aiDetectAnimal",key,false);
         if(!detectPerson&&!detectVehicle&&!detectAnimal)detectPerson=true;
         boolean wantLive=options.liveDetectionEngine();
-        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+detectPerson+":"+detectVehicle+":"+detectAnimal+":"+options.prefs.getString("localMotionSensitivity","Normal")+":"+wantLive+":"+options.localPreviewMode();
+        boolean alwaysAlert=options.localAlwaysAlertFor(key);
+        String sensitivity=options.camText("localMotionSensitivity",key,"Normal");
+        String config=quality+":"+night+":"+zone+":"+confirmation+":"+framing+":"+detectPerson+":"+detectVehicle+":"+detectAnimal+":"+alwaysAlert+":"+sensitivity+":"+wantLive+":"+options.localPreviewMode();
         if(!identity.equals(presenceKey)||!mode.equals(previousMode)||test!=previousTest||!config.equals(previousAiConfig)){
             if(!config.equals(previousAiConfig)||!mode.equals(previousMode)||!identity.equals(presenceKey)){hdFallback=false;liveFallback=false;liveRecordFailed=false;retryAt=0;pause("Detection settings changed");diagnostics.edit().putString("liveFallback54","None").apply();}
             presence.reset();tracking.reset();detector.reset();previousFrame=null;presenceKey=identity;previousMode=mode;previousTest=test;previousAiConfig=config;lastAlert=0;lastInferenceAt=0;
@@ -148,7 +150,6 @@ final class LocalMotionMonitor implements AutoCloseable {
         boolean usingLive=wantLive&&!liveFallback;
         if(!personMode&&ai!=null){ai.close();ai=null;}
         String arm=arms.get(key);
-        boolean alwaysAlert=options.localAlwaysAlert();
         String effectiveArm=arm!=null?arm:(alwaysAlert?"Disarmed":null);
         boolean eligibleArm=effectiveArm!=null&&(alwaysAlert||now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L))&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",effectiveArm,alwaysAlert||options.get("stay",true),alwaysAlert||options.get("away",true),alwaysAlert||options.get("disarmed",false),false,false,true,true);
         String suppression=options.get("dnd",false)?"Do not disturb enabled":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
@@ -222,7 +223,6 @@ final class LocalMotionMonitor implements AutoCloseable {
             }
         }
         if(!current(marker,key)){pause("Session or camera changed during decoding");return null;}
-        String sensitivity=options.prefs.getString("localMotionSensitivity","Normal");
         int threshold=personMode?("Very high".equals(sensitivity)?25:"High".equals(sensitivity)?40:"Low".equals(sensitivity)?70:55):("Very high".equals(sensitivity)?2:"High".equals(sensitivity)?4:"Low".equals(sensitivity)?15:8);
         String prefix=personMode?"ai51":"basic51";
         int[] triggerFrame=null;PersonDetector.Result triggerResult=null;

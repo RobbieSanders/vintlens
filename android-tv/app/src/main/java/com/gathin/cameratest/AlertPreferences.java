@@ -70,6 +70,24 @@ final class AlertPreferences {
         e.apply();
     }
     String localDetectionMode(){return "AI person".equals(prefs.getString("localDetectionMode","Basic motion"))?"AI person":"Basic motion";}
+    boolean camBool(String base,String cameraKey,boolean fallback){
+        if(cameraKey!=null&&!cameraKey.isEmpty()&&prefs.contains(base+":"+cameraKey))return prefs.getBoolean(base+":"+cameraKey,fallback);
+        return prefs.getBoolean(base,fallback);
+    }
+    String camText(String base,String cameraKey,String fallback){
+        if(cameraKey!=null&&!cameraKey.isEmpty()&&prefs.contains(base+":"+cameraKey))return prefs.getString(base+":"+cameraKey,fallback);
+        return prefs.getString(base,fallback);
+    }
+    void setCamBool(String base,String cameraKey,boolean value){
+        prefs.edit().putBoolean(cameraKey!=null&&!cameraKey.isEmpty()?base+":"+cameraKey:base,value).apply();
+    }
+    void setCamText(String base,String cameraKey,String value){
+        prefs.edit().putString(cameraKey!=null&&!cameraKey.isEmpty()?base+":"+cameraKey:base,value).apply();
+    }
+    String localDetectionModeFor(String cameraKey){
+        return "AI person".equals(camText("localDetectionMode",cameraKey,"Basic motion"))?"AI person":"Basic motion";
+    }
+    boolean localAlwaysAlertFor(String cameraKey){return camBool("localAlwaysAlert",cameraKey,false);}
     static boolean isLocalMotion(VivintClient.Alert a){return a!=null&&a.key.contains(":local-motion:");}
     String localMotionCamera(String session){
         return session!=null&&!session.isEmpty()&&AlertExtras.hash(session).equals(prefs.getString("localMotionSession",""))?prefs.getString("localMotionCamera",""):"";
@@ -84,7 +102,9 @@ final class AlertPreferences {
         if(get("dnd",false)||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;
         if(quietNow()&&!(get("quietOverride",false)&&AlertWindow.priority(a.kind,a.arm)==4))return false;
         boolean local=isLocalMotion(a);
-        boolean always=local&&localAlwaysAlert();
+        int localIdx=local?a.key.indexOf(":local-motion:"):-1;
+        String camKey=localIdx>0?a.key.substring(0,localIdx):"";
+        boolean always=local&&localAlwaysAlertFor(camKey);
         return SecurityPolicy.permitted(a.kind,a.arm,always||get("stay",true),always||get("away",true),always||get("disarmed",false),
             get("linger",true),get("doorbell",true),local||get("motion",false),local||get("person",get("motion",false)));
     }

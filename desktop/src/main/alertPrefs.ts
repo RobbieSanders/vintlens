@@ -60,6 +60,22 @@ export class AlertPreferences {
   }
   localDetectionMode(): string { return this.prefs.str('localDetectionMode', 'AI person') === 'Basic motion' ? 'Basic motion' : 'AI person' }
   localAlwaysAlert(): boolean { return this.get('localAlwaysAlert', false) }
+  /** Per-camera AI boolean setting (`<base>:<cameraKey>`), falling back to the global `<base>` default. */
+  camBool(base: string, cameraKey: string, fallback: boolean): boolean {
+    if (cameraKey && this.prefs.has(base + ':' + cameraKey)) return this.prefs.bool(base + ':' + cameraKey, fallback)
+    return this.prefs.bool(base, fallback)
+  }
+  /** Per-camera AI text setting (`<base>:<cameraKey>`), falling back to the global `<base>` default. */
+  camText(base: string, cameraKey: string, fallback: string): string {
+    if (cameraKey && this.prefs.has(base + ':' + cameraKey)) return this.prefs.str(base + ':' + cameraKey, fallback)
+    return this.prefs.str(base, fallback)
+  }
+  localDetectionModeFor(cameraKey: string): string {
+    return this.camText('localDetectionMode', cameraKey, 'AI person') === 'Basic motion' ? 'Basic motion' : 'AI person'
+  }
+  localAlwaysAlertFor(cameraKey: string): boolean {
+    return this.camBool('localAlwaysAlert', cameraKey, false)
+  }
   cameraZone(key: string): string { return this.prefs.str('aiZone:' + key, '') || this.prefs.str('aiZone', 'Full frame') }
   static isLocalMotion(a: Alert | null): boolean { return !!a && a.key.includes(':local-motion:') }
   localMotionCamera(session: string): string {
@@ -108,7 +124,8 @@ export class AlertPreferences {
     if (this.get('dnd', false) || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
     if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     const local = AlertPreferences.isLocalMotion(a)
-    const always = local && this.localAlwaysAlert()
+    const camKey = local ? a.key.split(':local-motion:')[0] : ''
+    const always = local && this.localAlwaysAlertFor(camKey)
     return SecurityPolicy.permitted(a.kind, a.arm, always || this.get('stay', true), always || this.get('away', true), always || this.get('disarmed', false),
       this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
   }
