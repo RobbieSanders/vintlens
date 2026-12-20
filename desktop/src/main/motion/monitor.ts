@@ -171,7 +171,7 @@ export class LocalMotionMonitor {
   awaitingLiveClip(block: string, active: Alert | null, marker: string): boolean {
     const p = this.pendingLiveClip
     return !!p && !!this.recorder?.liveFrames() && !!active && block === 'Another notification is active' && active.key === p.key && marker === p.session
-      && !this.ctx.visible() && (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && this.options.localMotionMatches(active, marker)
+      && this.ctx.foregroundAllowed() && (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && this.options.localMotionMatches(active, marker)
       && !this.options.get('dnd', false) && !this.options.snoozedNow() && !this.options.quietNow()
   }
 

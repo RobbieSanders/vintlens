@@ -92,7 +92,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         error(reason);pause("Live stream unavailable · Recovering with buffered engine");retryAt=now+1000L;
     }
     boolean awaitingLiveClip(String block,VivintClient.Alert active,String marker){
-        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&!MainActivity.visible&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.snoozedNow()&&!options.quietNow();
+        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&MainActivity.motionForegroundAllowed()&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.snoozedNow()&&!options.quietNow();
     }
     LocalEventPreview pollLiveClip(){
         if(pendingLiveClip==null)return null;

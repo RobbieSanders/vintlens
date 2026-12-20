@@ -414,7 +414,7 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     void renderAbout(){
         String ver=appVersion();
-        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.59.2":ver),22,WHITE));
+        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.59.3":ver),22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
