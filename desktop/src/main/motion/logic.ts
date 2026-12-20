@@ -180,8 +180,14 @@ export function enhance(rgb: Uint8Array, w: number, h: number, enabled: boolean)
   while (low < 255 && (sum += histogram[low]) < floor) low++
   sum = 0
   while (high > 0 && (sum += histogram[high]) < floor) high--
-  const gain = Math.min(1.18, Math.max(1, 210 / Math.max(1, high - low)))
   const gray = luminance(rgb), out = new Uint8Array(rgb.length)
+  // Shadow-lifting gamma curve (0.72) reveals dark cars and clothing in night IR instead of crushing shadows.
+  const span = Math.max(1, high - low)
+  const lut = new Uint8Array(256)
+  for (let i = 0; i < 256; i++) {
+    const norm = Math.max(0, Math.min(1, (i - low) / span))
+    lut[i] = Math.max(0, Math.min(255, Math.round(Math.pow(norm, 0.72) * 255)))
+  }
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x, v = gray[i]
     let total = v * 4, weight = 4
@@ -189,7 +195,7 @@ export function enhance(rgb: Uint8Array, w: number, h: number, enabled: boolean)
     if (x + 1 < w && Math.abs(gray[i + 1] - v) <= 18) { total += gray[i + 1]; weight++ }
     if (y > 0 && Math.abs(gray[i - w] - v) <= 18) { total += gray[i - w]; weight++ }
     if (y + 1 < h && Math.abs(gray[i + w] - v) <= 18) { total += gray[i + w]; weight++ }
-    const value = Math.max(0, Math.min(255, Math.round((total / weight - 128) * gain + 128)))
+    const value = lut[Math.max(0, Math.min(255, Math.round(total / weight)))]
     out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = value
   }
   return { pixels: out, applied: true }

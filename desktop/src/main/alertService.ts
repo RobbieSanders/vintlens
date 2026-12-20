@@ -480,11 +480,11 @@ export class AlertService {
   previewAuthorized(): boolean {
     if (!this.deps.awake() || !this.deps.vault.exists()) return false
     const grant = this.deps.vault.rememberedUntil(this.deps.security.str('mode', 'balanced'), this.deps.security.num('hours', 168))
-    return grant > Date.now() && !(this.deps.security.bool('sleep', false) && !this.deps.access.visible())
+    return grant > Date.now()
   }
 
   private localImageAllowed(event: Alert, marker: string): boolean {
-    return this.running && !this.deps.access.visible() && this.previewAuthorized() && !this.options.get('lowMemory', false) && marker !== ''
+    return this.running && this.previewAuthorized() && !this.options.get('lowMemory', false) && marker !== ''
       && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker) && this.options.localPreviewMode() !== 'Text only'
   }
 
@@ -565,7 +565,7 @@ export class AlertService {
     const localLive = local && !!localPreview && this.options.localPreviewMode() === 'Snapshot + Live video'
     const allowPreview = ((!local && this.options.previewEnabled()) || localLive)
       && (this.previewAuthorized() || (test && this.deps.access.canView()))
-      && (!visible || test)
+      && (!visible || test || localLive)
       && !this.options.get('lowMemory', false)
     return {
       key: a.key, camera: a.camera, kind: a.kind, title: this.title(a), arm: a.arm, time: a.time, test, interactive, durationMs,
@@ -633,9 +633,10 @@ export class AlertService {
 
   private popupAllowed(): boolean {
     const test = this.activeAlert?.key === 'test'
+    const local = AlertPreferences.isLocalMotion(this.activeAlert)
     return this.activeOverlay && !!this.activeAlert && this.activePayload?.previewAllowed === true
       && (this.previewAuthorized() || (test && this.deps.access.canView()))
-      && (!this.deps.access.visible() || test)
+      && (!this.deps.access.visible() || test || local)
   }
 
   /** Early SD stream prewarm triggered by PubNub signals or optional background keep-warm. */

@@ -425,7 +425,7 @@ export class LocalMotionMonitor {
     const aiKind = topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
     const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: effectiveArm!, time: eventWall, history: null }
     if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
-    if (triggerFrame && this.options.localPreviewMode() !== 'Text only' && !this.ctx.visible() && !this.options.get('lowMemory', false) && this.current(marker, key)) {
+    if (triggerFrame && this.options.localPreviewMode() !== 'Text only' && !this.options.get('lowMemory', false) && this.current(marker, key)) {
       try {
         const boxes = triggerResult ? triggerResult.boxes : []
         const video = this.options.localPreviewMode() === 'Recorded video'
