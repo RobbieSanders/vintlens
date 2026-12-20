@@ -197,7 +197,15 @@ abstract class SettingsScreen extends ActivityScreens {
                         camObjectToggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",camKey,false);
                         camObjectToggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",camKey,false);
                         button("Edit AI detection zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(camKey)),this::showZoneEditor);
-                        button("AI camera quality: "+alerts.camText("aiQuality",camKey,"SD"),()->chooseCamAlertText(camLabel+" · AI camera quality","aiQuality",camKey,new String[]{"SD","HD"},"SD"));
+                        VivintClient.Camera selectedCam=null;
+                        for(VivintClient.Camera c:allCameras)if(c.key.equals(camKey)){selectedCam=c;break;}
+                        boolean camHasHd=selectedCam==null||hdAvailable(selectedCam);
+                        if(camHasHd){
+                            button("AI camera quality: "+alerts.camText("aiQuality",camKey,"SD"),()->chooseCamAlertText(camLabel+" · AI camera quality","aiQuality",camKey,new String[]{"SD","HD"},"SD"));
+                        }else{
+                            Button sdOnly=button("AI camera quality: SD only (HD unavailable)",()->status.setText("HD is not available on "+camLabel+"; SD is used automatically."));
+                            sdOnly.setEnabled(false);sdOnly.setFocusable(false);
+                        }
                         camToggle("Automatic night vision enhancement","aiNight",camKey,false,null);
                         button("AI confirmation: "+alerts.camText("aiConfirmMode",camKey,"Balanced"),()->chooseCamAlertText(camLabel+" · AI confirmation","aiConfirmMode",camKey,new String[]{"Responsive","Balanced","Strict"},"Balanced"));
                         button("AI framing: "+alerts.camText("aiFraming",camKey,"Full view"),()->chooseCamAlertText(camLabel+" · AI framing","aiFraming",camKey,new String[]{"Full view","Center zoom"},"Full view"));
@@ -382,7 +390,7 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     void renderAbout(){
         String ver=appVersion();
-        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.58.0":ver),22,WHITE));
+        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.58.1":ver),22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

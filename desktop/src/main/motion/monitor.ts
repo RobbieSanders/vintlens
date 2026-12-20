@@ -8,7 +8,7 @@ import * as AlertLogic from '../core/alertLogic'
 import * as SecurityPolicy from '../core/securityPolicy'
 import { selectStream, type Alert, type Camera, type Stream } from '../core/vivint'
 import type { CameraAiStatus } from '../../shared/types'
-import { FfmpegProcess, rtspInput } from '../media/ffmpeg'
+import { FfmpegProcess, hdStatus, needsConversion, rtspInput } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
 import type { Store } from '../store'
 import type { SessionVault } from '../vault'
@@ -72,6 +72,7 @@ export class LocalMotionMonitor {
   private lastDetectionWall = 0
   private lastErrorText = ''
   private lastEngineLabel = 'Not started'
+  private decodeFails = 0
   private retryAt = 0; private lastAlert = 0
   private eventPreview: LocalEventPreview | null = null
 
@@ -213,7 +214,14 @@ export class LocalMotionMonitor {
   }
 
   private selectStream(camera: Camera, quality: string): Stream | null {
-    return selectStream(camera.streams, quality === 'HD')
+    if (quality === 'HD') {
+      const hd = selectStream(camera.streams, true)
+      const hasSd = camera.streams.some(s => !s.label.startsWith('HD'))
+      const hdBlocked = !hd || !hd.label.startsWith('HD') || (hasSd && (hdStatus(hd) === 'unavailable' || camera.streams.some(s => s.label.startsWith('HD') && hdStatus(s) === 'unavailable')))
+      if (!hdBlocked) return hd
+      return selectStream(camera.streams, false)
+    }
+    return selectStream(camera.streams, false)
   }
 
   async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number, targetKey?: string): Promise<Alert | null> {
@@ -284,7 +292,7 @@ export class LocalMotionMonitor {
           this.liveGuard = this.ctx.onLiveGuard ? this.ctx.onLiveGuard(true) : (this.d.set('liveActive54', true), this.d.commit())
           if (!this.liveGuard) throw new Error('Cannot save live recovery state')
           const record = (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && !this.liveRecordFailed
-          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: true, record, sampleInterval: this.sampleInterval, transcode: this.ctx.transcode(), cacheRoot: this.ctx.cacheRoot })
+          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: true, record, sampleInterval: this.sampleInterval, transcode: this.ctx.transcode() || needsConversion(stream), cacheRoot: this.ctx.cacheRoot })
           this.statsAt = 0; this.lastCpuAt = 0; this.lastReceived = 0; this.recordHealthAt = now; this.staleFrames = 0
           this.lastEngineLabel = 'Live'
           this.statusState = 'connecting'
@@ -295,7 +303,7 @@ export class LocalMotionMonitor {
           })
           this.report(`Connecting to ${this.camera.name} · Waiting for live frames`)
         } else {
-          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: false, record: true, sampleInterval: 1000, transcode: this.ctx.transcode(), cacheRoot: this.ctx.cacheRoot })
+          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: false, record: true, sampleInterval: 1000, transcode: this.ctx.transcode() || needsConversion(stream), cacheRoot: this.ctx.cacheRoot })
           this.lastEngineLabel = this.liveFallback ? 'Buffered fallback' : 'Buffered'
           this.statusState = 'connecting'
           this.d.setMany({ liveEngine54: this.lastEngineLabel, liveRecording54: true })
@@ -365,13 +373,22 @@ export class LocalMotionMonitor {
       frames = await sampleSegment(latest)
       if (!this.recorder) return null
       if (!frames.length) {
+        this.decodeFails++
         this.d.increment('motionDecodeFailures')
         this.tracking.reset()
         this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Frame decoding failed' })
         this.error('Video decoding returned no frame')
+        if (quality === 'HD' && this.decodeFails >= 2) {
+          this.hdFallback = true
+          this.decodeFails = 0
+          this.pause('HD frame decoding failed · Recovering with SD')
+          this.retryAt = now + 1000
+          return null
+        }
         this.report('Segment received · Frame decoding failed')
         return null
       }
+      this.decodeFails = 0
     }
     if (!this.current(marker, key)) { this.pause('Session or camera changed during decoding'); return null }
     const threshold = personMode ? (sensitivity === 'Very high' ? 30 : sensitivity === 'High' ? 45 : sensitivity === 'Low' ? 70 : 55)
@@ -506,7 +523,7 @@ export class LocalMotionMonitor {
       else { this.d.set('liveActive54', false); this.d.commit() }
       this.liveGuard = false
     }
-    this.camera = null; this.session = ''; this.lastSegment = ''
+    this.camera = null; this.session = ''; this.lastSegment = ''; this.decodeFails = 0
     this.detector.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
     this.statusState = reason.startsWith('AI failed') || reason.startsWith('Motion analysis failed') ? 'error' : 'paused'
     this.d.setMany({ aiConfirm52: 0, aiPresent53: false })

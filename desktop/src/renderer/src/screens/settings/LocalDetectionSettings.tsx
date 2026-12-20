@@ -82,7 +82,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         }
         for (const base of PER_CAM_STRS) {
           const def = base === 'localDetectionMode' ? 'AI person' : base === 'localMotionSensitivity' ? 'Normal' : base === 'aiConfirmMode' ? 'Balanced' : base === 'aiQuality' ? 'SD' : 'Full view'
-          batch[base + ':' + target.key] = camStr(currentCam.key, base, def)
+          const val = camStr(currentCam.key, base, def)
+          batch[base + ':' + target.key] = base === 'aiQuality' && val === 'HD' && !target.qualities.includes('HD') ? 'SD' : val
         }
       }
       const latest = await api.setPrefs('alerts', batch)
@@ -107,10 +108,11 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   }
 
   const ck = currentCam?.key ?? ''
+  const camHasHd = !!currentCam?.qualities.includes('HD')
   const ai = ck ? camStr(ck, 'localDetectionMode', 'AI person') !== 'Basic motion' : true
   const sens = ck ? camStr(ck, 'localMotionSensitivity', 'Normal') : 'Normal'
   const confirm = ck ? camStr(ck, 'aiConfirmMode', 'Balanced') : 'Balanced'
-  const quality = ck ? camStr(ck, 'aiQuality', 'SD') : 'SD'
+  const quality = ck && camHasHd ? camStr(ck, 'aiQuality', 'SD') : 'SD'
   const framing = ck ? camStr(ck, 'aiFraming', 'Full view') : 'Full view'
   const alwaysAlert = ck ? camBool(ck, 'localAlwaysAlert', false) : false
   const camActive = ck ? selectedKeys.includes(ck) : false
@@ -187,8 +189,10 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             onClick={() => kit.ask({ title: `${currentCam.name} · Confirmation frames`, options: ['Responsive', 'Balanced', 'Strict'], selected: confirm,
               apply: v => kit.set('alerts', 'aiConfirmMode:' + ck, v) })} />
           <Toggle label="Automatic night vision enhancement" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)} />
-          <SettingRow title="Camera stream quality" subtitle="SD uses less CPU; HD gives YOLOX-s sharper edges for distant or dark objects."
-            value={quality}
+          <SettingRow title="Camera stream quality"
+            subtitle={camHasHd ? 'SD uses less CPU; HD gives YOLOX-s sharper edges for distant or dark objects.' : 'HD is not available on this camera; SD is used automatically.'}
+            value={camHasHd ? quality : 'SD only'}
+            disabled={!camHasHd}
             onClick={() => kit.ask({ title: `${currentCam.name} · Camera stream quality`, options: ['SD', 'HD'], selected: quality,
               apply: v => kit.set('alerts', 'aiQuality:' + ck, v) })} />
           <SettingRow title="Camera framing" value={framing}

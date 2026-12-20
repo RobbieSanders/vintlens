@@ -33,6 +33,7 @@ final class LocalMotionMonitor implements AutoCloseable {
     private TimeShiftRecorder recorder;
     private VivintClient.Camera camera;
     private String session="",lastSegment="",lastReport="",currentKey="";
+    private int decodeFails;
     private long retryAt,lastAlert;
     private static volatile Sample preview;
     private LocalEventPreview eventPreview;
@@ -148,6 +149,10 @@ final class LocalMotionMonitor implements AutoCloseable {
             diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Waiting for fresh frames").apply();
         }
         if(hdFallback)quality="SD";
+        if("HD".equals(quality)){
+            long hdFailed=context.getSharedPreferences("MainActivity",Context.MODE_PRIVATE).getLong("hdUnavailable:"+key,0);
+            if(hdFailed>0&&System.currentTimeMillis()-hdFailed<=30L*24*60*60*1000)quality="SD";
+        }
         boolean usingLive=wantLive&&!liveFallback;
         if(!personMode&&ai!=null){ai.close();ai=null;}
         String arm=arms.get(key);
@@ -218,10 +223,16 @@ final class LocalMotionMonitor implements AutoCloseable {
             lastSegment=latest.getName();
             frames=sample(latest);
             if(frames.isEmpty()){
+                decodeFails++;
                 diagnostics.edit().putLong("motionDecodeFailures",diagnostics.getLong("motionDecodeFailures",0)+1).apply();
                 tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putString("aiValidation52","Frame decoding failed").apply();
-                error("Both Android video decoding methods returned no frame");report("Segment received · Frame decoding failed");return null;
+                error("Both Android video decoding methods returned no frame");
+                if("HD".equals(quality)&&decodeFails>=2){
+                    hdFallback=true;decodeFails=0;pause("HD frame decoding failed · Recovering with SD");retryAt=now+1000L;return null;
+                }
+                report("Segment received · Frame decoding failed");return null;
             }
+            decodeFails=0;
         }
         if(!current(marker,key)){pause("Session or camera changed during decoding");return null;}
         int threshold=personMode?("Very high".equals(sensitivity)?25:"High".equals(sensitivity)?40:"Low".equals(sensitivity)?70:55):("Very high".equals(sensitivity)?2:"High".equals(sensitivity)?4:"Low".equals(sensitivity)?15:8);
@@ -404,7 +415,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         if(ai!=null){ai.close();ai=null;}lastInferenceAt=0;
         if(recorder!=null){recorder.close();recorder=null;}
         if(liveGuard){diagnostics.edit().putBoolean("liveActive54",false).commit();liveGuard=false;}
-        camera=null;session="";lastSegment="";detector.reset();previousFrame=null;presence.pause();tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putBoolean("aiPresent53",false).apply();clearTestSample();report(reason);
+        camera=null;session="";lastSegment="";decodeFails=0;detector.reset();previousFrame=null;presence.pause();tracking.reset();diagnostics.edit().putInt("aiConfirm52",0).putBoolean("aiPresent53",false).apply();clearTestSample();report(reason);
     }
     @Override public void close(){clearEventPreview();pause("Stopped");presence.reset();if(ai!=null){ai.close();ai=null;}}
 }
