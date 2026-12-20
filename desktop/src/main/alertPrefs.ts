@@ -52,9 +52,34 @@ export class AlertPreferences {
   snoozeUntil(): number { const u = this.prefs.num('snoozeUntil', 0); return u > Date.now() ? u : 0 }
   snoozedNow(): boolean { return this.snoozeUntil() > Date.now() }
   setSnoozeUntil(until: number): void { this.prefs.set('snoozeUntil', until > Date.now() ? until : 0) }
+  cameraSnoozeUntil(cameraKey: string): number {
+    if (!cameraKey) return 0
+    const u = this.prefs.num('snoozeCam:' + cameraKey, 0)
+    return u > Date.now() ? u : 0
+  }
+  cameraSnoozedNow(cameraKey: string): boolean { return this.cameraSnoozeUntil(cameraKey) > Date.now() }
+  setCameraSnoozeUntil(cameraKey: string, until: number): void {
+    if (!cameraKey) return
+    this.prefs.set('snoozeCam:' + cameraKey, until > Date.now() ? until : 0)
+  }
   speakAlerts(): boolean { return this.get('speakAlerts', false) }
   globalHotkeys(): boolean { return this.get('globalHotkeys', false) }
-  aiGpu(): boolean { return this.get('aiGpu', false) }
+  aiModelMode(): 'Auto' | 'Accurate' | 'Fast' {
+    const v = this.prefs.str('aiModelMode', 'Auto')
+    return v === 'Accurate' || v === 'Fast' ? v : 'Auto'
+  }
+  aiGpuMode(): 'Auto' | 'On' | 'Off' {
+    if (this.prefs.has('aiGpuMode')) {
+      const v = this.prefs.str('aiGpuMode', 'Auto')
+      return v === 'On' || v === 'Off' ? v : 'Auto'
+    }
+    return this.get('aiGpu', false) ? 'On' : 'Auto'
+  }
+  aiGpu(): boolean { return this.aiGpuMode() === 'On' }
+  localClipSeconds(): 10 | 20 | 30 {
+    const n = this.prefs.num('localClipSeconds', 10)
+    return n === 20 || n === 30 ? n : 10
+  }
   saveLocalEvents(): boolean { return this.get('saveLocalEvents', true) }
   localEventsCapMb(): number { const n = this.prefs.num('localEventsCapMb', 500); return [250, 500, 1000, 2000].includes(n) ? n : 500 }
   localDetectionEnabled(): boolean { return this.get('localDetectionEnabled', true) }
@@ -168,7 +193,8 @@ export class AlertPreferences {
     if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
     if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     const local = AlertPreferences.isLocalMotion(a)
-    const camKey = local ? a.key.split(':local-motion:')[0] : ''
+    const camKey = local ? a.key.split(':local-motion:')[0] : a.history ? `${a.history.panel}:${a.history.device}` : ''
+    if (camKey && this.cameraSnoozedNow(camKey)) return false
     const always = local && this.localAlwaysAlertFor(camKey)
     return SecurityPolicy.permitted(a.kind, a.arm, always || this.get('stay', true), always || this.get('away', true), always || this.get('disarmed', false),
       this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))

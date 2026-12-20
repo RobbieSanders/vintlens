@@ -18,6 +18,7 @@ import { EventStats, selectStream } from '../src/main/core/vivint'
 import { cameraView } from '../src/main/access'
 import { setHdStatus } from '../src/main/media/ffmpeg'
 import { LocalEventStore } from '../src/main/motion/localEvents'
+import { classifyAiHardware } from '../src/main/motion/hardware'
 import { buildWebhookRequest, validWebhookUrl } from '../src/main/webhooks'
 import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
 import { clampPan, clampZoom } from '../src/shared/zoom'
@@ -325,6 +326,20 @@ describe('alert snooze', () => {
     expect(opts.snoozedNow()).toBe(false)
     expect(opts.matches(alert)).toBe(true)
   })
+  it('supports per-camera snooze without blocking other cameras', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-camsnooze-'))
+    const store = new Store(join(dir, 'alerts.json'))
+    store.setMany({ disarmed: true, person: true })
+    const opts = new AlertPreferences(store)
+    const living = { key: '1:10:local-motion:1', camera: 'Living Room', kind: 'Person seen', arm: 'Disarmed', time: Date.now(), history: null }
+    const porch = { key: '1:11:local-motion:2', camera: 'Porch', kind: 'Person seen', arm: 'Disarmed', time: Date.now(), history: null }
+    opts.setCameraSnoozeUntil('1:10', Date.now() + 60000)
+    expect(opts.cameraSnoozedNow('1:10')).toBe(true)
+    expect(opts.matches(living)).toBe(false)
+    expect(opts.matches(porch)).toBe(true)
+    opts.setCameraSnoozeUntil('1:10', 0)
+    expect(opts.matches(living)).toBe(true)
+  })
   it('unifies Local AI preview mode with the single Popups preview setting', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vl-preview-'))
     const opts = new AlertPreferences(new Store(join(dir, 'alerts.json')))
@@ -387,18 +402,59 @@ describe('webhooks', () => {
     expect(validWebhookUrl('file:///etc/passwd')).toBeNull()
     expect(validWebhookUrl('not a url')).toBeNull()
 
-    const ev = { kind: 'Person lingering', camera: 'Driveway', cameraKey: '1:11', arm: 'Armed Stay', time: 1700000000000, source: 'VintLens live detection', confidence: 92, snapshotDataUrl: 'data:image/jpeg;base64,AAA' }
+    const ev = { kind: 'Person lingering', camera: 'Driveway', cameraKey: '1:11', arm: 'Armed Stay', time: 1700000000000, source: 'VintLens live detection', confidence: 92, snapshotDataUrl: 'data:image/jpeg;base64,AAAA' }
     const jsonReq = buildWebhookRequest({ enabled: true, url: 'http://ha.local/hook', format: 'json', secret: 's3cr3t', includeSnapshot: true }, ev)
     expect(jsonReq.headers['X-VintLens-Secret']).toBe('s3cr3t')
-    const parsed = JSON.parse(jsonReq.body)
+    const parsed = JSON.parse(jsonReq.body as string)
     expect(parsed.event).toBe('Person lingering')
-    expect(parsed.snapshot).toBe('data:image/jpeg;base64,AAA')
+    expect(parsed.snapshot).toBe('data:image/jpeg;base64,AAAA')
 
     const discordReq = buildWebhookRequest({ enabled: true, url: 'https://discord.com/api/webhooks/1/2', format: 'discord', secret: '', includeSnapshot: false }, ev)
-    expect(JSON.parse(discordReq.body).embeds[0].title).toBe('Person lingering')
+    expect(JSON.parse(discordReq.body as string).embeds[0].title).toBe('Person lingering')
 
     const ntfyReq = buildWebhookRequest({ enabled: true, url: 'https://ntfy.sh/home', format: 'ntfy', secret: '', includeSnapshot: false }, ev)
     expect(ntfyReq.headers.Priority).toBe('high')
     expect(ntfyReq.body).toContain('Driveway')
+
+    const ntfySnap = buildWebhookRequest({ enabled: true, url: 'https://ntfy.sh/home', format: 'ntfy', secret: '', includeSnapshot: true }, ev)
+    expect(ntfySnap.headers['Content-Type']).toBe('image/jpeg')
+    expect(ntfySnap.headers.Filename).toBe('vintlens-detection.jpg')
+    expect(ntfySnap.headers.Message).toContain('Driveway')
+    expect(ntfySnap.body).toBeInstanceOf(Uint8Array)
+    expect((ntfySnap.body as Uint8Array).length).toBe(3)
+  })
+})
+
+describe('AI hardware auto-detection', () => {
+  it('recommends Accurate (YOLOX-m) + DirectML GPU on NVIDIA/AMD systems', () => {
+    const profile = classifyAiHardware({
+      cpuModel: 'AMD Ryzen 7 7800X3D', cpuThreads: 16, totalRamGb: 32,
+      gpuDevices: [{ vendorId: 0x10de, active: true }],
+      glRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0)',
+      hasAccurateModel: true
+    })
+    expect(profile.hasCapableGpu).toBe(true)
+    expect(profile.gpuName).toContain('RTX 4070')
+    expect(profile.recommendedModel).toBe('accurate')
+    expect(profile.recommendedGpu).toBe(true)
+  })
+  it('recommends Accurate (YOLOX-m) on CPU for fast multi-core PCs without a discrete GPU', () => {
+    const profile = classifyAiHardware({
+      cpuModel: 'Intel Core i7-13700', cpuThreads: 16, totalRamGb: 16,
+      gpuDevices: [{ vendorId: 0x1414, description: 'Microsoft Basic Render Driver' }],
+      hasAccurateModel: true
+    })
+    expect(profile.hasCapableGpu).toBe(false)
+    expect(profile.recommendedModel).toBe('accurate')
+    expect(profile.recommendedGpu).toBe(false)
+  })
+  it('recommends Fast (YOLOX-s) on compact/low-RAM PCs', () => {
+    const profile = classifyAiHardware({
+      cpuModel: 'Intel N100', cpuThreads: 4, totalRamGb: 4,
+      gpuDevices: [{ vendorId: 0x8086, description: 'Intel UHD Graphics' }],
+      hasAccurateModel: true
+    })
+    expect(profile.recommendedModel).toBe('fast')
+    expect(profile.recommendedGpu).toBe(false)
   })
 })

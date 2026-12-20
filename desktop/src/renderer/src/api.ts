@@ -1,5 +1,5 @@
 import type {
-  AccessState, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OverviewView,
+  AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OverviewView,
   PopupPayload, PrefScope, PrefValue, PrefsSnapshot, SnoozeState, StreamHandle, StreamRequest
 } from '../../shared/types'
 
@@ -64,11 +64,13 @@ export const api = {
   testResult: () => call<string>('alerts:test-result'),
   dismissAlert: () => call<void>('alerts:dismiss'),
   snoozeAlerts: (minutes: number) => call<SnoozeState>('alerts:snooze', minutes),
+  snoozeCamera: (cameraKey: string, minutes: number) => call<PrefsSnapshot>('alerts:snooze-camera', cameraKey, minutes),
   setDnd: (on: boolean) => call<PrefsSnapshot>('alerts:dnd', on),
   testWebhook: () => call<string>('alerts:test-webhook'),
   motionTest: (open: boolean, cameraKey?: string) => call<void>('motion:test', open, cameraKey),
   motionSample: () => call<MotionSample | null>('motion:sample'),
   motionStatuses: () => call<CameraAiStatus[]>('motion:statuses'),
+  aiHardware: () => call<AiHardwareProfile>('motion:hardware'),
   grabMotionFrame: (cameraKey: string) => call<{ width: number; height: number; pixels: Uint8Array } | null>('motion:grab-frame', cameraKey),
   localEvents: () => call<{ items: LocalAiEvent[]; bytes: number }>('local-events:list'),
   localEventsDir: () => call<{ dir: string; custom: boolean }>('local-events:dir'),
@@ -112,7 +114,7 @@ export const api = {
   popupRecorded: () => call<ClipResult>('popup:recorded'),
   popupRemoteStatus: (token: string) => call<{ status: number; blocked: boolean }>('popup:remote-status', token),
   popupSnapshot: () => call<{ image: string | null; allowed: boolean }>('popup:snapshot'),
-  popupAction: (action: 'dismiss' | 'view' | 'escape' | 'mask') => call<void>('popup:action', action),
+  popupAction: (action: 'dismiss' | 'view' | 'escape' | 'mask' | 'snooze30') => call<void>('popup:action', action),
   popupDiag: (key: string, value: string | number) => call<void>('popup:diag', key, value),
   popupHeight: (height: number) => bridge.send('popup:height', height),
 

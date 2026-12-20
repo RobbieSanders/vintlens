@@ -75,6 +75,7 @@ export interface RecorderOptions {
   sampleInterval: number
   transcode: boolean
   cacheRoot: string
+  motionClipSeconds?: number
 }
 
 export class TimeShiftRecorder {
@@ -110,9 +111,13 @@ export class TimeShiftRecorder {
     this.liveMode = options.live
     this.recordEnabled = options.record
     const retention = [10, 15, 30, 60].includes(options.minutes) ? options.minutes : 5
-    this.maxSegments = options.motion ? 8 : retention * 30
-    this.retentionMs = options.motion ? 24000 : retention * 60000
-    this.maxBytes = (options.motion ? 32 : Math.max(128, retention * 25)) * 1024 * 1024
+    const clipSec = options.motionClipSeconds && [10, 20, 30].includes(options.motionClipSeconds) ? options.motionClipSeconds : 10
+    const motionSegs = clipSec === 30 ? 20 : clipSec === 20 ? 14 : 8
+    const motionRetentionMs = (clipSec + 14) * 1000
+    const motionMaxMb = clipSec === 30 ? 64 : clipSec === 20 ? 48 : 32
+    this.maxSegments = options.motion ? motionSegs : retention * 30
+    this.retentionMs = options.motion ? motionRetentionMs : retention * 60000
+    this.maxBytes = (options.motion ? motionMaxMb : Math.max(128, retention * 25)) * 1024 * 1024
     const parent = join(options.cacheRoot, options.motion ? 'motion-buffer' : 'timeshift')
     mkdirSync(parent, { recursive: true })
     if (this.recordEnabled && freeBytes(parent) < MIN_FREE + 32 * 1024 * 1024) throw new Error('Not enough free storage')

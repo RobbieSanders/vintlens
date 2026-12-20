@@ -141,6 +141,24 @@ final class PersonValidation {
         private int[] prev;
         private int gw,gh;
         void reset(){bg=null;prev=null;gw=0;gh=0;}
+        /** Fast motion-first pre-gate: returns false when scene is completely still so AI can sleep. */
+        boolean checkActivity(int[] pixels,int width,int height){
+            if(pixels==null||width<=0||height<=0||pixels.length<width*height)return true;
+            int nextGw=Math.min(width,80),nextGh=Math.min(height,45);
+            if(bg==null||prev==null||gw!=nextGw||gh!=nextGh)return true;
+            int[] curr=downsample(pixels,width,height,nextGw,nextGh);
+            int total=gw*gh;
+            int bgShift=medianShift(curr,bg),prevShift=medianShift(curr,prev);
+            int fg=0,mot=0;
+            for(int i=0;i<total;i++){
+                if(Math.abs(curr[i]-bg[i]-bgShift)>=18f)fg++;
+                if(Math.abs(curr[i]-prev[i]-prevShift)>=16)mot++;
+                if(fg>=6||mot>=6)return true;
+            }
+            for(int i=0;i<total;i++)bg[i]+=0.05f*(curr[i]-bg[i]);
+            prev=curr;
+            return false;
+        }
         private static int[] downsample(int[] pixels,int width,int height,int gw,int gh){
             int[] out=new int[gw*gh];
             float sx=width/(float)gw,sy=height/(float)gh;

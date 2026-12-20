@@ -12,6 +12,8 @@ import { TimeShiftRecorder } from './media/timeShift'
 import { RtspRelay } from './media/rtspRelay'
 import { detectHardwareEncoder, setRelay, setStreamFixStore, type StreamFix } from './media/ffmpeg'
 import { LocalEventStore } from './motion/localEvents'
+import { detectAiHardware } from './motion/hardware'
+import { hasAccurateModel } from './motion/personDetector'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
 import { openStores } from './store'
@@ -67,6 +69,13 @@ app.whenReady().then(async () => {
   setStreamFixStore(savedFixes, value => stores.app.set('streamFixes', JSON.stringify(value)))
   // Finds a working hardware H.264 encoder for compatibility conversion (background, once).
   void detectHardwareEncoder().catch(() => null)
+  let aiHardwareProfile: Awaited<ReturnType<typeof detectAiHardware>> | null = null
+  const loadAiHardware = async (): Promise<Awaited<ReturnType<typeof detectAiHardware>>> => {
+    const profile = await detectAiHardware(hasAccurateModel(), () => app.getGPUInfo('complete').catch(() => app.getGPUInfo('basic')))
+    aiHardwareProfile = profile
+    return profile
+  }
+  void loadAiHardware().catch(() => null)
   const live = new LiveStreamHub()
   const media = new MediaRegistry(live)
   const icon = nativeImage.createFromPath(join(resources(), 'icon.png'))
@@ -216,6 +225,7 @@ app.whenReady().then(async () => {
     awake: () => awake,
     transcode: () => stores.app.bool('transcodeVideo', false),
     keepWarmKey: () => (stores.app.bool('keepConnectedBackground', false) ? stores.app.str('keepConnected', '') : ''),
+    aiHardware: () => aiHardwareProfile,
     openCamera: (camera, lifetime) => {
       access.requestCamera(camera, lifetime)
       const wasShown = windowShown()
@@ -250,7 +260,8 @@ app.whenReady().then(async () => {
     savedPopoutCount: () => loadSavedPopouts().length,
     popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
     updates,
-    installUpdate: () => { quitting = true; updates.install() }
+    installUpdate: () => { quitting = true; updates.install() },
+    getAiHardware: () => loadAiHardware()
   }))
 
   let updateNotifiedVersion = ''

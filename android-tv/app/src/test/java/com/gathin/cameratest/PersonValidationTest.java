@@ -88,4 +88,14 @@ public class PersonValidationTest {
             assertEquals(1,bg.evaluate(withPerson,w,h,Collections.singletonList(person),true).active.size());
         }
     }
+    @Test public void sceneBackgroundCheckActivitySkipsStillSceneAndWakesOnChange(){
+        PersonValidation.SceneBackground bg=new PersonValidation.SceneBackground();
+        int w=40,h=24;
+        int[] room=makeFrame(w,h,80,30,6,38,18,20);
+        assertTrue(bg.checkActivity(room,w,h));
+        bg.evaluate(room,w,h,Collections.emptyList(),false);
+        assertFalse(bg.checkActivity(room,w,h));
+        int[] entered=makeFrame(w,h,80,10,6,20,18,220);
+        assertTrue(bg.checkActivity(entered,w,h));
+    }
 }

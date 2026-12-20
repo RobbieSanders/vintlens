@@ -25,15 +25,17 @@ interface Request {
 
 let session: ort.InferenceSession | null = null
 let sessionGpu = false
+let sessionModelPath = ''
 let activeProvider: 'cpu' | 'dml' = 'cpu'
 let modelPath = ''
 const input = new Float32Array(3 * PLANE)
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
 
 async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
-  if (session && sessionGpu === wantGpu) return session
+  if (session && sessionGpu === wantGpu && sessionModelPath === modelPath) return session
   session = null
   sessionGpu = wantGpu
+  sessionModelPath = modelPath
   if (!modelPath) throw new Error('Model path unavailable')
   const threads = Math.min(4, Math.max(2, Math.floor(cpus().length / 2)))
   let candidate: ort.InferenceSession | null = null
@@ -123,6 +125,7 @@ async function infer(request: Request): Promise<unknown> {
   return {
     boxes: accepted, peak, rejected, validation, elapsed: Math.round(performance.now() - started),
     provider: activeProvider,
+    model: modelPath.endsWith('yolox_m.onnx') ? 'accurate' : 'fast',
     nightState: enhanced.applied ? 'Night enhancement on' : request.night ? 'Standard color input' : 'Night enhancement off'
   }
 }

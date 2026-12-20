@@ -652,6 +652,21 @@ abstract class AlertPopup extends Service {
                 previewStatus=new TextView(this);previewStatus.setText("Connecting to camera…");previewStatus.setTextColor(Color.WHITE);previewStatus.setTextSize(11);previewStatus.setMaxLines(2);box.addView(previewStatus);
             }
             if(AlertPreferences.isLocalMotion(a))attachLocalPreview(box,a,width);
+            if(interactive&&!isTest(a)){
+                int lidx=a.key.indexOf(":local-motion:");
+                final String snoozeKey=lidx>0?a.key.substring(0,lidx):(a.history!=null?a.history.panel+":"+a.history.device:"");
+                if(!snoozeKey.isEmpty()){
+                    Button snoozeBtn=popupButton("Snooze "+a.camera+" (30m)",false);
+                    snoozeBtn.setTextSize(12);
+                    snoozeBtn.setOnClickListener(v->{
+                        options.setCameraSnoozeUntil(snoozeKey,System.currentTimeMillis()+30L*60*1000);
+                        Toast.makeText(this,"Snoozed "+a.camera+" alerts for 30 minutes",Toast.LENGTH_SHORT).show();
+                        dismissPopup("Snoozed "+a.camera+" for 30 minutes");
+                    });
+                    LinearLayout.LayoutParams snp=new LinearLayout.LayoutParams(-1,dp(34));snp.topMargin=dp(4);
+                    box.addView(snoozeBtn,snp);
+                }
+            }
             LinearLayout actions=new LinearLayout(this);
             Button no=popupButton("Dismiss",false);no.setOnClickListener(v->dismissPopup("Dismiss button"));
             Button yes=popupButton("View live",true);yes.setOnClickListener(v->{

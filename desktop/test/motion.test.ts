@@ -330,6 +330,21 @@ describe('SceneBackground static-object suppression', () => {
     expect(flip.active).toEqual([])
     expect(flip.staticRejected).toBe(1)
   })
+
+  it('checkActivity skips AI inference on still scenes and wakes immediately on movement', () => {
+    const bg = new SceneBackground()
+    const w = 40, h = 24
+    const room = makeRgb(w, h, 80, { x0: 30, y0: 6, x1: 38, y1: 18, val: 20 })
+    // Before warmup, returns true so baseline can be seeded.
+    expect(bg.checkActivity(room, w, h)).toBe(true)
+    bg.evaluate(room, w, h, [], false)
+    // Identical scene and uniform lighting shift both stay asleep.
+    expect(bg.checkActivity(room, w, h)).toBe(false)
+    expect(bg.checkActivity(makeRgb(w, h, 115, { x0: 30, y0: 6, x1: 38, y1: 18, val: 55 }), w, h)).toBe(false)
+    // Person enters -> wakes AI immediately.
+    const entered = makeRgb(w, h, 80, { x0: 10, y0: 6, x1: 20, y1: 18, val: 220 })
+    expect(bg.checkActivity(entered, w, h)).toBe(true)
+  })
 })
 
 describe('custom camera detection zones', () => {

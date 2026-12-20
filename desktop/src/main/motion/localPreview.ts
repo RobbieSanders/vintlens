@@ -7,7 +7,7 @@ import { TimeShiftPlaylist, type Segment } from '../core/timeShiftPlaylist'
 import { MIN_FREE, deleteTree, freeBytes } from '../media/timeShift'
 import type { Box } from './logic'
 
-const MAX_CLIP = 12 * 1024 * 1024
+const MAX_CLIP = 24 * 1024 * 1024
 
 export class LocalEventPreview {
   clip: string | null
@@ -20,11 +20,14 @@ export class LocalEventPreview {
     return new LocalEventPreview(key, session, pixels.slice(), boxes, null, status, 0, 0, 0, deferredClip)
   }
 
-  static capture(cacheRoot: string, key: string, session: string, pixels: Uint8Array, boxes: Box[], segment: string | null, playlist: string | null, video: boolean, budgetMs = 250): LocalEventPreview {
+  static capture(cacheRoot: string, key: string, session: string, pixels: Uint8Array, boxes: Box[], segment: string | null, playlist: string | null, video: boolean, budgetMs = 250, clipSeconds = 10): LocalEventPreview {
     if (!video) return new LocalEventPreview(key, session, pixels.slice(), boxes, null, 'Detection snapshot')
     const size = (path: string): number => { try { const s = statSync(path); return s.isFile() ? s.size : 0 } catch { return 0 } }
     if (!segment || size(segment) === 0) return new LocalEventPreview(key, session, pixels.slice(), boxes, null, 'Recording unavailable · Snapshot shown')
-    const deadline = performance.now() + Math.max(250, Math.min(1500, budgetMs))
+    const targetMs = Math.max(5000, Math.min(30000, (clipSeconds === 20 || clipSeconds === 30 ? clipSeconds : 10) * 1000))
+    const maxDurationMs = targetMs + 4000
+    const maxSegs = clipSeconds === 30 ? 20 : clipSeconds === 20 ? 14 : 8
+    const deadline = performance.now() + Math.max(250, Math.min(2000, budgetMs))
     let folder: string | null = null
     try {
       const parent = join(cacheRoot, 'popup-clips')
@@ -35,16 +38,16 @@ export class LocalEventPreview {
       const selected: Segment[] = []
       let init: string | null = null
       if (playlist && size(playlist) > 0 && size(playlist) <= 65536) {
-        const p = TimeShiftPlaylist.parse(readFileSync(playlist, 'utf8'), 8)
+        const p = TimeShiftPlaylist.parse(readFileSync(playlist, 'utf8'), maxSegs)
         init = p.initSegment
         const source = dirname(playlist)
         let length = 0, duration = 0, end = -1
         p.segments.forEach((s, i) => { if (s.name === basename(segment)) end = i })
         for (let i = end; i >= 0; i--) {
           const s = p.segments[i], n = size(join(source, s.name))
-          if (n <= 0 || n > MAX_CLIP - length || (selected.length && duration + s.durationMs > 10000)) break
+          if (n <= 0 || n > MAX_CLIP - length || (selected.length && duration + s.durationMs > maxDurationMs)) break
           selected.unshift(s); length += n; duration += s.durationMs
-          if (duration >= 5000) break
+          if (duration >= targetMs) break
         }
       }
       if (!selected.length) throw new Error('Completed playlist segment unavailable or too large')

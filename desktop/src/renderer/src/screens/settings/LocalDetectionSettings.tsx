@@ -3,7 +3,7 @@ import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, Section, Toggle } from '../../components/ui'
 import { bool, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneSummary } from '../../../../shared/zones'
-import type { CameraAiStatus, PrefValue } from '../../../../shared/types'
+import type { AiHardwareProfile, CameraAiStatus, PrefValue } from '../../../../shared/types'
 import { SettingRow, SettingsCard, previewLabel, previewMode, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
@@ -24,9 +24,11 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const [clearArchive, setClearArchive] = useState(false)
   const [archiveDir, setArchiveDir] = useState<{ dir: string; custom: boolean } | null>(null)
   const [statuses, setStatuses] = useState<Record<string, CameraAiStatus>>({})
+  const [hardware, setHardware] = useState<AiHardwareProfile | null>(null)
 
   useEffect(() => { api.localCameras().then(setSelectedKeys, () => {}) }, [app.prefs])
   useEffect(() => { api.localEventsDir().then(setArchiveDir, () => {}) }, [])
+  useEffect(() => { api.aiHardware().then(setHardware, () => {}) }, [])
   useEffect(() => {
     let active = true
     const poll = (): void => {
@@ -131,6 +133,12 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const schedEnd = ck ? camNum(ck, 'aiScheduleEnd', 6 * 60) : 6 * 60
   const camActive = ck ? selectedKeys.includes(ck) : false
   const cooldownLabel = (sec: number): string => (sec <= 0 ? 'Off (presence-based)' : sec < 60 ? `${sec} seconds` : sec === 60 ? '1 minute' : `${sec / 60} minutes`)
+  const modelMode = str(a, 'aiModelMode', 'Auto')
+  const gpuMode = Object.prototype.hasOwnProperty.call(a, 'aiGpuMode') ? str(a, 'aiGpuMode', 'Auto') : (bool(a, 'aiGpu', false) ? 'On' : 'Auto')
+  const clipSec = num(a, 'localClipSeconds', 10)
+  const autoModelName = hardware?.recommendedModel === 'accurate' ? 'Accurate (YOLOX-m)' : 'Fast (YOLOX-s)'
+  const modelDisplay = modelMode === 'Accurate' ? 'Accurate (YOLOX-m)' : modelMode === 'Fast' ? 'Fast (YOLOX-s)' : `Auto (${hardware ? autoModelName : 'detecting…'})`
+  const gpuDisplay = gpuMode === 'On' ? 'On (DirectML)' : gpuMode === 'Off' ? 'Off (CPU only)' : `Auto (${hardware ? (hardware.recommendedGpu ? 'GPU DirectML' : 'CPU') : 'detecting…'})`
 
   return <>
     <SettingsCard>
@@ -141,7 +149,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         const active = selectedKeys.includes(cam.key)
         const selected = currentCam?.key === cam.key
         const st = statuses[cam.key]
-        const badge = active && st ? (
+        const camSnooze = num(a, 'snoozeCam:' + cam.key, 0)
+        const camSnoozed = camSnooze > Date.now()
+        const badge = camSnoozed ? `Snoozed until ${new Date(camSnooze).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : active && st ? (
           st.state === 'monitoring' ? `${st.fps > 0 ? `${st.fps} fps` : 'Active'}${st.inferenceMs > 0 ? ` · ${st.inferenceMs} ms` : ''}`
           : st.state === 'connecting' ? 'Connecting…'
           : st.state === 'error' ? 'Error'
@@ -153,11 +163,12 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             <div className="manage-info">
               <div className="manage-name">
                 {cam.name}
-                {badge && <span className={`ai-status-pill ${st.state}`}>{badge}</span>}
+                {badge && <span className={`ai-status-pill ${camSnoozed ? 'paused' : st.state}`}>{badge}</span>}
               </div>
               <div className="manage-meta">{active ? cameraSummary(cam.key) : 'Vivint alerts only (Local AI off)'}</div>
             </div>
             <div className="manage-actions" onClick={e => e.stopPropagation()}>
+              {camSnoozed && <Button className="small" onClick={() => { void api.snoozeCamera(cam.key, 0).then(app.setPrefs) }}>Resume</Button>}
               {active && <Button className="small" onClick={() => setZoneCamera({ key: cam.key, name: cam.name })}>Zone…</Button>}
               <Button className={`small${active ? ' primary' : ''}`} onClick={() => toggleCamera(cam.key)}>{active ? 'AI On' : 'Enable AI'}</Button>
             </div>
@@ -246,17 +257,61 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && (
       <SettingsCard>
-        <Section>Shared archive, schedule & capture engine</Section>
+        <Section>AI model, hardware & capture engine</Section>
+        {hardware && (
+          <div className="hw-profile-box">
+            <div className="hw-profile-title">Detected PC: {hardware.summary}</div>
+            <div className="hw-profile-reason">{hardware.reason}</div>
+          </div>
+        )}
+        <SettingRow title="AI detection model"
+          subtitle="Auto picks the best model for your PC and steps down automatically if inference slows down. Accurate (YOLOX-m) cuts false alerts; Fast (YOLOX-s) uses the least CPU."
+          value={modelDisplay}
+          onClick={() => kit.ask({
+            title: 'AI detection model',
+            options: [
+              `Auto — Recommended (${hardware ? autoModelName : 'matches your PC'})`,
+              'Accurate (YOLOX-m · best accuracy, heavier)',
+              'Fast (YOLOX-s · lightest CPU usage)'
+            ],
+            selected: modelMode === 'Accurate'
+              ? 'Accurate (YOLOX-m · best accuracy, heavier)'
+              : modelMode === 'Fast'
+                ? 'Fast (YOLOX-s · lightest CPU usage)'
+                : `Auto — Recommended (${hardware ? autoModelName : 'matches your PC'})`,
+            apply: (_v, i) => kit.set('alerts', 'aiModelMode', ['Auto', 'Accurate', 'Fast'][i])
+          })} />
+        <SettingRow title="GPU acceleration (DirectML)"
+          subtitle={hardware?.hasCapableGpu
+            ? `Auto enables GPU acceleration on your ${hardware.gpuName} (with automatic CPU fallback).`
+            : 'Auto uses CPU on this PC; you can still force DirectML On if you want to test it.'}
+          value={gpuDisplay}
+          onClick={() => kit.ask({
+            title: 'GPU acceleration (DirectML)',
+            options: [
+              `Auto — Recommended (${hardware?.recommendedGpu ? 'GPU DirectML' : 'CPU'})`,
+              'On (Force DirectML GPU)',
+              'Off (CPU only)'
+            ],
+            selected: gpuMode === 'On'
+              ? 'On (Force DirectML GPU)'
+              : gpuMode === 'Off'
+                ? 'Off (CPU only)'
+                : `Auto — Recommended (${hardware?.recommendedGpu ? 'GPU DirectML' : 'CPU'})`,
+            apply: (_v, i) => kit.set('alerts', 'aiGpuMode', ['Auto', 'On', 'Off'][i])
+          })} />
         <SettingRow title="Popup preview" subtitle="Shared with Vivint alerts — change under Settings › Popups."
           value={previewLabel(previewMode(a))}
           onClick={() => app.setSettingsCategory('Popups')} />
         {kit.pick('Capture engine', 'detectionEngine', ['Live', 'Buffered'], 'Live', 'Live analyzes frames in real time; Buffered is the compatibility fallback.')}
-        {kit.toggle('GPU acceleration for YOLOX-s AI (DirectML)', 'aiGpu', false)}
-        <Hint>Uses your Windows GPU when supported by DirectML (falls back to CPU automatically).</Hint>
         {kit.toggle('Keep Local AI active while viewing the Dashboard', 'localRunOnDashboard', false)}
         <Hint>Off (default): Local AI pauses while the Dashboard grid is open and resumes when VintLens is minimized to the tray. Turn on if you keep the Dashboard open on a second monitor and want live Local AI alerts + Spotlight highlights.</Hint>
         {kit.toggle('Save Local AI detections to Activity archive', 'saveLocalEvents', true)}
         {bool(a, 'saveLocalEvents', true) && <>
+          <SettingRow title="Local AI clip length" subtitle="How many seconds of footage to save for each Local AI detection."
+            value={`${clipSec} seconds`}
+            onClick={() => kit.ask({ title: 'Local AI clip length', options: ['10 seconds', '20 seconds', '30 seconds'], selected: `${clipSec} seconds`,
+              apply: (_v, i) => kit.set('alerts', 'localClipSeconds', [10, 20, 30][i]) })} />
           <SettingRow title="Local archive storage limit" subtitle="Older snapshots and clips are deleted automatically above this limit."
             value={`${num(a, 'localEventsCapMb', 500)} MB`}
             onClick={() => kit.ask({ title: 'Local archive storage limit', options: ['250 MB', '500 MB', '1000 MB', '2000 MB'], selected: `${num(a, 'localEventsCapMb', 500)} MB`,

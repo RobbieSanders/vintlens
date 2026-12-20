@@ -93,6 +93,33 @@ export class SceneBackground {
     this.gh = 0
   }
 
+  /**
+   * Fast motion-first pre-gate (<0.15 ms): returns false when the scene is completely still
+   * against both the learned background and previous frame so AI inference can be skipped.
+   * When still, smoothly adapts the background and advances `prev`.
+   */
+  checkActivity(rgb: Uint8Array, width: number, height: number): boolean {
+    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) return true
+    const gw = Math.min(width, 160)
+    const gh = Math.min(height, 90)
+    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return true
+    const curr = downsampleLuma(rgb, width, height, gw, gh)
+    const bg = this.bg
+    const prev = this.prev
+    const total = gw * gh
+    const bgShift = medianShift(curr, bg)
+    const prevShift = medianShift(curr, prev)
+    let fg = 0, mot = 0
+    for (let i = 0; i < total; i++) {
+      if (Math.abs(curr[i] - bg[i] - bgShift) >= 18) fg++
+      if (Math.abs(curr[i] - prev[i] - prevShift) >= 16) mot++
+      if (fg >= 8 || mot >= 8) return true
+    }
+    for (let i = 0; i < total; i++) bg[i] += 0.05 * (curr[i] - bg[i])
+    this.prev = curr
+    return false
+  }
+
   evaluate(
     rgb: Uint8Array,
     width: number,

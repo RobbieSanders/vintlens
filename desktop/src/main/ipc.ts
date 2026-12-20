@@ -26,7 +26,7 @@ import * as Recordings from './recordings'
 import type { AppSession } from './session'
 import type { Stores } from './store'
 import type { SessionVault } from './vault'
-import type { DiagnosticsSnapshot, DvrStatus, ImportedRecording, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest } from '../shared/types'
+import type { AiHardwareProfile, DiagnosticsSnapshot, DvrStatus, ImportedRecording, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest } from '../shared/types'
 
 export interface IpcDeps {
   access: AccessController
@@ -57,9 +57,10 @@ export interface IpcDeps {
   popoutCamera: (webContentsId: number) => { key: string; hd: boolean } | null
   updates: Updates
   installUpdate: () => void
+  getAiHardware: () => Promise<AiHardwareProfile>
 }
 
-const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds)$/
+const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds|alertFeedOpen)$/
 const VIEW_APP_KEYS = /^(singleHD:[0-9]+:[A-Za-z0-9_-]+|transcodeVideo)$/
 
 export { selectStream }
@@ -567,6 +568,14 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     alerts.snooze(Number.isFinite(mins) && mins > 0 ? Math.min(480, Math.round(mins)) : 0)
     return { until: options.snoozeUntil() }
   })
+  handle('alerts:snooze-camera', (_e, cameraKey: unknown, minutes: unknown) => {
+    access.requireView()
+    const key = str(cameraKey, 64)
+    if (!key) throw new SafeError('Invalid camera.')
+    const mins = Number(minutes)
+    alerts.snoozeCamera(key, Number.isFinite(mins) && mins > 0 ? Math.min(480, Math.round(mins)) : 0)
+    return snapshot()
+  })
   handle('alerts:dnd', (_e, on: unknown) => {
     access.requireView()
     stores.alerts.set('dnd', !!on)
@@ -578,6 +587,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     return alerts.testWebhook(cam?.name ?? 'Front Door', cam?.key ?? '0:0')
   })
   handle('motion:statuses', () => { access.requireSettings(); return alerts.aiStatuses() })
+  handle('motion:hardware', () => { access.requireSettings(); return deps.getAiHardware() })
   handle('local-events:list', () => {
     access.requireView()
     return { items: deps.localEvents.list(), bytes: deps.localEvents.storageBytes() }
@@ -717,7 +727,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('popup:recorded', event => alerts.popupRecordedLink(event.sender.id), 'popup')
   handle('popup:remote-status', (_e, token: unknown) => alerts.remoteStatus(str(token, 64)), 'popup')
   handle('popup:snapshot', event => alerts.popupSnapshot(event.sender.id), 'popup')
-  handle('popup:action', (event, action: unknown) => alerts.popupAction(event.sender.id, action === 'view' ? 'view' : action === 'escape' ? 'escape' : action === 'mask' ? 'mask' : 'dismiss'), 'popup')
+  handle('popup:action', (event, action: unknown) => alerts.popupAction(event.sender.id, action === 'view' ? 'view' : action === 'escape' ? 'escape' : action === 'mask' ? 'mask' : action === 'snooze30' ? 'snooze30' : 'dismiss'), 'popup')
   handle('popup:diag', (event, key: unknown, value: unknown) => alerts.popupDiagnostic(event.sender.id, str(key, 64), typeof value === 'number' ? value : str(value, 200)), 'popup')
 
   return { releaseMainMedia }

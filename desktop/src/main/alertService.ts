@@ -24,7 +24,7 @@ import * as Recordings from './recordings'
 import type { Store } from './store'
 import type { SessionVault } from './vault'
 import { sendWebhook } from './webhooks'
-import type { CameraAiStatus, PopupPayload, StreamHandle } from '../shared/types'
+import type { AiHardwareProfile, CameraAiStatus, PopupPayload, StreamHandle } from '../shared/types'
 import { addMaskedBox } from '../shared/zones'
 
 export interface AlertDeps {
@@ -43,6 +43,7 @@ export interface AlertDeps {
   awake(): boolean
   transcode(): boolean
   keepWarmKey(): string
+  aiHardware?(): AiHardwareProfile | null
   openCamera(camera: string, lifetimeMs: number): void
   foregroundToast(text: string): boolean
   notifyDashboard?(payload: { camera: string; cameraKey: string; kind: string; time: number }): void
@@ -137,6 +138,18 @@ export class AlertService {
     this.refreshTrayStatus()
   }
 
+  snoozeCamera(cameraKey: string, minutes: number): number {
+    const until = minutes > 0 ? Date.now() + minutes * 60000 : 0
+    this.options.setCameraSnoozeUntil(cameraKey, until)
+    if (until > 0 && this.activeAlert) {
+      const activeCam = AlertPreferences.isLocalMotion(this.activeAlert)
+        ? this.activeAlert.key.split(':local-motion:')[0]
+        : this.activeAlert.history ? `${this.activeAlert.history.panel}:${this.activeAlert.history.device}` : ''
+      if (activeCam === cameraKey) this.closePopup('Camera snoozed')
+    }
+    return until
+  }
+
   private scheduleSnoozeRefresh(): void {
     if (this.snoozeTimer) { clearTimeout(this.snoozeTimer); this.snoozeTimer = null }
     const until = this.options.snoozeUntil()
@@ -221,6 +234,7 @@ export class AlertService {
       visible: () => this.deps.access.visible(), foregroundAllowed: () => this.deps.access.motionForegroundAllowed(),
       testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode(),
       acquireAi: () => this.acquireSharedAi(),
+      aiHardware: () => this.deps.aiHardware?.() ?? null,
       onLiveGuard: active => this.setLiveGuard(active)
     })
   }
@@ -922,9 +936,22 @@ export class AlertService {
     if (allowed.includes(key) && (typeof value === 'string' ? value.length <= 200 : Number.isFinite(value))) this.diag(key, value)
   }
 
-  popupAction(sender: number, action: 'dismiss' | 'view' | 'escape' | 'mask'): void {
+  popupAction(sender: number, action: 'dismiss' | 'view' | 'escape' | 'mask' | 'snooze30'): void {
     if (sender !== this.deps.popups.webContentsId) return
     const a = this.activeAlert
+    if (action === 'snooze30' && a && !a.key.startsWith('test')) {
+      const camKey = AlertPreferences.isLocalMotion(a)
+        ? a.key.split(':local-motion:')[0]
+        : a.history ? `${a.history.panel}:${a.history.device}` : ''
+      if (camKey) {
+        this.options.setCameraSnoozeUntil(camKey, Date.now() + 30 * 60000)
+        this.deps.foregroundToast(`Snoozed ${a.camera} alerts for 30 minutes.`)
+        this.dismissPopup(`Snoozed ${a.camera} for 30 minutes`)
+        return
+      }
+      this.dismissPopup('Dismiss button')
+      return
+    }
     if (action === 'mask' && a && AlertPreferences.isLocalMotion(a)) {
       const camKey = a.key.split(':local-motion:')[0]
       const local = this.activePayload?.local

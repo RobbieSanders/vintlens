@@ -318,11 +318,16 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
         <div className="meta" style={{ color: 'var(--white)' }}>Detection frame · {display(payload.time)}</div>
         {(!payload.previewAllowed || view === 'local' || !!localClip) && <div className="meta">{localStatus}</div>}
         {replay && localClip && payload.interactive && <Button className="small" onClick={() => playLocal(localClip)}>Replay recording</Button>}
-        {payload.interactive && !payload.test && payload.local.boxes.length > 0 && (
-          <Button className="small" onClick={() => void api.popupAction('mask')}>Ignore this spot (false alert)</Button>
-        )}
       </>}
       {!payload.previewAllowed && !payload.local && status && <div className="meta">{status}</div>}
+      {payload.interactive && !payload.test && (
+        <div className="actions">
+          <Button className="small" onClick={() => void api.popupAction('snooze30')} title={`Mute ${payload.camera} alerts for 30 minutes`}>Snooze 30m</Button>
+          {payload.local && payload.local.boxes.length > 0 && (
+            <Button className="small" onClick={() => void api.popupAction('mask')} title="Add a masked zone around this false detection">Ignore spot</Button>
+          )}
+        </div>
+      )}
       {payload.interactive && (
         <div className="actions">
           <Button onClick={() => void api.popupAction('dismiss')}>Dismiss</Button>

@@ -7,7 +7,7 @@ const INVOKE = new Set([
   'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',
   'media:remote-status', 'media:release', 'recordings:list', 'recordings:open-folder', 'recordings:play',
   'prefs:get', 'prefs:set', 'prefs:set-many', 'prefs:profile', 'prefs:preview-mode', 'prefs:duration', 'prefs:local-camera', 'prefs:local-camera-get', 'prefs:local-cameras-get', 'prefs:local-cameras-set', 'prefs:alert-cameras', 'prefs:set-alert-cameras',
-  'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'alerts:snooze', 'alerts:dnd', 'alerts:test-webhook', 'motion:test', 'motion:sample', 'motion:grab-frame', 'motion:statuses',
+  'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'alerts:snooze', 'alerts:snooze-camera', 'alerts:dnd', 'alerts:test-webhook', 'motion:test', 'motion:sample', 'motion:grab-frame', 'motion:statuses', 'motion:hardware',
   'local-events:list', 'local-events:dir', 'local-events:choose-dir', 'local-events:reset-dir', 'local-events:snapshot', 'local-events:play', 'local-events:save-clip', 'local-events:delete', 'local-events:clear',
   'diag:snapshot', 'diag:alert-history', 'diag:report', 'diag:licenses', 'diag:put',
   'stream:prewarm', 'stream:timing', 'stream:is-open', 'stream:needs-conversion', 'stream:hd-unavailable', 'stream:clear-fixes', 'media:save-snapshot', 'dvr:save-clip', 'app:fullscreen', 'popout:open', 'popout:restore', 'popout:saved-count', 'popout:on-top', 'popout:camera',

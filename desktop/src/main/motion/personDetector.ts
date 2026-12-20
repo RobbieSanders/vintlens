@@ -14,11 +14,18 @@ export interface DetectionResult {
   validation: string
   nightState: string
   provider?: 'cpu' | 'dml'
+  model?: 'fast' | 'accurate'
 }
 
-export function modelPath(): string {
+export type AiModelTier = 'fast' | 'accurate'
+
+export function modelPath(tier: AiModelTier = 'fast'): string {
   const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
-  return join(base, 'models', 'yolox_s.onnx')
+  return join(base, 'models', tier === 'accurate' ? 'yolox_m.onnx' : 'yolox_s.onnx')
+}
+
+export function hasAccurateModel(): boolean {
+  return existsSync(modelPath('accurate'))
 }
 
 export class PersonDetector {
@@ -26,14 +33,14 @@ export class PersonDetector {
   private dead = false
   private closed = false
   private nextId = 1
-  private sentModel = false
+  private sentModelPath = ''
   private readonly mutex = new Mutex()
   private pending = new Map<number, { resolve: (r: DetectionResult) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
 
   constructor() {
-    if (!existsSync(modelPath())) throw new Error('AI model not installed')
+    if (!existsSync(modelPath('fast')) && !existsSync(modelPath('accurate'))) throw new Error('AI model not installed')
     this.child = utilityProcess.fork(join(__dirname, 'aiWorker.js'), [], { serviceName: 'VintLens AI', stdio: 'ignore' })
-    this.child.on('message', (message: { id: number; result?: { boxes: Box[]; peak: number; rejected: number; validation: string; elapsed: number; nightState: string; provider?: 'cpu' | 'dml' }; error?: string }) => {
+    this.child.on('message', (message: { id: number; result?: { boxes: Box[]; peak: number; rejected: number; validation: string; elapsed: number; nightState: string; provider?: 'cpu' | 'dml'; model?: AiModelTier }; error?: string }) => {
       const waiter = this.pending.get(message.id)
       if (!waiter) return
       this.pending.delete(message.id)
@@ -41,7 +48,7 @@ export class PersonDetector {
       if (message.error || !message.result) { waiter.reject(new Error(message.error ?? 'Invalid AI response')); return }
       const r = message.result
       if (!Array.isArray(r.boxes) || r.boxes.length > 100) { waiter.reject(new Error('Invalid AI response')); return }
-      waiter.resolve({ boxes: r.boxes, confidence: r.peak, elapsedMs: r.elapsed, rejected: r.rejected, validation: r.validation, nightState: r.nightState, provider: r.provider })
+      waiter.resolve({ boxes: r.boxes, confidence: r.peak, elapsedMs: r.elapsed, rejected: r.rejected, validation: r.validation, nightState: r.nightState, provider: r.provider, model: r.model })
     })
     this.child.on('exit', () => this.failed('AI process crashed or disconnected'))
   }
@@ -55,15 +62,17 @@ export class PersonDetector {
 
   isAlive(): boolean { return !this.dead && !this.closed && !!this.child }
 
-  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person'], gpu = false): Promise<DetectionResult> {
+  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person'], gpu = false, tier: AiModelTier = 'fast'): Promise<DetectionResult> {
     return this.mutex.run(() => {
       if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
+      const effectiveTier: AiModelTier = tier === 'accurate' && existsSync(modelPath('accurate')) ? 'accurate' : 'fast'
+      const target = modelPath(effectiveTier)
       const id = this.nextId++
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 15000)
+        const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 20000)
         this.pending.set(id, { resolve, reject, timer })
-        this.child!.postMessage({ id, modelPath: this.sentModel ? undefined : modelPath(), pixels, width, height, threshold, night, zone, framing, classes, gpu })
-        this.sentModel = true
+        this.child!.postMessage({ id, modelPath: this.sentModelPath === target ? undefined : target, pixels, width, height, threshold, night, zone, framing, classes, gpu })
+        this.sentModelPath = target
       })
     })
   }

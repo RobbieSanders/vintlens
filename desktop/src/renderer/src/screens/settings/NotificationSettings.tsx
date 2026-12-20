@@ -132,7 +132,11 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
             value={webhookSecretDraft}
             onChange={e => setWebhookSecretDraft(e.target.value)}
             onBlur={() => kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())} />
-          {str(a, 'webhookFormat', 'json') === 'json' && kit.toggle('Include Local AI snapshot in JSON payload', 'webhookSnapshot', false)}
+          {['json', 'ntfy'].includes(str(a, 'webhookFormat', 'json')) && kit.toggle(
+            str(a, 'webhookFormat', 'json') === 'ntfy' ? 'Upload Local AI JPEG snapshot to ntfy notification' : 'Include Local AI snapshot in JSON payload',
+            'webhookSnapshot',
+            false
+          )}
           <div className="action-row">
             <Button className="small" onClick={() => {
               kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())

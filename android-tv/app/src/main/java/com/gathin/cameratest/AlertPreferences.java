@@ -53,6 +53,16 @@ final class AlertPreferences {
     long snoozeUntil(){long u=prefs.getLong("snoozeUntil",0L);return u>System.currentTimeMillis()?u:0L;}
     boolean snoozedNow(){return snoozeUntil()>System.currentTimeMillis();}
     void setSnoozeUntil(long until){prefs.edit().putLong("snoozeUntil",until>System.currentTimeMillis()?until:0L).apply();}
+    long cameraSnoozeUntil(String cameraKey){
+        if(cameraKey==null||cameraKey.isEmpty())return 0L;
+        long u=prefs.getLong("snoozeCam:"+cameraKey,0L);
+        return u>System.currentTimeMillis()?u:0L;
+    }
+    boolean cameraSnoozedNow(String cameraKey){return cameraSnoozeUntil(cameraKey)>System.currentTimeMillis();}
+    void setCameraSnoozeUntil(String cameraKey,long until){
+        if(cameraKey==null||cameraKey.isEmpty())return;
+        prefs.edit().putLong("snoozeCam:"+cameraKey,until>System.currentTimeMillis()?until:0L).apply();
+    }
     boolean localDetectionEnabled(){return get("localDetectionEnabled",true);}
     int localQuietStart(){return prefs.getInt("localQuietStart",22*60);}
     int localQuietEnd(){return prefs.getInt("localQuietEnd",7*60);}
@@ -129,7 +139,8 @@ final class AlertPreferences {
         if(quietNow()&&!(get("quietOverride",false)&&AlertWindow.priority(a.kind,a.arm)==4))return false;
         boolean local=isLocalMotion(a);
         int localIdx=local?a.key.indexOf(":local-motion:"):-1;
-        String camKey=localIdx>0?a.key.substring(0,localIdx):"";
+        String camKey=localIdx>0?a.key.substring(0,localIdx):(a.history!=null?a.history.panel+":"+a.history.device:"");
+        if(!camKey.isEmpty()&&cameraSnoozedNow(camKey))return false;
         boolean always=local&&localAlwaysAlertFor(camKey);
         return SecurityPolicy.permitted(a.kind,a.arm,always||get("stay",true),always||get("away",true),always||get("disarmed",false),
             get("linger",true),get("doorbell",true),local||get("motion",false),local||get("person",get("motion",false)));

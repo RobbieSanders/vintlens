@@ -34,7 +34,7 @@ export function validWebhookUrl(raw: string): URL | null {
   }
 }
 
-export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent): { headers: Record<string, string>; body: string } {
+export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent): { headers: Record<string, string>; body: string | Uint8Array } {
   const headers: Record<string, string> = { 'User-Agent': 'VintLens-Desktop' }
   if (config.secret.trim()) headers['X-VintLens-Secret'] = config.secret.trim()
   const iso = new Date(event.time).toISOString()
@@ -62,15 +62,20 @@ export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent):
   }
 
   if (config.format === 'ntfy') {
-    headers['Content-Type'] = 'text/plain; charset=utf-8'
     headers['Title'] = `VintLens: ${event.kind}`
     headers['Priority'] = event.kind === 'Doorbell pressed' || event.kind === 'Person lingering' ? 'high' : 'default'
     headers['Tags'] = event.kind === 'Doorbell pressed' ? 'bell' : event.kind.includes('Person') ? 'bust_in_silhouette' : event.kind.includes('Vehicle') ? 'car' : 'camera'
     const extra = event.confidence && event.confidence > 0 ? ` (${event.confidence}%)` : ''
-    return {
-      headers,
-      body: `${event.kind} at ${event.camera}${extra} · ${event.arm} · ${event.source}`
+    const summary = `${event.kind} at ${event.camera}${extra} · ${event.arm} · ${event.source}`
+    const jpegMatch = config.includeSnapshot && event.snapshotDataUrl ? /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(event.snapshotDataUrl) : null
+    if (jpegMatch) {
+      headers['Content-Type'] = 'image/jpeg'
+      headers['Filename'] = 'vintlens-detection.jpg'
+      headers['Message'] = summary
+      return { headers, body: new Uint8Array(Buffer.from(jpegMatch[1], 'base64')) }
     }
+    headers['Content-Type'] = 'text/plain; charset=utf-8'
+    return { headers, body: summary }
   }
 
   headers['Content-Type'] = 'application/json'

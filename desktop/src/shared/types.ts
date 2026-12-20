@@ -150,6 +150,19 @@ export interface CameraAiStatus {
   error: string
 }
 
+export interface AiHardwareProfile {
+  cpuModel: string
+  cpuThreads: number
+  totalRamGb: number
+  gpuName: string
+  hasCapableGpu: boolean
+  hasAccurateModel: boolean
+  recommendedModel: 'accurate' | 'fast'
+  recommendedGpu: boolean
+  summary: string
+  reason: string
+}
+
 export interface LocalAiEvent {
   id: string
   time: number

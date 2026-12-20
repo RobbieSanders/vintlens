@@ -7,14 +7,14 @@ import { AlertPreferences } from '../alertPrefs'
 import * as AlertLogic from '../core/alertLogic'
 import * as SecurityPolicy from '../core/securityPolicy'
 import { selectStream, type Alert, type Camera, type Stream } from '../core/vivint'
-import type { CameraAiStatus } from '../../shared/types'
+import type { AiHardwareProfile, CameraAiStatus } from '../../shared/types'
 import { FfmpegProcess, hdStatus, needsConversion, rtspInput } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
 import type { Store } from '../store'
 import type { SessionVault } from '../vault'
 import { LocalEventPreview } from './localPreview'
 import { LocalMotionDetector, PersonPresence, SceneBackground, Tracker, luminance, sameFrame, type Box } from './logic'
-import { PersonDetector, type DetectionResult } from './personDetector'
+import { PersonDetector, type AiModelTier, type DetectionResult } from './personDetector'
 import type { DetectionLabel } from './yolox'
 
 export const WIDTH = FRAME_WIDTH
@@ -29,9 +29,11 @@ export interface MotionContext {
   foregroundAllowed(): boolean
   testActive(): boolean
   transcode(): boolean
-  /** Shared YOLOX-s worker across monitored cameras so multi-camera AI uses one ONNX process. */
+  /** Shared YOLOX worker across monitored cameras so multi-camera AI uses one ONNX process. */
   acquireAi?(): PersonDetector
   releaseAi?(): void
+  /** Detected PC hardware profile for Auto model & DirectML GPU selection. */
+  aiHardware?(): AiHardwareProfile | null
   /** Reference-counted live-session crash guard managed once by AlertService. */
   onLiveGuard?(active: boolean): boolean
 }
@@ -52,6 +54,7 @@ export class LocalMotionMonitor {
   private readonly scene = new SceneBackground()
   private previousAiConfig = ''
   private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private systemLowMemory = false
+  private accurateSlowFallback = false; private slowAccurateCount = 0
   private memoryCheckedAt = 0; private statsAt = 0; private staleFrames = 0; private lastCpuAt = 0; private lastCpu = 0; private lastReceived = 0; private recordHealthAt = 0
   private sampleInterval = 900
   private availableMiB = 0
@@ -171,9 +174,10 @@ export class LocalMotionMonitor {
 
   awaitingLiveClip(block: string, active: Alert | null, marker: string): boolean {
     const p = this.pendingLiveClip
+    const camKey = p ? p.key.split(':local-motion:')[0] : ''
     return !!p && !!this.recorder?.liveFrames() && !!active && block === 'Another notification is active' && active.key === p.key && marker === p.session
       && this.ctx.foregroundAllowed() && (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && this.options.localMotionMatches(active, marker)
-      && !this.options.get('dnd', false) && !this.options.snoozedNow() && !this.options.quietNow()
+      && !this.options.get('dnd', false) && !this.options.snoozedNow() && !this.options.cameraSnoozedNow(camKey) && !this.options.quietNow()
   }
 
   pollLiveClip(): LocalEventPreview | null {
@@ -196,7 +200,7 @@ export class LocalMotionMonitor {
     try {
       if (isFresh) {
         this.d.set('liveClipStage55', 'Preparing completed footage')
-        result = LocalEventPreview.capture(this.ctx.cacheRoot, pending.key, pending.session, pending.pixels, pending.boxes, latest, this.recorder!.playlist(), true, 1500)
+        result = LocalEventPreview.capture(this.ctx.cacheRoot, pending.key, pending.session, pending.pixels, pending.boxes, latest, this.recorder!.playlist(), true, 1800, this.options.localClipSeconds())
       } else {
         const reason = !recordingOk ? 'Recording unavailable' : latest === null ? 'No completed recording segment' : 'No completed segment covering detection'
         result = LocalEventPreview.snapshot(pending.key, pending.session, pending.pixels, pending.boxes, reason + ' · Snapshot shown')
@@ -247,10 +251,14 @@ export class LocalMotionMonitor {
     const alwaysAlert = this.options.localAlwaysAlertFor(key)
     const ignoreStatic = this.options.camBool('aiIgnoreStatic', key, true)
     const sensitivity = this.options.camText('localMotionSensitivity', key, 'Normal')
-    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, ignoreStatic, sensitivity, wantLive, this.options.localPreviewMode(), this.options.aiGpu(), this.options.saveLocalEvents()].join(':')
+    const modelMode = this.options.aiModelMode()
+    const gpuMode = this.options.aiGpuMode()
+    const clipSec = this.options.localClipSeconds()
+    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, ignoreStatic, sensitivity, wantLive, this.options.localPreviewMode(), modelMode, gpuMode, clipSec, this.options.saveLocalEvents()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
         this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
+        this.accurateSlowFallback = false; this.slowAccurateCount = 0
         this.pause('Detection settings changed')
         this.d.set('liveFallback54', 'None')
       }
@@ -259,6 +267,9 @@ export class LocalMotionMonitor {
       this.lastAlert = 0; this.lastInferenceAt = 0
       this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Waiting for fresh frames' })
     }
+    const hw = this.ctx.aiHardware?.() ?? null
+    const aiTier: AiModelTier = modelMode === 'Accurate' || (modelMode === 'Auto' && !this.accurateSlowFallback && hw?.recommendedModel === 'accurate') ? 'accurate' : 'fast'
+    const useGpu = gpuMode === 'On' || (gpuMode === 'Auto' && !!hw?.recommendedGpu)
     if (this.hdFallback) quality = 'SD'
     const usingLive = wantLive && !this.liveFallback
     if (!personMode && this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
@@ -266,7 +277,7 @@ export class LocalMotionMonitor {
     const effectiveArm = arm ?? (alwaysAlert ? 'Disarmed' : undefined)
     const eligibleArm = effectiveArm !== undefined && (alwaysAlert || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
       && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, alwaysAlert || this.options.get('stay', true), alwaysAlert || this.options.get('away', true), alwaysAlert || this.options.get('disarmed', false), false, false, true, true)
-    const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.snoozedNow() ? 'Alerts snoozed' : this.options.quietNow() ? 'Quiet hours'
+    const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.snoozedNow() ? 'Alerts snoozed' : this.options.cameraSnoozedNow(key) ? 'Camera snoozed' : this.options.quietNow() ? 'Quiet hours'
       : this.options.cameraOutsideSchedule(key) ? 'Outside camera active schedule'
       : !eligibleArm ? (arm === undefined ? 'Alarm mode not yet available' : 'Notifications disabled or stale for ' + arm) : ''
     if (!test && suppression) { this.pause('Paused · ' + suppression); return null }
@@ -295,7 +306,7 @@ export class LocalMotionMonitor {
           this.liveGuard = this.ctx.onLiveGuard ? this.ctx.onLiveGuard(true) : (this.d.set('liveActive54', true), this.d.commit())
           if (!this.liveGuard) throw new Error('Cannot save live recovery state')
           const record = (this.options.localPreviewMode() === 'Recorded video' || this.options.saveLocalEvents()) && !this.liveRecordFailed
-          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: true, record, sampleInterval: this.sampleInterval, transcode: this.ctx.transcode() || needsConversion(stream), cacheRoot: this.ctx.cacheRoot })
+          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: true, record, sampleInterval: this.sampleInterval, transcode: this.ctx.transcode() || needsConversion(stream), cacheRoot: this.ctx.cacheRoot, motionClipSeconds: clipSec })
           this.statsAt = 0; this.lastCpuAt = 0; this.lastReceived = 0; this.recordHealthAt = now; this.staleFrames = 0
           this.lastEngineLabel = 'Live'
           this.statusState = 'connecting'
@@ -306,7 +317,7 @@ export class LocalMotionMonitor {
           })
           this.report(`Connecting to ${this.camera.name} · Waiting for live frames`)
         } else {
-          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: false, record: true, sampleInterval: 1000, transcode: this.ctx.transcode() || needsConversion(stream), cacheRoot: this.ctx.cacheRoot })
+          this.recorder = new TimeShiftRecorder(stream, { minutes: 5, motion: true, live: false, record: true, sampleInterval: 1000, transcode: this.ctx.transcode() || needsConversion(stream), cacheRoot: this.ctx.cacheRoot, motionClipSeconds: clipSec })
           this.lastEngineLabel = this.liveFallback ? 'Buffered fallback' : 'Buffered'
           this.statusState = 'connecting'
           this.d.setMany({ liveEngine54: this.lastEngineLabel, liveRecording54: true })
@@ -410,11 +421,25 @@ export class LocalMotionMonitor {
         if (personMode) {
           const inferenceStart = performance.now()
           if (!usingLive && this.lastInferenceAt !== 0 && inferenceStart - this.lastInferenceAt < 500) continue
+          // Motion-first AI pre-gate: skip YOLOX inference on dead-still rooms when nobody is present.
+          if (ignoreStatic && !test && !this.presence.isPresent() && this.tracking.streak() === 0 && !this.scene.checkActivity(frame, WIDTH, HEIGHT)) {
+            this.d.setMany({ aiValidation52: 'Scene still · AI sleeping (CPU/GPU saved)', aiConfirm52: 0 })
+            display = frame
+            continue
+          }
           this.lastInferenceAt = inferenceStart
           const ai = this.ai
           if (!ai) return null
-          const rawResult = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, this.options.aiGpu())
+          const rawResult = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, useGpu, aiTier)
           if (!this.recorder) return null
+          if (modelMode === 'Auto' && aiTier === 'accurate') {
+            if (rawResult.elapsedMs > 1100) {
+              this.slowAccurateCount++
+              if (this.slowAccurateCount >= 3) this.accurateSlowFallback = true
+            } else {
+              this.slowAccurateCount = 0
+            }
+          }
           const rawCandidates: Box[] = rawResult.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
           const bg = ignoreStatic ? this.scene.evaluate(frame, WIDTH, HEIGHT, rawCandidates, this.presence.isPresent()) : null
           const candidates = bg ? bg.active : rawCandidates
@@ -436,7 +461,8 @@ export class LocalMotionMonitor {
             aiNightState52: `${result.nightState} · ${framing}`
           })
           if (!this.ctx.visible()) this.decision(confirmed ? `${labelName} confirmed` : `${result.validation} · ${this.tracking.streak()}/${required}`)
-          this.d.set('personRuntimeStatus', `YOLOX-s AI (${result.provider === 'dml' ? 'GPU DirectML' : 'CPU'}) · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms`)
+          const modelLabel = result.model === 'accurate' ? 'YOLOX-m' : 'YOLOX-s'
+          this.d.set('personRuntimeStatus', `${modelLabel} AI (${result.provider === 'dml' ? 'GPU DirectML' : 'CPU'}) · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms${this.accurateSlowFallback ? ' · Auto stepped down to Fast' : ''}`)
           inference = result.elapsedMs
           this.lastInferenceMs = inference
           best = result; display = frame; people = result.boxes.length
@@ -513,7 +539,7 @@ export class LocalMotionMonitor {
             this.pendingClipWall = eventWall
             if (video) this.d.setMany({ liveClipStage55: 'Awaiting popup handoff', liveClipWait55: 0, liveClipPrepare55: 0, liveClipBytes55: 0, liveClipDuration55: 0, liveClipSegments55: 0, liveClipFirstFrame55: 0 })
           }
-        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), wantClip)
+        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), wantClip, 400, clipSec)
       } catch { /* preview is optional */ }
     }
     this.lastAlert = now

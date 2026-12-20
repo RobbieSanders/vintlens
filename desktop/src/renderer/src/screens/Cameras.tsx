@@ -4,12 +4,12 @@ import { Button, ChoiceDialog, Heading, Section, Spinner } from '../components/u
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
-import { bool, num, orderCameras, useApp } from '../state'
-import type { CameraView } from '../../../shared/types'
+import { bool, eventTime, num, orderCameras, useApp } from '../state'
+import type { CameraView, HistoryView, LocalAiEvent } from '../../../shared/types'
 
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
-  alertKind?: string; isSpotlightMain?: boolean; canSpotlight?: boolean; onSpotlight?: () => void;
+  alertKind?: string; snoozedUntil?: number; isSpotlightMain?: boolean; canSpotlight?: boolean; onSpotlight?: () => void;
   onToggleAudio: () => void; onSnapshot: (source: HTMLVideoElement | HTMLCanvasElement | null) => void;
   onPopout: () => void; onOpen: (fullscreen: boolean) => void;
   onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void
@@ -47,6 +47,9 @@ function Tile(props: {
           }} />
         {caption.visible && caption.text && <div className="caption">{caption.text}</div>}
         {props.alertKind && <div className="tile-alert-pill">● {props.alertKind}</div>}
+        {!props.alertKind && props.snoozedUntil && props.snoozedUntil > Date.now() && (
+          <div className="tile-snooze-pill">💤 Snoozed until {new Date(props.snoozedUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div>
+        )}
         <div className="tile-actions" onClick={stop} onDoubleClick={stop}>
           {props.canSpotlight && !props.isSpotlightMain && (
             <button type="button" className="tile-btn" title="Move to Spotlight" onClick={props.onSpotlight}>⤢</button>
@@ -113,13 +116,17 @@ export function Grid(): React.JSX.Element {
   const [savedPopouts, setSavedPopouts] = useState(0)
   const [audioKey, setAudioKey] = useState<string>('')
   const [patrolPaused, setPatrolPaused] = useState(false)
+  const [feedLocal, setFeedLocal] = useState<LocalAiEvent[]>([])
   const openedAt = useRef(performance.now())
   const timings = useRef(new Map<string, string>())
   const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
   const snoozed = snoozeUntil > Date.now()
   const dnd = bool(app.prefs.alerts, 'dnd', false)
   const patrolSec = num(app.prefs.layout, 'patrolSeconds', 0)
+  const feedOpen = bool(app.prefs.layout, 'alertFeedOpen', false)
   const savedSpot = typeof app.prefs.layout.spotlightCamera === 'string' ? app.prefs.layout.spotlightCamera : ''
+  const camSnoozeFor = (key: string): number => { const u = num(app.prefs.alerts, 'snoozeCam:' + key, 0); return u > Date.now() ? u : 0 }
+  const snoozedCams = cameras.filter(c => camSnoozeFor(c.key) > 0)
 
   useEffect(() => { if (page !== app.gridPage) app.setGridPage(page) }, [page, app])
   useEffect(() => {
@@ -127,6 +134,17 @@ export function Grid(): React.JSX.Element {
     void app.loadOverview(false)
     void api.savedPopoutCount().then(setSavedPopouts, () => {})
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!feedOpen) return
+    let active = true
+    const loadFeed = (): void => {
+      void app.loadOverview(false)
+      void api.localEvents().then(r => { if (active) setFeedLocal(r.items.slice(0, 12)) }, () => {})
+    }
+    loadFeed()
+    const t = window.setInterval(loadFeed, 30000)
+    return () => { active = false; window.clearInterval(t) }
+  }, [feedOpen, app.recentAlert?.time]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-promote alerting camera to Spotlight when a real alert arrives on the open dashboard.
   const alertMatchKey = app.recentAlert
@@ -183,6 +201,21 @@ export function Grid(): React.JSX.Element {
       app.toast(!dnd ? 'Do Not Disturb turned on.' : 'Do Not Disturb turned off.')
     })
   }
+  const quickSnoozeCam = (camera: CameraView, mins: number): void => {
+    void api.snoozeCamera(camera.key, mins).then(p => {
+      app.setPrefs(p)
+      app.toast(mins > 0 ? `Snoozed ${camera.name} alerts for ${mins} minutes.` : `Resumed ${camera.name} alerts.`)
+    })
+  }
+  const feedItems = feedOpen ? (() => {
+    const vivint = (overview?.events ?? []).filter(e => !e.system).slice(0, 12).map(e => ({
+      id: 'v:' + e.id, time: e.time, camera: e.camera, kind: e.kind, source: 'Vivint' as const, confidence: 0, vivint: e as HistoryView | null, local: null as LocalAiEvent | null
+    }))
+    const local = feedLocal.slice(0, 12).map(e => ({
+      id: 'l:' + e.id, time: e.time, camera: e.camera, kind: e.kind, source: 'Local AI' as const, confidence: e.confidence, vivint: null as HistoryView | null, local: e as LocalAiEvent | null
+    }))
+    return [...local, ...vivint].sort((a, b) => b.time - a.time).slice(0, 12)
+  })() : []
   const quickLayout = (value: number): void => {
     void app.setPref('layout', 'layout', value)
     app.setGridPage(0)
@@ -201,6 +234,7 @@ export function Grid(): React.JSX.Element {
       <div className="toolbar">
         <Button onClick={() => app.go({ name: 'list' })}>All cameras</Button>
         <Button onClick={() => app.go({ name: 'activity' })}>Activity</Button>
+        <Button onClick={() => void app.setPref('layout', 'alertFeedOpen', !feedOpen)} primary={feedOpen} title="Toggle live alert feed sidebar">📋 Feed</Button>
         <Button onClick={() => { setQuickOpen(v => !v); void api.savedPopoutCount().then(setSavedPopouts, () => {}) }} primary={quickOpen} title="Quick controls without leaving live cameras">⚡ Quick</Button>
         <Button onClick={() => app.openSettings()}>Settings</Button>
         <Button onClick={() => app.lock('Camera access locked.')}>Lock</Button>
@@ -226,6 +260,14 @@ export function Grid(): React.JSX.Element {
             </>}
             <Button className={`small${dnd ? ' primary' : ''}`} onClick={quickDnd}>{dnd ? 'DND: On' : 'DND: Off'}</Button>
           </div>
+          {snoozedCams.length > 0 && (
+            <div className="quick-group">
+              <span className="quick-label">Snoozed</span>
+              {snoozedCams.map(cam => (
+                <Button key={cam.key} className="small primary" onClick={() => quickSnoozeCam(cam, 0)}>Resume {cam.name}</Button>
+              ))}
+            </div>
+          )}
           <div className="quick-group">
             <span className="quick-label">Layout</span>
             {([['Auto', 0], ['Spotlight', 5], ['1', 1], ['4', 4], ['6', 6], ['9', 9]] as const).map(([label, val]) => (
@@ -246,31 +288,72 @@ export function Grid(): React.JSX.Element {
         </div>
       )}
       {visible.length > 0 && (
-        <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
-          {visible.map((camera, local) => (
-            <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
-              audioOn={audioKey === camera.key}
-              alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
-              isSpotlightMain={isSpotlight && local === 0}
-              canSpotlight={isSpotlight}
-              onSpotlight={() => void app.setPref('layout', 'spotlightCamera', camera.key)}
-              onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
-              onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
-              onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
-              onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
-              onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
-          ))}
+        <div className="dash-body">
+          <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
+            {visible.map((camera, local) => (
+              <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
+                audioOn={audioKey === camera.key}
+                alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
+                snoozedUntil={camSnoozeFor(camera.key)}
+                isSpotlightMain={isSpotlight && local === 0}
+                canSpotlight={isSpotlight}
+                onSpotlight={() => void app.setPref('layout', 'spotlightCamera', camera.key)}
+                onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
+                onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
+                onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
+                onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
+                onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
+            ))}
+          </div>
+          {feedOpen && (
+            <aside className="alert-feed-rail glass" aria-label="Recent alerts">
+              <div className="alert-feed-head">
+                <span>Recent alerts</span>
+                <Button className="small" onClick={() => app.go({ name: 'activity' })}>All ›</Button>
+              </div>
+              <div className="alert-feed-list">
+                {feedItems.length === 0 && <div className="hint">No recent alerts yet.</div>}
+                {feedItems.map(item => (
+                  <button key={item.id} type="button" className="alert-feed-item" onClick={() => {
+                    if (item.vivint?.playable) app.go({ name: 'event', event: item.vivint, download: false })
+                    else if (item.local?.hasClip) {
+                      void api.playLocalEvent(item.local.id).then(r => app.go({
+                        name: 'recorded', title: `${item.camera} · Local AI clip`, detail: `${item.kind} · Local AI`,
+                        url: r.url, token: r.token, streaming: false, event: null, localEventId: item.local!.id, timings: '', began: performance.now()
+                      }), () => app.go({ name: 'activity' }))
+                    } else app.go({ name: 'activity' })
+                  }}>
+                    <div className="alert-feed-top">
+                      <span className="alert-feed-kind">{item.kind}{item.confidence > 0 ? ` · ${item.confidence}%` : ''}</span>
+                      <span className={`alert-feed-src${item.source === 'Local AI' ? ' local' : ''}`}>{item.source}</span>
+                    </div>
+                    <div className="alert-feed-sub">{item.camera} · {eventTime(item.time)}</div>
+                  </button>
+                ))}
+              </div>
+            </aside>
+          )}
         </div>
       )}
       {cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
       {options && <ChoiceDialog title={options.camera.name}
-        options={[...(options.camera.qualities.includes('HD') ? ['Open HD'] : []), 'Open SD', 'Open full screen', 'Pop out (always on top)', 'Save snapshot', 'Refresh camera dashboard']}
+        options={[
+          ...(options.camera.qualities.includes('HD') ? ['Open HD'] : []),
+          'Open SD',
+          'Open full screen',
+          'Pop out (always on top)',
+          camSnoozeFor(options.camera.key) > 0 ? 'Resume camera alerts' : 'Snooze camera 30m',
+          'Save snapshot',
+          'Refresh camera dashboard'
+        ]}
         onClose={() => setOptions(null)}
         onChoose={choice => {
           const { camera, source } = options
           setOptions(null)
           if (choice === 'Refresh camera dashboard') { app.go({ name: 'refresh' }); return }
           if (choice === 'Save snapshot') { void saveSnapshot(source, camera.name).then(app.setStatus); return }
+          if (choice === 'Snooze camera 30m') { quickSnoozeCam(camera, 30); return }
+          if (choice === 'Resume camera alerts') { quickSnoozeCam(camera, 0); return }
           if (choice === 'Pop out (always on top)') { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))); return }
           if (choice === 'Open full screen') { open(camera, true); return }
           const hd = choice === 'Open HD'

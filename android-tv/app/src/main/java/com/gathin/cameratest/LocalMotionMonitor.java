@@ -93,7 +93,9 @@ final class LocalMotionMonitor implements AutoCloseable {
         error(reason);pause("Live stream unavailable · Recovering with buffered engine");retryAt=now+1000L;
     }
     boolean awaitingLiveClip(String block,VivintClient.Alert active,String marker){
-        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&MainActivity.motionForegroundAllowed()&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.snoozedNow()&&!options.quietNow();
+        int idx=pendingLiveClip!=null?pendingLiveClip.key.indexOf(":local-motion:"):-1;
+        String camKey=idx>0?pendingLiveClip.key.substring(0,idx):"";
+        return pendingLiveClip!=null&&recorder!=null&&recorder.liveFrames()!=null&&active!=null&&"Another notification is active".equals(block)&&active.key.equals(pendingLiveClip.key)&&marker.equals(pendingLiveClip.session)&&MainActivity.motionForegroundAllowed()&&"Recorded video".equals(options.localPreviewMode())&&options.localMotionMatches(active,marker)&&!options.get("dnd",false)&&!options.snoozedNow()&&!options.cameraSnoozedNow(camKey)&&!options.quietNow();
     }
     LocalEventPreview pollLiveClip(){
         if(pendingLiveClip==null)return null;
@@ -160,7 +162,7 @@ final class LocalMotionMonitor implements AutoCloseable {
         String arm=arms.get(key);
         String effectiveArm=arm!=null?arm:(alwaysAlert?"Disarmed":null);
         boolean eligibleArm=effectiveArm!=null&&(alwaysAlert||now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L))&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",effectiveArm,alwaysAlert||options.get("stay",true),alwaysAlert||options.get("away",true),alwaysAlert||options.get("disarmed",false),false,false,true,true);
-        String suppression=options.get("dnd",false)?"Do not disturb enabled":options.snoozedNow()?"Alerts snoozed":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
+        String suppression=options.get("dnd",false)?"Do not disturb enabled":options.snoozedNow()?"Alerts snoozed":options.cameraSnoozedNow(key)?"Camera snoozed":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
         if(!test&&!suppression.isEmpty()){pause("Paused · "+suppression);return null;}
         if(camera!=null&&(!key.equals(camera.key)||!marker.equals(session)))pause("Camera selection changed");
         if(usingLive){memoryProfile(now);if(systemLowMemory){pause("Paused · Android reports low available memory");return null;}}
@@ -251,6 +253,11 @@ final class LocalMotionMonitor implements AutoCloseable {
                 if(personMode){
                     long inferenceStart=SystemClock.elapsedRealtime();
                     if(!usingLive&&lastInferenceAt!=0&&inferenceStart-lastInferenceAt<500L)continue;
+                    if(ignoreStatic&&!test&&!presence.isPresent()&&tracking.streak()==0&&!scene.checkActivity(frame,WIDTH,HEIGHT)){
+                        diagnostics.edit().putString("aiValidation52","Scene still · AI sleeping (CPU saved)").putInt("aiConfirm52",0).apply();
+                        display=frame;
+                        continue;
+                    }
                     lastInferenceAt=inferenceStart;
                     PersonDetector.Result rawResult=ai.detect(frame,WIDTH,HEIGHT,threshold/100f,night,zone,framing,detectPerson,detectVehicle,detectAnimal);
                     ArrayList<PersonValidation.Box> rawCandidates=new ArrayList<>();
