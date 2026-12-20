@@ -56,6 +56,11 @@ jobs:
           tag="android-v$version"
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "VintLens for Android TV $version" --notes "Built from $GITHUB_SHA" --prerelease --target "$GITHUB_SHA"
           gh release upload "$tag" "VintLens-v$version.apk" --clobber
+      - name: Mark older releases as outdated
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 .github/scripts/mark-old-releases.py
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/home-security.p12"

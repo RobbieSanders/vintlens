@@ -126,3 +126,9 @@ jobs:
             gh release edit $tag --title "VintLens for Windows $version" --draft=false --prerelease=false --latest
           }
           gh release upload $tag @files --clobber
+      - name: Mark older releases as outdated
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python ../.github/scripts/mark-old-releases.py
