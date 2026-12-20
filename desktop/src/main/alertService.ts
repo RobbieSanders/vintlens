@@ -16,6 +16,7 @@ import { FRAME_HEIGHT, FRAME_WIDTH } from './media/timeShift'
 import { LocalEventPreview } from './motion/localPreview'
 import { LocalClipHandoff } from './motion/logic'
 import { LocalMotionMonitor } from './motion/monitor'
+import { PersonDetector } from './motion/personDetector'
 import type { PopupManager } from './popup'
 import { RealtimeSubscriber, crossSourceDuplicate, fresh } from './realtime'
 import * as Recordings from './recordings'
@@ -75,6 +76,7 @@ export class AlertService {
   private readonly recentHistoryDoorbells = new Map<string, number>()
   private readonly recentLocalAlerts = new Map<string, number>()
   private localMonitors = new Map<string, LocalMotionMonitor>()
+  private sharedAi: PersonDetector | null = null
   private localArms = new Map<string, string>()
   private localArmsAt = 0
   private localArmsSession = ''
@@ -112,11 +114,19 @@ export class AlertService {
     this.refreshRealtime()
   }
 
+  private acquireSharedAi(): PersonDetector {
+    if (!this.sharedAi) this.sharedAi = new PersonDetector()
+    return this.sharedAi
+  }
+  private closeSharedAi(): void {
+    if (this.sharedAi) { this.sharedAi.close(); this.sharedAi = null }
+  }
   private makeMonitor(): LocalMotionMonitor {
     return new LocalMotionMonitor({
       vault: this.deps.vault, options: this.options, diagnostics: this.d, cacheRoot: this.deps.cacheRoot,
       visible: () => this.deps.access.visible(), foregroundAllowed: () => this.deps.access.motionForegroundAllowed(),
-      testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode()
+      testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode(),
+      acquireAi: () => this.acquireSharedAi()
     })
   }
 
@@ -141,6 +151,7 @@ export class AlertService {
     this.pollTimer = null; this.motionTimer = null
     for (const m of this.localMonitors.values()) m.close()
     this.localMonitors.clear()
+    this.closeSharedAi()
     if (wasRunning) this.closePopup('Monitoring service stopped')
     if (this.pendingTest) clearTimeout(this.pendingTest)
     this.pendingTest = null
@@ -351,14 +362,25 @@ export class AlertService {
       const marker = this.deps.vault.sessionMarker()
       const block = this.motionBlock()
       const active = this.activeAlert
-      const wanted = test
-        ? [this.deps.access.motionTestCamera || this.options.localMotionCamera(marker)].filter(Boolean)
-        : this.options.localMotionCameras(marker)
-      // Stop monitors for deselected cameras; create monitors for newly selected ones (up to 3).
+      let wanted: string[]
+      if (test) {
+        const picked = this.deps.access.motionTestCamera || this.options.localMotionCamera(marker)
+        wanted = picked ? [picked] : []
+      } else if (this.options.hasExplicitLocalCameras(marker)) {
+        wanted = this.options.localMotionCameras(marker)
+      } else {
+        const inv = await this.deps.vault.previewInventory().catch(() => ({ cameras: [] as Camera[], cached: false }))
+        wanted = this.options.effectiveLocalCameras(marker, inv.cameras)
+      }
+      // Stop monitors for deselected cameras; create monitors for newly selected ones (up to 6).
       for (const [k, m] of [...this.localMonitors]) {
         if (!wanted.includes(k)) { m.close(); this.localMonitors.delete(k) }
       }
-      if (!wanted.length) return
+      if (!wanted.length || block) {
+        for (const m of this.localMonitors.values()) m.pause(block ? 'Paused · ' + block : 'Off · No camera selected')
+        this.closeSharedAi()
+        return
+      }
       for (const k of wanted) if (!this.localMonitors.has(k)) this.localMonitors.set(k, this.makeMonitor())
 
       if (active && this.handoff.requested(active.key)) {

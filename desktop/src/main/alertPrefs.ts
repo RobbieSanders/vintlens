@@ -71,27 +71,38 @@ export class AlertPreferences {
     if (raw) {
       try {
         const arr = JSON.parse(raw)
-        if (Array.isArray(arr)) return [...new Set(arr.filter((v): v is string => typeof v === 'string' && v.length > 0))].slice(0, 3)
+        if (Array.isArray(arr)) return [...new Set(arr.filter((v): v is string => typeof v === 'string' && v.length > 0))].slice(0, 6)
       } catch { /* fall through */ }
     }
     const single = this.prefs.str('localMotionCamera', '')
     return single ? [single] : []
   }
+  /** True when the user has explicitly saved a Local AI camera list (vs. inheriting all enabled notification cameras). */
+  hasExplicitLocalCameras(session: string): boolean {
+    return !!session && AlertLogic.hash(session) === this.prefs.str('localMotionSession', '') && this.prefs.has('localMotionCameras')
+  }
   setLocalMotionCamera(key: string, session: string): void {
     this.setLocalMotionCameras(key ? [key] : [], session)
   }
   setLocalMotionCameras(keys: string[], session: string): void {
-    const clean = [...new Set(keys.filter(Boolean))].slice(0, 3)
+    const clean = [...new Set(keys.filter(Boolean))].slice(0, 6)
     this.prefs.setMany({
       localMotionCamera: clean[0] ?? '',
       localMotionCameras: JSON.stringify(clean),
       localMotionSession: AlertLogic.hash(session)
     })
   }
-  localMotionMatches(a: Alert, session: string): boolean {
-    const selected = this.localMotionCameras(session)
-    return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a)
-      && selected.some(k => a.key.startsWith(k + ':local-motion:')) && this.matches(a)
+  /** Effective Local AI camera keys: explicit selection if saved, else all cameras enabled in Notifications (up to 6). */
+  effectiveLocalCameras(session: string, cameras: { key: string; name: string }[]): string[] {
+    if (this.hasExplicitLocalCameras(session)) return this.localMotionCameras(session)
+    const legacy = this.localMotionCamera(session)
+    if (legacy) return [legacy]
+    return cameras.filter(c => this.cameraEnabled(AlertLogic.panel(c.key), c.name)).map(c => c.key).slice(0, 6)
+  }
+  localMotionMatches(a: Alert, session: string, cameras?: { key: string; name: string }[]): boolean {
+    const selected = cameras ? this.effectiveLocalCameras(session, cameras) : this.localMotionCameras(session)
+    const keyMatch = selected.length ? selected.some(k => a.key.startsWith(k + ':local-motion:')) : !this.hasExplicitLocalCameras(session)
+    return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a) && keyMatch && this.matches(a)
   }
   matches(a: Alert): boolean {
     if (this.get('dnd', false) || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false

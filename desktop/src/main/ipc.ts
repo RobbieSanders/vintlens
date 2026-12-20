@@ -498,11 +498,11 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     return snapshot()
   })
   handle('prefs:local-camera-get', () => { access.requireView(); return options.localMotionCamera(vault.sessionMarker()) })
-  handle('prefs:local-cameras-get', () => { access.requireView(); return options.localMotionCameras(vault.sessionMarker()) })
+  handle('prefs:local-cameras-get', () => { access.requireView(); return options.effectiveLocalCameras(vault.sessionMarker(), session.cameras) })
   handle('prefs:local-cameras-set', (_e, keys: unknown) => {
     access.requireSettings()
     if (!Array.isArray(keys)) throw new SafeError('Invalid request.')
-    const valid = keys.map(k => str(k, 64)).filter(k => !!session.camera(k)).slice(0, 3)
+    const valid = keys.map(k => str(k, 64)).filter(k => !!session.camera(k)).slice(0, 6)
     options.setLocalMotionCameras(valid, vault.sessionMarker())
     return snapshot()
   })
@@ -533,7 +533,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('motion:test', (_e, open: unknown, cameraKey?: unknown) => {
     if (open) {
       access.requireSettings()
-      const selected = options.localMotionCameras(vault.sessionMarker())
+      const selected = options.effectiveLocalCameras(vault.sessionMarker(), session.cameras)
       const target = typeof cameraKey === 'string' && cameraKey && session.camera(str(cameraKey, 64)) ? str(cameraKey, 64) : (selected[0] ?? '')
       if (!options.enabled() || !target) throw new SafeError('Enable camera notifications and select at least one local AI camera first.')
       access.motionTestCamera = target

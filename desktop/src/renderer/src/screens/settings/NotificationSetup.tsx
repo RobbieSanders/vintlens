@@ -25,6 +25,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   const [when, setWhen] = useState<WhenChoice>(whenChoice(a) ?? 'armed')
   const [style, setStyle] = useState<StyleChoice>(bool(a, 'overlay', false) ? styleChoice(a) : 'preview')
   const [instant, setInstant] = useState(bool(a, 'realtime', true) || !bool(a, 'notificationSetupDone', false))
+  const [useLocalAi, setUseLocalAi] = useState(bool(a, 'localDetectionEnabled', true))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const back = (): void => app.go(props.returnTo === 'settings' ? { name: 'settings' } : { name: 'grid' })
@@ -44,6 +45,11 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
       if (style === 'popup') await api.setPreviewMode(TEXT)
       await api.setPref('alerts', 'passivePopup', false)
       await api.setPref('alerts', 'realtime', instant)
+      await api.setPref('alerts', 'localDetectionEnabled', useLocalAi)
+      if (useLocalAi) {
+        const chosenKeys = (cameras ?? []).filter(c => c.enabled).map(c => c.key).slice(0, 6)
+        await api.setLocalCameras(chosenKeys)
+      }
       await api.setPref('alerts', 'notificationSetupDone', true)
       app.setPrefs(await api.setPref('alerts', 'enabled', true))
       app.setSettingsCategory('Notifications')
@@ -90,6 +96,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         <Option selected={style === 'popup'} label="Popup without video" description="The same popup with just the event, camera and alarm mode." onClick={() => setStyle('popup')} />
         <Option selected={style === 'windows'} label="Windows notification" description="A standard Windows notification in the corner of the screen." onClick={() => setStyle('windows')} />
         <Option multi selected={instant} label="Instant doorbell alerts" description="Doorbell rings arrive in about a second instead of on the next event check." onClick={() => setInstant(v => !v)} />
+        <Option multi selected={useLocalAi} label="Fast local YOLOX-s AI alerts (recommended)" description="Detects people locally in ~1 s (including indoor cameras Vivint doesn’t alert on) and suppresses duplicate Vivint popups. Edit zones anytime under Local detection." onClick={() => setUseLocalAi(v => !v)} />
       </>,
       valid: true
     }

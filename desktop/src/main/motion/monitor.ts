@@ -28,6 +28,9 @@ export interface MotionContext {
   foregroundAllowed(): boolean
   testActive(): boolean
   transcode(): boolean
+  /** Shared YOLOX-s worker across monitored cameras so multi-camera AI uses one ONNX process. */
+  acquireAi?(): PersonDetector
+  releaseAi?(): void
 }
 
 interface Sample { session: string; data: Uint8Array; boxes: Box[]; at: number }
@@ -87,7 +90,8 @@ export class LocalMotionMonitor {
   }
   private error(value: string): void { this.d.setMany({ motionLastError: value, motionActiveError53: value }) }
   private current(marker: string, key: string): boolean {
-    return marker !== '' && marker === this.ctx.vault.sessionMarker() && (this.ctx.testActive() || this.options.localMotionCameras(marker).includes(key)) && this.ctx.foregroundAllowed()
+    return marker !== '' && marker === this.ctx.vault.sessionMarker() && this.ctx.foregroundAllowed()
+      && (this.ctx.testActive() || !this.options.hasExplicitLocalCameras(marker) || this.options.localMotionCameras(marker).includes(key))
   }
   private clearPendingLiveClip(): void { this.pendingLiveClip?.close(); this.pendingLiveClip = null; this.pendingClipDeadline = 0; this.pendingClipWall = 0 }
 
@@ -222,7 +226,7 @@ export class LocalMotionMonitor {
     }
     if (this.hdFallback) quality = 'SD'
     const usingLive = wantLive && !this.liveFallback
-    if (!personMode && this.ai) { this.ai.close(); this.ai = null }
+    if (!personMode && this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     const arm = arms.get(key)
     const effectiveArm = arm ?? (alwaysAlert ? 'Disarmed' : undefined)
     const eligibleArm = effectiveArm !== undefined && (alwaysAlert || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
@@ -237,8 +241,8 @@ export class LocalMotionMonitor {
     }
     if (personMode && !this.ai) {
       try {
-        this.ai = new PersonDetector()
-        this.d.set('personRuntimeStatus', 'Isolated CPU engine connected; awaiting inference')
+        this.ai = this.ctx.acquireAi ? this.ctx.acquireAi() : new PersonDetector()
+        this.d.set('personRuntimeStatus', 'Isolated YOLOX-s engine connected; awaiting inference')
       } catch (e) { this.fallbackAi(e); return null }
     }
     if (!this.recorder) {
@@ -454,7 +458,7 @@ export class LocalMotionMonitor {
 
   pause(reason: string): void {
     this.clearPendingLiveClip()
-    if (this.ai) { this.ai.close(); this.ai = null }
+    if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     this.lastInferenceAt = 0
     if (this.recorder) { this.recorder.close(); this.recorder = null }
     if (this.liveGuard) { this.d.set('liveActive54', false); this.d.commit(); this.liveGuard = false }
@@ -465,7 +469,7 @@ export class LocalMotionMonitor {
     this.report(reason)
   }
 
-  close(): void { this.clearEventPreview(); this.pause('Stopped'); this.presence.reset(); if (this.ai) { this.ai.close(); this.ai = null } }
+  close(): void { this.clearEventPreview(); this.pause('Stopped'); this.presence.reset(); if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null } }
 }
 
 /** Buffered engine: decode up to three frames, one second apart, from a completed fMP4 segment. */
