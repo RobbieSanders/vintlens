@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, Spinner } from '../components/ui'
 import { attachHls } from '../media/hls'
-import { saveSnapshot } from '../components/snapshot'
+import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool, orderCameras, playbackClock, useApp, wallClock } from '../state'
 import type { CameraView, DvrStatus } from '../../../shared/types'
@@ -209,12 +209,7 @@ export function Single(props: Props): React.JSX.Element {
     return () => { window.clearTimeout(timer); window.removeEventListener('mousemove', wake); window.removeEventListener('keydown', wake) }
   }, [fullscreen])
 
-  const currentVideo = (): HTMLVideoElement | HTMLCanvasElement | null => {
-    if (dvrEnabled) return video.current
-    const decoded = stage.current?.querySelector('canvas.live-canvas') as HTMLCanvasElement | null
-    if (decoded && decoded.style.display === 'block') return decoded
-    return stage.current?.querySelector('video.live-video:not([data-dvr])') as HTMLVideoElement | null
-  }
+  const currentVideo = (): HTMLVideoElement | HTMLCanvasElement | null => (dvrEnabled ? video.current : activeFrameSource(stage.current))
   const snapshot = (): void => { void saveSnapshot(currentVideo(), camera.name).then(app.setStatus) }
   const popout = (): void => { api.popout(camera.key, liveHd).catch(e => app.setStatus(message(e))) }
   const saveClip = (seconds: number): void => {
@@ -313,7 +308,7 @@ export function Single(props: Props): React.JSX.Element {
     <div className={`page${fullscreen ? ' fullscreen' : ''}`}>
       {!fullscreen && <Heading title={camera.name} status={app.status || label} />}
       <div ref={stage} className={`stage${overlay ? ' floating' : ''}${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`} onWheel={onWheel}
-        onDoubleClick={e => { if ((e.target as HTMLElement).tagName === 'VIDEO') setFullscreen(v => !v) }}
+        onDoubleClick={e => { const tag = (e.target as HTMLElement).tagName; if (tag === 'VIDEO' || tag === 'CANVAS') setFullscreen(v => !v) }}
         onContextMenu={e => { e.preventDefault(); setOptions(true) }}>
         {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name} · {app.status || label}</div>}
         {!dvrEnabled && (

@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { UpdateStatus } from './api'
 import type { CameraView, EntryResult, HistoryView, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
 
 export type Screen =
@@ -58,6 +59,9 @@ export interface AppContext {
   /** Days left on the 30-day Vivint sign-in when three or fewer remain, else null. */
   renewDays: number | null
   refreshAccess(): void
+  update: UpdateStatus | null
+  updateDismissed: boolean
+  dismissUpdate(): void
 }
 
 export const Ctx = createContext<AppContext | null>(null)

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
 import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsConversion, needsLongProbe, setStreamFixStore, type StreamFix } from '../src/main/media/ffmpeg'
 import { authorization } from '../src/main/media/rtspRelay'
+import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
 import { sanitize } from '../src/shared/reports'
 
 const md5 = (v: string): string => createHash('md5').update(v).digest('hex')
@@ -130,5 +131,43 @@ describe('per-camera stream fixes', () => {
     for (const fix of Object.values(saved)) fix.at -= 31 * 86400000
     setStreamFixStore(saved, () => {})
     expect(needsConversion(hd)).toBe(false)
+  })
+})
+
+describe('window placement helpers', () => {
+  const primary = { x: 0, y: 0, width: 1920, height: 1040 }
+  const secondary = { x: 1920, y: 0, width: 2560, height: 1400 }
+
+  it('restores saved window bounds on a connected monitor and preserves maximized', () => {
+    const saved = JSON.stringify({ x: 2100, y: 120, width: 1440, height: 900, maximized: true })
+    expect(loadWindowBounds(saved, [primary, secondary])).toEqual({ x: 2100, y: 120, width: 1440, height: 900, maximized: true })
+  })
+
+  it('drops off-screen coordinates when a secondary monitor is disconnected', () => {
+    const saved = JSON.stringify({ x: 2200, y: 120, width: 1400, height: 850, maximized: false })
+    expect(loadWindowBounds(saved, [primary])).toEqual({ width: 1400, height: 850, maximized: false })
+  })
+
+  it('clamps corrupt or oversized window dimensions safely', () => {
+    expect(loadWindowBounds('not-json', [primary])).toEqual({ width: 1280, height: 800, maximized: false })
+    const huge = JSON.stringify({ x: 1700, y: 900, width: 5000, height: 3000 })
+    expect(loadWindowBounds(huge, [primary])).toEqual({ x: 0, y: 0, width: 1920, height: 1040, maximized: false })
+  })
+
+  it('cascades pop-out windows instead of stacking them on identical coordinates', () => {
+    const first = nextPopoutBounds([], primary)
+    const second = nextPopoutBounds([first], primary)
+    const third = nextPopoutBounds([first, second], primary)
+    expect(second.x).not.toBe(first.x)
+    expect(second.y).not.toBe(first.y)
+    expect(third.x).not.toBe(second.x)
+    expect(third.y).not.toBe(second.y)
+  })
+
+  it('picks the requested monitor for alert popups and falls back to primary', () => {
+    expect(choosePopupDisplay([primary, secondary], primary, { x: 2500, y: 400 }, 'Primary display')).toEqual(primary)
+    expect(choosePopupDisplay([primary, secondary], primary, { x: 2500, y: 400 }, 'Display with cursor')).toEqual(secondary)
+    expect(choosePopupDisplay([primary, secondary], primary, { x: 500, y: 400 }, 'Secondary display')).toEqual(secondary)
+    expect(choosePopupDisplay([primary], primary, { x: 500, y: 400 }, 'Secondary display')).toEqual(primary)
   })
 })

@@ -50,6 +50,7 @@ export interface IpcDeps {
   openPopout: (cameraKey: string, hd: boolean) => void
   popoutCamera: (webContentsId: number) => { key: string; hd: boolean } | null
   updates: Updates
+  installUpdate: () => void
 }
 
 const VIEW_LAYOUT_KEYS = /^(lastCamera)$/
@@ -248,7 +249,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   handle('update:status', () => deps.updates.status())
   handle('update:check', () => deps.updates.check())
-  handle('update:install', () => deps.updates.install())
+  handle('update:install', () => deps.installUpdate())
 
   // ---- Local DVR ----
   // ---- Background HD check ----

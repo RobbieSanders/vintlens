@@ -1,7 +1,7 @@
 {
   "name": "vintlens-desktop",
   "productName": "VintLens",
-  "version": "0.57.3",
+  "version": "0.57.4",
   "description": "Independent, unofficial Vivint camera viewer for Windows desktop.",
   "author": "@1TickRob",
   "license": "UNLICENSED",

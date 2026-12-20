@@ -20,6 +20,7 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
     <Hint>Off: Dismiss and View live buttons. On: closes automatically and clicks pass through to the app underneath.</Hint>
     {kit.pick('Position', 'popupPosition', ['Top right', 'Top left', 'Bottom right', 'Bottom left'], 'Top right')}
     {kit.pick('Size', 'popupSize', ['Small', 'Medium', 'Large'], 'Medium')}
+    {kit.pick('Display', 'popupDisplay', ['Primary display', 'Display with cursor', 'Secondary display'], 'Primary display')}
     <Button className="block" onClick={() => {
       const values = [15, 30, 60, 120, 180, 300]
       kit.ask({ title: 'Popup duration', options: values.map(durationLabel), selected: durationLabel(duration), apply: (_v, i) => { void api.setPopupDuration(values[i]).then(app.setPrefs) } })

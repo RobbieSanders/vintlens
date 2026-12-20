@@ -15,6 +15,7 @@ import { PopupManager } from './popup'
 import { AppSession } from './session'
 import { openStores } from './store'
 import { SessionVault } from './vault'
+import { loadWindowBounds, nextPopoutBounds } from './windowBounds'
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
 
@@ -106,9 +107,11 @@ app.whenReady().then(async () => {
   function closePopouts(): void { for (const { win } of [...popouts.values()]) if (!win.isDestroyed()) win.destroy() }
   function openPopout(key: string, hd: boolean): void {
     if (popouts.size >= 4) { [...popouts.values()][0].win.destroy() }
-    const area = screen.getPrimaryDisplay().workArea
+    const area = mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()).workArea : screen.getPrimaryDisplay().workArea
+    const existing = [...popouts.values()].filter(p => !p.win.isDestroyed()).map(p => p.win.getBounds())
+    const bounds = nextPopoutBounds(existing, area)
     const win = new BrowserWindow({
-      width: 520, height: 340, minWidth: 320, minHeight: 220, x: area.x + area.width - 544, y: area.y + 24, alwaysOnTop: true,
+      ...bounds, minWidth: 320, minHeight: 220, alwaysOnTop: true,
       backgroundColor: '#000000', title: 'VintLens camera', icon, autoHideMenuBar: true, show: false,
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })
@@ -169,10 +172,14 @@ app.whenReady().then(async () => {
     popoutIds: () => [...popouts.keys()],
     openPopout,
     popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
-    updates
+    updates,
+    installUpdate: () => { quitting = true; updates.install() }
   }))
 
-  updates.onChange = status => { if (status.state === 'ready') updateTray(trayText) }
+  updates.onChange = status => {
+    if (status.state === 'ready') updateTray(trayText)
+    send('update:status', status)
+  }
   updates.start()
 
   // ---- 30-day sign-in reminder (last three days, at most once a day) ----
@@ -216,8 +223,11 @@ app.whenReady().then(async () => {
   }
 
   function createMain(hidden: boolean): void {
+    const saved = loadWindowBounds(stores.app.str('windowBounds', ''), screen.getAllDisplays().map(d => d.workArea))
     const win = new BrowserWindow({
-      width: 1280, height: 800, minWidth: 960, minHeight: 600, show: false, backgroundColor: '#0b1420', title: 'VintLens', icon,
+      width: saved.width, height: saved.height,
+      ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
+      minWidth: 960, minHeight: 600, show: false, backgroundColor: '#0b1420', title: 'VintLens', icon,
       autoHideMenuBar: true,
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })
@@ -225,8 +235,29 @@ app.whenReady().then(async () => {
     win.setContentProtection(true)
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(process.env.ELECTRON_RENDERER_URL ?? 'file://')) event.preventDefault() })
-    win.once('ready-to-show', () => { if (!hidden) win.show() })
+    let pendingMaximize = !!saved.maximized
+    let boundsTimer: NodeJS.Timeout | null = null
+    const persistBounds = (): void => {
+      if (win.isDestroyed() || win.isFullScreen()) return
+      const b = win.getNormalBounds()
+      stores.app.set('windowBounds', JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() }))
+    }
+    const scheduleBounds = (): void => {
+      if (boundsTimer) clearTimeout(boundsTimer)
+      boundsTimer = setTimeout(() => { boundsTimer = null; persistBounds() }, 300)
+    }
+    win.on('resize', scheduleBounds)
+    win.on('move', scheduleBounds)
+    win.on('maximize', scheduleBounds)
+    win.on('unmaximize', scheduleBounds)
+    win.once('ready-to-show', () => {
+      if (!hidden) {
+        if (pendingMaximize) { pendingMaximize = false; win.maximize() }
+        win.show()
+      }
+    })
     win.on('close', event => {
+      persistBounds()
       if (quitting) return
       event.preventDefault()
       hideMain()
@@ -235,11 +266,18 @@ app.whenReady().then(async () => {
     const suspend = (): void => { if (!popouts.size) access.suspend('hidden') }
     win.on('hide', suspend)
     win.on('minimize', suspend)
-    win.on('show', () => send('access:resume'))
+    win.on('show', () => {
+      if (pendingMaximize) { pendingMaximize = false; win.maximize() }
+      send('access:resume')
+    })
     win.on('restore', () => send('access:resume'))
     win.webContents.on('render-process-gone', () => { releaseMainMedia(); access.suspend('hidden') })
     win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) releaseMainMedia() })
-    win.on('closed', () => { releaseMainMedia(); if (mainWindow === win) mainWindow = null })
+    win.on('closed', () => {
+      if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null }
+      releaseMainMedia()
+      if (mainWindow === win) mainWindow = null
+    })
     if (smoke) attachSmoke(win)
     load(win, 'index')
   }

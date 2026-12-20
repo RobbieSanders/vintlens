@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, Section, Spinner } from '../components/ui'
-import { saveSnapshot } from '../components/snapshot'
+import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool, num, orderCameras, useApp } from '../state'
 import type { CameraView } from '../../../shared/types'
 
-function Tile(props: { camera: CameraView; local: number; selected: boolean; onOpen: (fullscreen: boolean) => void; onOptions: (video: HTMLVideoElement | null) => void; onTiming: (m: string) => void }): React.JSX.Element {
+function Tile(props: { camera: CameraView; local: number; selected: boolean; onOpen: (fullscreen: boolean) => void; onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void }): React.JSX.Element {
   const app = useApp()
   const frame = useRef<HTMLDivElement>(null)
   const [caption, setCaption] = useState<{ text: string; visible: boolean }>({ text: 'Connecting…', visible: true })
   const clickTimer = useRef<number | null>(null)
   const favorite = bool(app.prefs.layout, 'favorite:' + props.camera.key, false)
-  const video = (): HTMLVideoElement | null => frame.current?.querySelector('video') ?? null
+  const source = (): HTMLVideoElement | HTMLCanvasElement | null => activeFrameSource(frame.current)
   // Single click opens the camera; double click opens it full screen.
   const click = (): void => {
     if (clickTimer.current) return
@@ -27,9 +27,9 @@ function Tile(props: { camera: CameraView; local: number; selected: boolean; onO
   return (
     <div className={`tile glass${props.selected ? ' selected' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera`}
       title="Click to open · double-click for full screen · right-click for more"
-      onClick={click} onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(video()) }}
+      onClick={click} onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
-      onKeyDown={e => { if (e.key === 'Enter') props.onOpen(e.altKey); if (e.key === 'ContextMenu') props.onOptions(video()) }}>
+      onKeyDown={e => { if (e.key === 'Enter') props.onOpen(e.altKey); if (e.key === 'ContextMenu') props.onOptions(source()) }}>
       <div className="frame" ref={frame}>
         <LiveVideo camera={props.camera} hd={false} audio={false} mode="grid" transcode={app.transcode} delayMs={props.local * 100}
           onLabel={(text, visible) => setCaption({ text, visible })} onTiming={props.onTiming}
@@ -52,13 +52,27 @@ export function RenewBanner(): React.JSX.Element | null {
   )
 }
 
+export function UpdateBanner(): React.JSX.Element | null {
+  const app = useApp()
+  if (app.notificationOnly || app.updateDismissed || app.update?.state !== 'ready') return null
+  return (
+    <div className="banner info" role="status">
+      <span>VintLens {app.update.version} is ready to install.</span>
+      <div className="banner-actions">
+        <Button primary onClick={() => void api.installUpdate()}>Restart to update</Button>
+        <Button onClick={app.dismissUpdate}>Later</Button>
+      </div>
+    </div>
+  )
+}
+
 export function Grid(): React.JSX.Element {
   const app = useApp()
   const { cameras, overview } = app
   const capacity = app.capacity()
   const pages = Math.max(1, Math.ceil(cameras.length / capacity))
   const page = Math.max(0, Math.min(app.gridPage, pages - 1))
-  const [options, setOptions] = useState<{ camera: CameraView; video: HTMLVideoElement | null } | null>(null)
+  const [options, setOptions] = useState<{ camera: CameraView; source: HTMLVideoElement | HTMLCanvasElement | null } | null>(null)
   const openedAt = useRef(performance.now())
   const timings = useRef(new Map<string, string>())
 
@@ -81,6 +95,7 @@ export function Grid(): React.JSX.Element {
     <div className="page">
       <Heading title="VintLens" status={app.status || status} />
       <RenewBanner />
+      <UpdateBanner />
       <div className="toolbar">
         <Button onClick={() => app.go({ name: 'list' })}>All cameras</Button>
         <Button onClick={() => app.go({ name: 'activity' })}>Activity</Button>
@@ -94,17 +109,17 @@ export function Grid(): React.JSX.Element {
           const camera = visible[local]
           if (!camera) return <div key={'empty' + local} className="tile glass empty">No additional camera</div>
           return <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
-            onOpen={fullscreen => open(camera, fullscreen)} onOptions={video => setOptions({ camera, video })}
+            onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
             onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
         })}
       </div>
       {cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
       {options && <ChoiceDialog title={options.camera.name} options={['Open HD', 'Open SD', 'Open full screen', 'Pop out (always on top)', 'Save snapshot', 'Refresh camera dashboard']} onClose={() => setOptions(null)}
         onChoose={(_v, i) => {
-          const { camera, video } = options
+          const { camera, source } = options
           setOptions(null)
           if (i === 5) { app.go({ name: 'refresh' }); return }
-          if (i === 4) { void saveSnapshot(video, camera.name).then(app.setStatus); return }
+          if (i === 4) { void saveSnapshot(source, camera.name).then(app.setStatus); return }
           if (i === 3) { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))); return }
           if (i === 2) { open(camera, true); return }
           app.rememberQuality(camera, i === 0)

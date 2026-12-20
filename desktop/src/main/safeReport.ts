@@ -60,7 +60,7 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
     `Notifications: ${yes(options.enabled())} · monitoring ${snapshot.monitoring ? 'running' : 'stopped'} · instant alerts ${yes(options.realtime())} · do not disturb ${yes(a('dnd', false))}`,
     `Alert events: doorbell ${yes(a('doorbell', true))}, people ${yes(a('person', a('motion', false)))}, lingering ${yes(a('linger', true))}, motion ${yes(a('motion', false))} · preset ${options.profile()}`,
     `Alarm modes: home ${yes(a('stay', true))}, away ${yes(a('away', true))}, disarmed ${yes(a('disarmed', false))} · quiet hours ${yes(a('quietEnabled', false))}`,
-    `Popup: ${a('overlay', false) ? 'VintLens popup' : 'Windows notification'} · preview ${options.previewMode()} · hands-free ${yes(a('passivePopup', false))} · ${options.size()} ${options.position()}`,
+    `Popup: ${a('overlay', false) ? 'VintLens popup' : 'Windows notification'} · preview ${options.previewMode()} · hands-free ${yes(a('passivePopup', false))} · ${options.size()} ${options.position()} (${options.display()})`,
     `Local detection: ${yes(options.localDetectionEnabled())} · camera ${options.localMotionCamera(d.vault.sessionMarker()) ? 'selected' : 'none'} · ${options.localDetectionMode()} · ${options.liveDetectionEngine() ? 'Live' : 'Buffered'} engine · preview ${options.localPreviewMode()}`,
     '',
     '== NOTIFICATIONS ==', notificationReport(snapshot),

@@ -8,13 +8,14 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const [sessionUntil, setSessionUntil] = useState(0)
   const [version, setVersion] = useState('')
-  const [update, setUpdate] = useState<UpdateStatus | null>(null)
+  const [update, setUpdate] = useState<UpdateStatus | null>(app.update)
   const [confirm, setConfirm] = useState(false)
   useEffect(() => {
     api.accessState().then(s => setSessionUntil(s.sessionUntil), () => {})
     api.version().then(setVersion, () => {})
     api.updateStatus().then(setUpdate, () => {})
   }, [])
+  useEffect(() => { if (app.update) setUpdate(app.update) }, [app.update])
   const days = Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000))
   return <>
     <div className="summary">Full Vivint sign-in expires in {days} day(s).</div>

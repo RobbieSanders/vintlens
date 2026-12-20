@@ -37,6 +37,7 @@ export class AlertPreferences {
   }
   position(): string { return this.prefs.str('popupPosition', 'Top right') }
   size(): string { return this.prefs.str('popupSize', 'Medium') }
+  display(): string { return this.prefs.str('popupDisplay', 'Primary display') }
   profile(): string { return this.prefs.str('profile', 'Custom') }
   quietStart(): number { return this.prefs.num('quietStart', 22 * 60) }
   quietEnd(): number { return this.prefs.num('quietEnd', 7 * 60) }

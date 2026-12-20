@@ -28,7 +28,10 @@ button, input, select { font: inherit; }
 .heading-row .btn.back { min-height: 34px; padding: 4px 12px; border-color: var(--accent); }
 .heading-row .actions { display: flex; gap: 6px; }
 .banner { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: var(--radius); background: #2b3a1e; border: 1px solid #b8d97a; color: #eef7d8; }
+.banner.info { background: #192d42; border-color: var(--accent); color: var(--white); }
 .banner .btn { min-height: 32px; margin-left: auto; }
+.banner-actions { display: flex; gap: 6px; margin-left: auto; }
+.banner-actions .btn { margin-left: 0; }
 .wizard { width: min(620px, 100%); margin: 0 auto; padding: 22px; display: flex; flex-direction: column; gap: 10px; }
 .wizard .steps { color: var(--accent); letter-spacing: .12em; font-size: 11px; font-weight: 600; }
 .wizard h2 { margin: 0; font-size: 24px; }

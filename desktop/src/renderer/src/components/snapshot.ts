@@ -1,5 +1,13 @@
 import { api, message } from '../api'
 
+/** Returns the active live video element or TV-style playback canvas inside `container`. */
+export function activeFrameSource(container: ParentNode | null): HTMLVideoElement | HTMLCanvasElement | null {
+  if (!container) return null
+  const decoded = container.querySelector('canvas.live-canvas') as HTMLCanvasElement | null
+  if (decoded && decoded.style.display === 'block') return decoded
+  return (container.querySelector('video.live-video:not([data-dvr])') ?? container.querySelector('video')) as HTMLVideoElement | null
+}
+
 /** Saves the picture currently shown (video element, or the TV-style playback canvas) as a PNG. */
 export async function saveSnapshot(video: HTMLVideoElement | HTMLCanvasElement | null, cameraName: string): Promise<string> {
   const width = video instanceof HTMLVideoElement ? video.videoWidth : video?.width ?? 0

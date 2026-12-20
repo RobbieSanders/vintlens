@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, message } from './api'
+import { api, message, type UpdateStatus } from './api'
 import { Ctx, bool, num, orderCameras, type AppContext, type Screen } from './state'
 import type { CameraView, EntryResult, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
 import { Enroll, Login, Mfa, PinScreen, SettingsPin, ChangePin } from './screens/Auth'
@@ -27,6 +27,8 @@ export function App(): React.JSX.Element {
   const [selected, setSelected] = useState('')
   const [settingsCategory, setSettingsCategory] = useState('Cameras')
   const [sessionUntil, setSessionUntil] = useState(0)
+  const [update, setUpdate] = useState<UpdateStatus | null>(null)
+  const [updateDismissed, setUpdateDismissed] = useState(false)
   const refreshAccess = useCallback(() => { api.accessState().then(s => { if (s.sessionUntil > 0) setSessionUntil(s.sessionUntil) }, () => {}) }, [])
   const overviewLoading = useRef<Promise<OverviewView | null> | null>(null)
   const screenRef = useRef(screen)
@@ -37,7 +39,7 @@ export function App(): React.JSX.Element {
   useEffect(() => { api.screen(screen.name); if (['grid', 'settings'].includes(screen.name)) refreshAccess() }, [screen, refreshAccess])
 
   const refreshPrefs = useCallback(async () => { try { setPrefs(await api.prefs()) } catch { /* keep previous */ } }, [])
-  useEffect(() => { void refreshPrefs() }, [refreshPrefs])
+  useEffect(() => { void refreshPrefs(); api.updateStatus().then(setUpdate, () => {}) }, [refreshPrefs])
 
   const cameras = useMemo(() => orderCameras(allCameras, prefs.layout).filter(c => !bool(prefs.layout, 'hidden:' + c.key, false)), [allCameras, prefs.layout])
   const capacity = useCallback(() => {
@@ -106,6 +108,13 @@ export function App(): React.JSX.Element {
       api.on('cameras:updated', payload => {
         const views = Array.isArray(payload) ? payload as CameraView[] : []
         setAllCameras(prev => prev.map(c => views.find(v => v.key === c.key) ?? c))
+      }),
+      api.on('update:status', payload => {
+        const next = payload as UpdateStatus
+        setUpdate(prev => {
+          if (next.state === 'ready' && prev?.version !== next.version) setUpdateDismissed(false)
+          return next
+        })
       })
     ]
     return () => off.forEach(f => f())
@@ -171,7 +180,10 @@ export function App(): React.JSX.Element {
     },
     transcode: bool(prefs.app, 'transcodeVideo', false),
     renewDays: sessionUntil > 0 && sessionUntil - Date.now() <= 3 * 86400000 ? Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000)) : null,
-    refreshAccess
+    refreshAccess,
+    update,
+    updateDismissed,
+    dismissUpdate: () => setUpdateDismissed(true)
   }
 
   return (

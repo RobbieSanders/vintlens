@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { Button } from '../components/ui'
-import { saveSnapshot } from '../components/snapshot'
+import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool } from '../state'
 import type { CameraView } from '../../../shared/types'
@@ -20,7 +20,7 @@ export function Popout(): React.JSX.Element {
   useEffect(() => {
     api.popoutCamera().then(info => {
       if (!info) { window.close(); return }
-      setCamera(info.camera); setHd(info.hd)
+      setCamera(info.camera); setHd(info.hd && info.camera.qualities.includes('HD'))
       document.title = `${info.camera.name} · VintLens`
     }, () => window.close())
     api.prefs().then(p => setTranscode(bool(p.app, 'transcodeVideo', false)), () => {})
@@ -35,18 +35,21 @@ export function Popout(): React.JSX.Element {
   }, [])
 
   if (!camera) return <div className="popout-app" />
+  const hdAvailable = camera.qualities.includes('HD')
+  const activeHd = hd && hdAvailable
   return (
     <div className="popout-app">
       <div className="stage" ref={stage} style={{ flex: 1 }} onDoubleClick={() => void api.fullscreen()}>
-        <LiveVideo key={`${hd}:${audio}:${epoch}`} camera={camera} hd={hd} audio={audio} mode="single" transcode={transcode}
-          onLabel={text => setLabel(text)} />
+        <LiveVideo key={`${activeHd}:${audio}:${epoch}`} camera={camera} hd={activeHd} audio={audio} mode="single" transcode={transcode}
+          onLabel={text => setLabel(text)}
+          onHdUnavailable={view => { setCamera(view); setHd(false); setLabel("HD isn't available on this camera. Showing SD.") }} />
         {!label.startsWith('Live') && <div className="caption">{label}</div>}
         <div className="popout-bar">
           <span className="name">{camera.name}</span>
           <Button onClick={() => { void api.popoutOnTop(!onTop).then(setOnTop) }} title="Keep on top">{onTop ? '📌 On top' : 'Pin on top'}</Button>
-          <Button onClick={() => setHd(v => !v)}>{hd ? 'HD' : 'SD'}</Button>
+          {hdAvailable && <Button onClick={() => setHd(v => !v)}>{activeHd ? 'HD' : 'SD'}</Button>}
           <Button onClick={() => setAudio(v => !v)}>{audio ? 'Mute' : 'Audio'}</Button>
-          <Button onClick={() => { void saveSnapshot(stage.current?.querySelector('video') ?? null, camera.name).then(setLabel) }} title="Save snapshot">📷</Button>
+          <Button onClick={() => { void saveSnapshot(activeFrameSource(stage.current), camera.name).then(setLabel) }} title="Save snapshot">📷</Button>
           <Button onClick={() => setEpoch(e => e + 1)} title="Reconnect">⟳</Button>
           <Button onClick={() => window.close()} title="Close">✕</Button>
         </div>

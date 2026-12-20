@@ -427,7 +427,7 @@ export class AlertService {
     let overlayShown = false
     if (test || this.options.get('overlay', false)) {
       const payload = this.buildPayload(a, duration, interactive)
-      overlayShown = this.deps.popups.show(payload, { position: this.options.position(), size: this.options.size(), interactive })
+      overlayShown = this.deps.popups.show(payload, { position: this.options.position(), size: this.options.size(), display: this.options.display(), interactive })
       if (overlayShown) { this.activePayload = payload; this.activeOverlay = true }
     }
     let posted = false, toast = false, error = ''
