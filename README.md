@@ -13,10 +13,10 @@ An independent, free, open-source Vivint security camera viewer for **Windows 10
 | Platform | Direct Link | Updates |
 | --- | --- | --- |
 | **Windows 10 / 11 (64-bit PC)** | **[Download Latest Windows Installer (`.exe`)](https://github.com/RobbieSanders/vintlens/releases/latest)** | In-app yellow update banner — click to download & restart |
-| **Android TV / Google TV (Android 8.0+)** | **[Download Latest Android TV APK (`.apk`)](https://github.com/RobbieSanders/vintlens/releases?q=android-v&expanded=true)** *(also linked at the top of the [Latest Release](https://github.com/RobbieSanders/vintlens/releases/latest) page)* | In-app update banner — install new APK over existing app |
+| **Android TV / Google TV (Android 8.0+)** | **[Direct Download: Latest Android TV APK (`.apk`)](https://github.com/RobbieSanders/vintlens/releases/download/android-latest/VintLens-AndroidTV.apk)** · [Android TV release page](https://github.com/RobbieSanders/vintlens/releases/tag/android-latest) | In-app update banner — install new APK over existing app |
 
 > [!TIP]
-> Clicking the **Releases** link on the right side of GitHub opens the latest Windows release, which also has a **direct 1-click Android TV APK download link** right at the top so you never have to search for it.
+> The **Android TV APK** link above downloads the latest `.apk` immediately in one click, and the **Android TV release page** (`android-latest`) always shows the newest TV release without Windows builds mixed in.
 
 ---
 
@@ -53,16 +53,15 @@ An independent, free, open-source Vivint security camera viewer for **Windows 10
 Works from **Android phones or iPhones** over your home Wi-Fi:
 
 1. **Download the APK on your phone:**
-   - Open [**Latest Android TV Releases**](https://github.com/RobbieSanders/vintlens/releases?q=android-v&expanded=true) on your phone's browser and tap **`VintLens-vx.y.z.apk`** under the top release.
-   - *(Tip: You can also open the [Latest Release](https://github.com/RobbieSanders/vintlens/releases/latest) page and tap the **Direct download: `VintLens-vx.y.z.apk`** link in the blue tip box at the top.)*
+   - Tap **[Direct Download: `VintLens-AndroidTV.apk`](https://github.com/RobbieSanders/vintlens/releases/download/android-latest/VintLens-AndroidTV.apk)** on your phone's browser to download the newest Android TV APK immediately (or open the [Android TV release page](https://github.com/RobbieSanders/vintlens/releases/tag/android-latest)).
 2. **Install a free transfer app on both your phone and TV:**
    - **LocalSend** (free, open-source, no ads — works on **iPhone, Android, Windows, Mac, and Android TV**) **or** **Send Files to TV** (Google Play Store).
 3. **Send the APK from your phone to your TV:**
    - Make sure your phone and TV are on the **same Wi-Fi network**.
    - On your **TV**, open **LocalSend** (or **Send Files to TV**) and choose **Receive**.
-   - On your **phone**, open the same app, tap **Send → File**, pick **`VintLens-vx.y.z.apk`** from your Downloads folder, and tap your TV.
+   - On your **phone**, open the same app, tap **Send → File**, pick **`VintLens-AndroidTV.apk`** from your Downloads folder, and tap your TV.
 4. **Install on your TV:**
-   - Open the received **`VintLens-vx.y.z.apk`** file (either right inside the transfer app or using a TV file manager such as **File Manager+** or **FX**).
+   - Open the received **`VintLens-AndroidTV.apk`** file (either right inside the transfer app or using a TV file manager such as **File Manager+** or **FX**).
    - *First time only:* Android TV will prompt you to allow **Install unknown apps** for that app — turn it **ON**, press Back, and select **Install → Open**.
 
 ### Option 2 — Directly on Your TV (Downloader app, no phone or PC needed)
@@ -72,14 +71,14 @@ Works from **Android phones or iPhones** over your home Wi-Fi:
    - Go to TV **Settings › Apps › Special app access › Install unknown apps** (on older Android TV: **Settings › Apps › Security & restrictions › Unknown sources**) and turn **ON** permission for **Downloader**.
 3. Open **Downloader** and enter:
    ```
-   https://github.com/RobbieSanders/vintlens/releases/latest
+   https://github.com/RobbieSanders/vintlens/releases/tag/android-latest
    ```
-4. At the very top of the page, click the **Direct download: `VintLens-vx.y.z.apk`** link in the Android TV tip box.
+4. Click **`VintLens-AndroidTV.apk`** to download it.
 5. When the download finishes, select **Install → Open**.
 
 ### Option 3 — USB Flash Drive
 
-1. Download **`VintLens-vx.y.z.apk`** from [**Latest Android TV Releases**](https://github.com/RobbieSanders/vintlens/releases?q=android-v&expanded=true) onto a USB flash drive.
+1. Download **[`VintLens-AndroidTV.apk`](https://github.com/RobbieSanders/vintlens/releases/download/android-latest/VintLens-AndroidTV.apk)** onto a USB flash drive.
 2. Plug the USB drive into your TV, open the APK with a TV file manager (**File Manager+** or **FX**), allow **Install unknown apps** if prompted, and select **Install**.
 
 ### Option 4 — ADB from a Computer (Fastest for frequent updates)

@@ -122,6 +122,82 @@ def find_primary_asset(rel: dict, suffix: str) -> str:
     return ""
 
 
+def sync_android_latest(repo: str, token: str, latest_tag: str, latest_ver: str, latest_rel: dict, all_releases: list):
+    """Keeps a permanent `android-latest` release synced with `VintLens-AndroidTV.apk` for 1-click downloads."""
+    asset_url = find_primary_asset(latest_rel, ".apk")
+    if not asset_url:
+        return
+    existing = next((r for r in all_releases if r.get("tag_name") == "android-latest"), None)
+    desired_title = f"VintLens for Android TV — Latest ({latest_ver})"
+    desired_body = (
+        f"Always points to the newest Android TV / Google TV build (**{latest_ver}**).\n\n"
+        f"- **[Direct download: `VintLens-AndroidTV.apk`](https://github.com/{repo}/releases/download/android-latest/VintLens-AndroidTV.apk)**\n"
+        f"- [Versioned release (`{latest_tag}`)](https://github.com/{repo}/releases/tag/{latest_tag})\n"
+        f"- Looking for Windows? [Download the latest Windows installer](https://github.com/{repo}/releases/latest)\n"
+    )
+    if existing and existing.get("name") == desired_title and any(
+        (a.get("name") == "VintLens-AndroidTV.apk") for a in (existing.get("assets") or [])
+    ):
+        if (existing.get("body") or "") != desired_body:
+            api("PATCH", f"https://api.github.com/repos/{repo}/releases/{existing['id']}", token, {"body": desired_body})
+        return
+
+    if not existing:
+        existing = api(
+            "POST",
+            f"https://api.github.com/repos/{repo}/releases",
+            token,
+            {
+                "tag_name": "android-latest",
+                "target_commitish": latest_rel.get("target_commitish") or "main",
+                "name": desired_title,
+                "body": desired_body,
+                "draft": False,
+                "prerelease": True,
+            },
+        )
+    else:
+        api(
+            "PATCH",
+            f"https://api.github.com/repos/{repo}/releases/{existing['id']}",
+            token,
+            {"name": desired_title, "body": desired_body, "prerelease": True},
+        )
+        for old_asset in existing.get("assets") or []:
+            if old_asset.get("name") == "VintLens-AndroidTV.apk":
+                del_req = urllib.request.Request(
+                    f"https://api.github.com/repos/{repo}/releases/assets/{old_asset['id']}",
+                    method="DELETE",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": "vintlens-release-banners",
+                    },
+                )
+                with urllib.request.urlopen(del_req, timeout=30):
+                    pass
+
+    # Download APK from versioned release and upload as permanent VintLens-AndroidTV.apk.
+    dl_req = urllib.request.Request(asset_url, headers={"User-Agent": "vintlens-release-banners"})
+    with urllib.request.urlopen(dl_req, timeout=180) as resp:
+        apk_bytes = resp.read()
+    upload_base = existing["upload_url"].split("{")[0]
+    up_req = urllib.request.Request(
+        f"{upload_base}?name=VintLens-AndroidTV.apk",
+        data=apk_bytes,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/vnd.android.package-archive",
+            "User-Agent": "vintlens-release-banners",
+        },
+    )
+    with urllib.request.urlopen(up_req, timeout=180):
+        pass
+    print(f"Synced android-latest -> {latest_tag} ({len(apk_bytes)} bytes)")
+
+
 def strip_banner(body: str) -> str:
     return BANNER_RE.sub("", body or "").lstrip("\r\n")
 
@@ -188,6 +264,12 @@ def main() -> int:
                 print(f"  Failed to update {tag}: HTTP {e.code}", file=sys.stderr)
 
     print(f"Done. Updated {updated} release(s).")
+    if grouped["android"]:
+        _, latest_ver, latest_tag, latest_rel = grouped["android"][0]
+        try:
+            sync_android_latest(repo, token, latest_tag, latest_ver, latest_rel, releases)
+        except Exception as e:
+            print(f"Warning: failed to sync android-latest: {e}", file=sys.stderr)
     return 0
 
 
