@@ -303,7 +303,9 @@ abstract class AuthScreens extends UiKit {
             .setMessage("This stops monitoring and requires your Vivint password and verification again. It does not change your Vivint account.")
             .setNegativeButton("Cancel",null).setPositiveButton("Sign out",(d,w)->{
                 if("settings".equals(screen)&&settingsUntil<=SystemClock.elapsedRealtime())return;
-                invalidate();sessionUntil=0;alerts.put("enabled",false);AlertService.stop(this);vault.clear();new AlertExtras(this).clear();showLogin("Signed out.");
+                invalidate();sessionUntil=0;alerts.put("enabled",false);AlertService.stop(this);vault.clear();new AlertExtras(this).clear();
+                java.io.File[] thumbs=new java.io.File(getCacheDir(),"activity-thumbs").listFiles();if(thumbs!=null)for(java.io.File f:thumbs)f.delete();
+                showLogin("Signed out.");
             }).show();
     }
     void verifySettings(){

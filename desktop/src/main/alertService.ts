@@ -36,6 +36,7 @@ export interface AlertDeps {
   icon: NativeImage
   awake(): boolean
   transcode(): boolean
+  keepWarmKey(): string
   openCamera(camera: string, lifetimeMs: number): void
   foregroundToast(text: string): boolean
   trayStatus(text: string | null): void
@@ -63,6 +64,7 @@ export class AlertService {
   private lastDingCheck = -10000
   private cameraHintAt = 0
   private lastHintPoll = -10000
+  private lastBackgroundKeep = 0
   private readonly recentPushDoorbells = new Map<string, number>()
   private readonly recentHistoryDoorbells = new Map<string, number>()
   private localMotion: LocalMotionMonitor | null = null
@@ -176,10 +178,11 @@ export class AlertService {
           realtimeVisitors: this.d.num('realtimeVisitors', 0) + visitors, realtimeLast: Date.now() })
       },
       doorbell: (src, config, session, ding) => this.queueDing(src, config, session, ding),
-      cameraHint: (src, session, _panel, _device, time) => {
+      cameraHint: (src, session, panel, device, time) => {
         if (src !== this.realtime || !this.running || !this.options.realtime() || !fresh(time, Date.now()) || session !== this.deps.vault.sessionMarker()) return
         this.cameraHintAt = Math.max(this.cameraHintAt, performance.now() + 1)
         this.diag('realtimeDecision', 'Camera update received; expedited history verification pending')
+        void this.prewarmCameraKey(`${panel}:${device}`, false)
       }
     })
     this.realtime = source
@@ -204,6 +207,7 @@ export class AlertService {
         if (source !== this.realtime || !this.running || !this.options.realtime() || !this.deps.awake() || now < this.nextPollAllowed || now - this.lastDingCheck < 5000
           || !fresh(ding.time, Date.now()) || session !== this.deps.vault.sessionMarker()) return
         this.lastDingCheck = now
+        void this.prewarmCameraKey(`${ding.panel}:${ding.device}`, false)
         const requested = Date.now(), startedAt = performance.now()
         const a = await this.deps.vault.use(client => client.realtimeDoorbell(config, ding))
         const received = Date.now(), duration = Math.round(performance.now() - startedAt)
@@ -237,8 +241,15 @@ export class AlertService {
 
   // ---- History polling ----
   private async pollIfDue(): Promise<void> {
-    if (!this.running || this.polling) return
+    if (!this.running) return
     const now = performance.now()
+    // Optional background keep-warm for one priority camera (e.g. Driveway or Doorbell) so real alerts open instantly.
+    const keepKey = this.deps.keepWarmKey()
+    if (keepKey && !this.deps.access.visible() && this.deps.awake() && now - this.lastBackgroundKeep >= 10000) {
+      this.lastBackgroundKeep = now
+      void this.prewarmCameraKey(keepKey, true)
+    }
+    if (this.polling) return
     if (now < this.nextPollAllowed) return
     const hint = this.cameraHintAt
     const push = this.options.realtime() && hint > 0 && now - hint <= 45000 && now - this.lastHintPoll >= 5000 && this.deps.awake()
@@ -563,6 +574,21 @@ export class AlertService {
     return this.activeOverlay && !!this.activeAlert && this.activePayload?.previewAllowed === true
       && (this.previewAuthorized() || (test && this.deps.access.canView()))
       && (!this.deps.access.visible() || test)
+  }
+
+  /** Early SD stream prewarm triggered by PubNub signals or optional background keep-warm. */
+  private async prewarmCameraKey(cameraKey: string, keep: boolean): Promise<void> {
+    if (!cameraKey || !this.running || !this.deps.awake() || !this.options.enabled() || !this.options.get('overlay', false)
+      || !this.options.previewEnabled() || this.options.get('lowMemory', false) || !this.previewAuthorized()) return
+    try {
+      const result = await this.deps.vault.previewInventory()
+      const camera = result.cameras.find(c => c.key === cameraKey)
+      const chosen = camera?.streams.find(s => s.label.startsWith('SD')) ?? camera?.streams[0] ?? null
+      if (!camera || !chosen || !this.running || !this.deps.awake()) return
+      const decoded = needsConversion(chosen)
+      const transcode = !decoded && this.deps.transcode()
+      this.deps.live.prewarm(chosen, { audio: false, transcode, decode: decoded, lowLatency: true, hardware: !this.options.softwarePreview() }, 0, camera.key, keep)
+    } catch { /* speculative prewarm is best-effort */ }
   }
 
   /** Prewarms the popup's camera stream while the popup window is still loading its UI. */

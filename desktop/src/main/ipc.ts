@@ -335,7 +335,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('history:overview', async () => {
     access.requireView()
     const value = await vault.use(c => c.overview(options.get('historyLocalTime', false)))
-    return session.overview(value)
+    return session.overview(value, vault.sessionMarker())
   })
   handle('history:thumbnails', async (_e, ids: unknown) => {
     access.requireView()
@@ -345,15 +345,20 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const active = (): boolean => request === thumbnailRequest && sessionMarker !== '' && sessionMarker === vault.sessionMarker() && access.canView()
     const events = ids.slice(0, 8).map(id => [id, session.event(String(id))] as const).filter(([, e]) => e && thumbnailUrl(e.storageProvider, e.thumbnail))
     if (!events.length) return {}
-    const allowed = await vault.use(c => c.recordingCamerasAllowed(events.map(([, e]) => e!)))
     const out: Record<string, string> = {}
-    await Promise.all(events.map(async ([id, e]) => {
-      if (!active() || !allowed.has(`${e!.panel}:${e!.device}`)) return
-      const cached = session.cachedThumb(e!)
-      if (cached) { out[id] = cached; return }
+    const missing: (readonly [unknown, NonNullable<(typeof events)[number][1]>])[] = []
+    for (const [id, e] of events) {
+      const cached = session.cachedThumb(e!, sessionMarker)
+      if (cached) out[String(id)] = cached
+      else missing.push([id, e!])
+    }
+    if (!missing.length) return active() ? out : {}
+    const allowed = await vault.use(c => c.recordingCamerasAllowed(missing.map(([, e]) => e)))
+    await Promise.all(missing.map(async ([id, e]) => {
+      if (!active() || !allowed.has(`${e.panel}:${e.device}`)) return
       try {
-        const data = await Recordings.thumbnail(e!, active, true)
-        if (active()) { session.storeThumb(e!, data); out[id] = data }
+        const data = await Recordings.thumbnail(e, active, true)
+        if (active()) { session.storeThumb(e, sessionMarker, data); out[String(id)] = data }
       } catch { /* thumbnail is optional */ }
     }))
     return active() ? out : {}

@@ -174,7 +174,7 @@ export function List(): React.JSX.Element {
   )
 }
 
-function LayoutCard(props: { count: 0 | 1 | 4 | 6 | 9; activeCount?: number; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
+export function LayoutCard(props: { count: 0 | 1 | 4 | 6 | 9; activeCount?: number; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
   const effective = props.count === 0 ? Math.min(9, Math.max(1, props.activeCount ?? 4)) : props.count
   const cols = effective === 1 ? 1 : effective <= 4 ? 2 : 3
   return (

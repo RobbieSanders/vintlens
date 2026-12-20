@@ -55,7 +55,7 @@ app.whenReady().then(async () => {
     encrypt: plain => safeStorage.encryptString(plain),
     decrypt: data => safeStorage.decryptString(data)
   })
-  const appSession = new AppSession()
+  const appSession = new AppSession(join(cacheRoot, 'thumbs'))
   // Camera credentials are applied by the local relay instead of FFmpeg command lines.
   const relay = new RtspRelay()
   try { await relay.start(); setRelay(relay) } catch { setRelay(null) }
@@ -159,6 +159,7 @@ app.whenReady().then(async () => {
     vault, options, extras, diagnostics: stores.diagnostics, security: stores.security, access, popups, live, media, cacheRoot, icon,
     awake: () => awake,
     transcode: () => stores.app.bool('transcodeVideo', false),
+    keepWarmKey: () => (stores.app.bool('keepConnectedBackground', false) ? stores.app.str('keepConnected', '') : ''),
     openCamera: (camera, lifetime) => {
       access.requestCamera(camera, lifetime)
       const wasShown = windowShown()

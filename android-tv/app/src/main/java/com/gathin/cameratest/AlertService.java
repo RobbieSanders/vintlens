@@ -164,6 +164,7 @@ public final class AlertService extends AlertPopup {
                 if(source!=realtime||!running||!options.realtime()||!RealtimeSubscriber.fresh(time,System.currentTimeMillis())||!session.equals(vault.sessionMarker()))return;
                 cameraHintAt.accumulateAndGet(SystemClock.elapsedRealtime()+1,Math::max);
                 diagnostics().edit().putString("realtimeDecision","Camera update received; expedited history verification pending").apply();
+                previewWorker.execute(()->{try{vault.previewInventory();}catch(Exception ignored){}});
             }
         });
         realtime=source;diagnostics().edit().putString("realtimeState","Starting subscription").apply();source.start();
@@ -178,6 +179,7 @@ public final class AlertService extends AlertPopup {
                 long now=SystemClock.elapsedRealtime();
                 if(source!=realtime||!running||!options.realtime()||!awake()||now<nextPollAllowed||now-lastDingCheck<5000L||!RealtimeSubscriber.fresh(ding.time,System.currentTimeMillis())||!session.equals(vault.sessionMarker()))return;
                 lastDingCheck=now;
+                previewWorker.execute(()->{try{vault.previewInventory();}catch(Exception ignored){}});
                 long requested=System.currentTimeMillis(),startedAt=SystemClock.elapsedRealtime();
                 VivintClient.Alert a=vault.use(client->client.realtimeDoorbell(config,ding));
                 long received=System.currentTimeMillis(),duration=SystemClock.elapsedRealtime()-startedAt;

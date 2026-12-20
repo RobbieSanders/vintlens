@@ -29,6 +29,7 @@ abstract class ActivityScreens extends LiveScreen {
         worker.execute(()->{
             try{
                 VivintClient.Overview value=vault.use(client->client.overview(alerts.get("historyLocalTime",false)));
+                if(value.historyAvailable)pruneThumbDiskCache(value,vault.sessionMarker());
                 ui.post(()->{
                     overviewLoading=false;if(!current(g))return;
                     boolean changed=overview==null||!sameHistory(overview,value);
@@ -117,6 +118,17 @@ abstract class ActivityScreens extends LiveScreen {
         return request==thumbnailGeneration&&visible&&session.equals(vault.sessionMarker());
     }
     String thumbnailKey(VivintClient.History e){return e.panel+":"+e.device+":"+e.historyId+":"+e.time;}
+    java.io.File thumbCacheDir(){return new java.io.File(getCacheDir(),"activity-thumbs");}
+    java.io.File thumbCacheFile(VivintClient.History e,String session){return new java.io.File(thumbCacheDir(),AlertExtras.hash(session+"|"+thumbnailKey(e))+".jpg");}
+    void pruneThumbDiskCache(VivintClient.Overview value,String session){
+        if(session==null||session.isEmpty())return;
+        java.io.File dir=thumbCacheDir();
+        java.io.File[] files=dir.listFiles();
+        if(files==null||files.length==0)return;
+        Set<String> keep=new HashSet<>();
+        for(VivintClient.History e:value.events)keep.add(AlertExtras.hash(session+"|"+thumbnailKey(e))+".jpg");
+        for(java.io.File f:files)if(f.isFile()&&!keep.contains(f.getName()))f.delete();
+    }
     void refreshMissingThumbnails(VivintClient.Overview value){
         ArrayList<ThumbRow> missing=new ArrayList<>();
         for(ThumbRow row:activeThumbnailRows){
@@ -135,32 +147,56 @@ abstract class ActivityScreens extends LiveScreen {
             try{
                 String session=vault.sessionMarker();
                 if(session.isEmpty()||!thumbnailActive(request,session))return;
+                ArrayList<ThumbRow> missing=new ArrayList<>();
+                for(ThumbRow row:batch){
+                    if(row.loaded)continue;
+                    String key=thumbnailKey(row.event);
+                    android.graphics.Bitmap cached=thumbCache.get(key);
+                    if(cached!=null){
+                        final android.graphics.Bitmap hit=cached;
+                        ui.post(()->{if(thumbnailActive(request,session)&&"activity".equals(screen)&&viewUntil>System.currentTimeMillis())row.show(hit);});
+                        continue;
+                    }
+                    java.io.File disk=thumbCacheFile(row.event,session);
+                    if(disk.isFile()){
+                        android.graphics.Bitmap fromDisk=android.graphics.BitmapFactory.decodeFile(disk.getAbsolutePath());
+                        if(fromDisk!=null){
+                            ui.post(()->{
+                                if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis()){fromDisk.recycle();return;}
+                                thumbCache.put(key,fromDisk);row.show(fromDisk);
+                            });
+                            continue;
+                        }
+                    }
+                    missing.add(row);
+                }
+                if(missing.isEmpty()||!thumbnailActive(request,session))return;
                 ArrayList<VivintClient.History> events=new ArrayList<>();
-                for(ThumbRow row:batch)events.add(row.event);
+                for(ThumbRow row:missing)events.add(row.event);
                 Set<String> allowed=vault.use(c->c.recordingCamerasAllowed(events));
                 if(!thumbnailActive(request,session))return;
-                ui.post(()->{
-                    if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis())return;
-                    long now=SystemClock.elapsedRealtime();
-                    for(ThumbRow row:batch){
-                        if(row.loaded||!allowed.contains(row.event.panel+":"+row.event.device))continue;
-                        String key=thumbnailKey(row.event);
-                        android.graphics.Bitmap cached=thumbCache.get(key);
-                        Long at=thumbTimes.get(key);
-                        if(cached!=null&&at!=null&&now-at<=60000L){row.show(cached);continue;}
-                        final VivintClient.History event=row.event;
-                        thumbnailWorker.execute(()->{
+                for(ThumbRow row:missing){
+                    if(row.loaded||!allowed.contains(row.event.panel+":"+row.event.device))continue;
+                    final VivintClient.History event=row.event;
+                    final String key=thumbnailKey(event);
+                    thumbnailWorker.execute(()->{
+                        try{
+                            if(!thumbnailActive(request,session))return;
+                            android.graphics.Bitmap bitmap=RecordingLoader.thumbnail(event,()->thumbnailActive(request,session),true);
                             try{
-                                if(!thumbnailActive(request,session))return;
-                                android.graphics.Bitmap bitmap=RecordingLoader.thumbnail(event,()->thumbnailActive(request,session),true);
-                                ui.post(()->{
-                                    if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis()){bitmap.recycle();return;}
-                                    thumbCache.put(key,bitmap);if(thumbTimes.size()>=64)thumbTimes.clear();thumbTimes.put(key,SystemClock.elapsedRealtime());row.show(bitmap);
-                                });
+                                java.io.File dir=thumbCacheDir();if(dir.isDirectory()||dir.mkdirs()){
+                                    try(java.io.FileOutputStream out=new java.io.FileOutputStream(thumbCacheFile(event,session))){
+                                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,out);
+                                    }
+                                }
                             }catch(Exception ignored){}
-                        });
-                    }
-                });
+                            ui.post(()->{
+                                if(!thumbnailActive(request,session)||!"activity".equals(screen)||viewUntil<=System.currentTimeMillis()){bitmap.recycle();return;}
+                                thumbCache.put(key,bitmap);row.show(bitmap);
+                            });
+                        }catch(Exception ignored){}
+                    });
+                }
             }catch(Exception ignored){}
         });
     }

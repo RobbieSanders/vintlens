@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../api'
 import { Button, Hint, Section } from '../../components/ui'
 import { durationLabel, num, useApp } from '../../state'
@@ -11,6 +11,15 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const mode = previewMode(kit.a)
   const [testCameraKey, setTestCameraKey] = useState('')
   const chosenCamera = app.allCameras.find(c => c.key === testCameraKey) ?? app.allCameras[0] ?? null
+
+  // Keep the selected test camera warm on SD while this tab is open so "Test popup now" opens immediately.
+  useEffect(() => {
+    if (!chosenCamera || mode === TEXT) return
+    const warm = (): void => { if (document.visibilityState === 'visible') void api.prewarm(chosenCamera.key, false, app.transcode).catch(() => {}) }
+    warm()
+    const timer = window.setInterval(warm, 7000)
+    return () => window.clearInterval(timer)
+  }, [chosenCamera?.key, mode, app.transcode]) // eslint-disable-line react-hooks/exhaustive-deps
   return <>
     <SettingsCard>
       <Section>Appearance & preview</Section>

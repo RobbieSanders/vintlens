@@ -48,7 +48,7 @@ export function Activity(): React.JSX.Element {
     return true
   })
 
-  // Lazy-load thumbnails for all scrolled rows in batches of 8 (replaces the old 8-row cap).
+  const eventKey = (e: HistoryView): string => `${e.panel}:${e.device}:${e.time}:${e.kind}`
   const drainThumbs = useCallback(() => {
     if (!thumbsEnabled || fetching.current || !mounted.current) return
     const batch: string[] = []
@@ -61,12 +61,16 @@ export function Activity(): React.JSX.Element {
     if (!batch.length) return
     fetching.current = true
     api.thumbnails(batch).then(result => {
-      if (mounted.current && Object.keys(result).length) setThumbs(t => ({ ...t, ...result }))
+      if (!mounted.current || !Object.keys(result).length) return
+      const byId = new Map((overview?.events ?? []).map(e => [e.id, eventKey(e)]))
+      const mapped: Record<string, string> = {}
+      for (const [id, data] of Object.entries(result)) { const k = byId.get(id); if (k) mapped[k] = data }
+      setThumbs(t => ({ ...t, ...mapped }))
     }, () => {}).finally(() => {
       fetching.current = false
       if (mounted.current) drainThumbs()
     })
-  }, [thumbsEnabled])
+  }, [thumbsEnabled, overview])
 
   const visibleIdsKey = visible.filter(e => e.hasThumbnail).map(e => e.id).join(',')
   useEffect(() => {
@@ -97,7 +101,8 @@ export function Activity(): React.JSX.Element {
   useEffect(() => {
     if (overview && signature.current && signature.current !== overview.signature) {
       attempted.current.clear()
-      setThumbs({})
+      const currentKeys = new Set(overview.events.map(eventKey))
+      setThumbs(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => currentKeys.has(k))))
     }
     if (overview) signature.current = overview.signature
   }, [overview])
@@ -129,7 +134,7 @@ export function Activity(): React.JSX.Element {
             aria-label={event.playable ? `${event.kind} ${camera?.name ?? ''} ${eventTime(event.time)} Play recording` : undefined}
             onClick={() => event.playable && app.go({ name: 'event', event, download: false })}
             onKeyDown={e => { if (e.key === 'Enter' && event.playable) app.go({ name: 'event', event, download: false }) }}>
-            {thumbsEnabled && <div className="thumb">{thumbs[event.id] ? <img className="photo" src={thumbs[event.id]} alt="Event thumbnail" /> : <img className="glyph" src={event.system ? systemIcon : cameraIcon} alt="" />}</div>}
+            {thumbsEnabled && <div className="thumb">{thumbs[eventKey(event)] ? <img className="photo" src={thumbs[eventKey(event)]} alt="Event thumbnail" /> : <img className="glyph" src={event.system ? systemIcon : cameraIcon} alt="" />}</div>}
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="title">{event.kind}</div>
               <div className="sub">{sub}</div>

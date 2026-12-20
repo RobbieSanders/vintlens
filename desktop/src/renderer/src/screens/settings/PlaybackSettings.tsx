@@ -14,9 +14,13 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
       {kit.toggleSecurity('Keep screen awake on live cameras', 'keepAwake', true)}
       {kit.toggleSecurity('Float controls over video', 'floatingControls', false)}
       <Toggle label="Low-memory mode (single camera dashboard)" checked={bool(kit.a, 'lowMemory', false)} onChange={v => { kit.set('alerts', 'lowMemory', v); app.setGridPage(0) }} />
-      <SettingRow title="Keep one camera connected" subtitle="Keeps a slow-starting camera (like a doorbell) warm while VintLens is open." value={keepName}
+      <SettingRow title="Keep one camera connected" subtitle="Keeps a slow-starting camera (like a doorbell or driveway) warm while VintLens is open." value={keepName}
         onClick={() => kit.ask({ title: 'Keep a camera connected', options: ['Off', ...app.allCameras.map(c => c.name)], selected: keepName,
           apply: (_v, i) => kit.set('app', 'keepConnected', i === 0 ? '' : app.allCameras[i - 1].key) })} />
+      {keepKey && (
+        <Toggle label="Also keep warm in background for instant alert popups" checked={bool(app.prefs.app, 'keepConnectedBackground', false)}
+          onChange={v => kit.set('app', 'keepConnectedBackground', v)} />
+      )}
     </SettingsCard>
     <SettingsCard>
       <Section>Local DVR</Section>

@@ -11,6 +11,8 @@ import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsCo
 import { authorization } from '../src/main/media/rtspRelay'
 import { MediaRegistry } from '../src/main/media/registry'
 import { LiveStreamHub } from '../src/main/media/liveStreams'
+import { AppSession } from '../src/main/session'
+import { EventStats } from '../src/main/core/vivint'
 import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
 import { clampPan, clampZoom } from '../src/shared/zoom'
 import { sanitize } from '../src/shared/reports'
@@ -198,5 +200,35 @@ describe('MediaRegistry virtual DVR manifest', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('application/vnd.apple.mpegurl')
     expect(await res.text()).toBe(playlist)
+  })
+})
+
+describe('AppSession thumbnail disk cache and pruning', () => {
+  it('persists thumbnails across restarts and deletes expired ones automatically', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-thumbs-'))
+    const sample = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')
+    const make = (id: string, time: number) => ({
+      kind: 'Person seen', camera: 'Driveway', time, panel: '1', device: '10',
+      clip: '', thumbnail: 'https://example.com/t.jpg', storageProvider: 'wasabi', clipAuth: '', hdAuth: '', historyId: id
+    })
+    const e1 = make('a1', 1000), e2 = make('a2', 2000)
+    const s1 = new AppSession(dir)
+    s1.storeThumb(e1, 'sess-1', sample)
+    s1.storeThumb(e2, 'sess-1', sample)
+
+    // Simulated restart: fresh AppSession instance loads from disk cache.
+    const s2 = new AppSession(dir)
+    expect(s2.cachedThumb(e1, 'sess-1')).toBe(sample)
+    expect(s2.cachedThumb(e1, 'other-sess')).toBeNull()
+
+    // Overview refresh drops e1, keeping only e2: e1's disk file is pruned automatically.
+    s2.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e2], stats: new EventStats() }, 'sess-1')
+    const s3 = new AppSession(dir)
+    expect(s3.cachedThumb(e1, 'sess-1')).toBeNull()
+    expect(s3.cachedThumb(e2, 'sess-1')).toBe(sample)
+
+    // Sign-out wipes everything.
+    s3.clear()
+    expect(new AppSession(dir).cachedThumb(e2, 'sess-1')).toBeNull()
   })
 })
