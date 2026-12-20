@@ -136,11 +136,11 @@ export function Grid(): React.JSX.Element {
     ? (alertMatchKey || (cameras.some(c => c.key === savedSpot) ? savedSpot : cameras[0]?.key ?? ''))
     : ''
 
-  // Camera Patrol / Auto-Cycle mode (pages or Spotlight rotation).
+  // Camera Patrol / Auto-Cycle mode (pages or Spotlight rotation — stays active even while Quick panel is open).
   useEffect(() => {
-    if (!patrolSec || patrolPaused || quickOpen || options || !app.windowVisible || cameras.length < 2) return
+    if (!patrolSec || patrolPaused || options || !app.windowVisible || cameras.length < 2) return
     const timer = window.setInterval(() => {
-      if (isSpotlight && pages === 1) {
+      if (isSpotlight) {
         const idx = Math.max(0, cameras.findIndex(c => c.key === spotlightKey))
         const next = cameras[(idx + 1) % cameras.length]
         if (next) void app.setPref('layout', 'spotlightCamera', next.key)
@@ -149,7 +149,7 @@ export function Grid(): React.JSX.Element {
       }
     }, patrolSec * 1000)
     return () => window.clearInterval(timer)
-  }, [patrolSec, patrolPaused, quickOpen, options, app.windowVisible, cameras, isSpotlight, spotlightKey, pages, page, app])
+  }, [patrolSec, patrolPaused, options, app.windowVisible, cameras, isSpotlight, spotlightKey, pages, page, app])
 
   const report = (camera: CameraView, text: string): void => {
     timings.current.set(camera.name, text)
@@ -166,7 +166,10 @@ export function Grid(): React.JSX.Element {
     }
   }
   const gridClass = isSpotlight ? 'spotlight' : visible.length <= 1 ? 'focus' : visible.length === 2 ? 'two' : visible.length <= 4 ? 'quad' : visible.length <= 6 ? 'six' : 'nine'
-  const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 && !isSpotlight ? `  ·  Page ${page + 1} of ${pages}` : ''}${dnd ? '  ·  Do Not Disturb' : ''}`
+  const localAiOn = bool(app.prefs.alerts, 'enabled', false) && bool(app.prefs.alerts, 'localDetectionEnabled', true)
+  const localOnDash = bool(app.prefs.alerts, 'localRunOnDashboard', false)
+  const aiStatusNote = localAiOn ? (localOnDash ? '  ·  Local AI active' : '  ·  Local AI paused while viewing dashboard') : ''
+  const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 && !isSpotlight ? `  ·  Page ${page + 1} of ${pages}` : ''}${dnd ? '  ·  Do Not Disturb' : ''}${aiStatusNote}`
 
   const quickSnooze = (mins: number): void => {
     void api.snoozeAlerts(mins).then(() => api.prefs()).then(p => {

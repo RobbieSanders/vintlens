@@ -390,7 +390,7 @@ export class AlertService {
       for (const a of events) {
         if (a.time < this.started) { beforeStart++; continue }
         if (!this.deps.extras.first(a.key, Date.now())) { duplicates++; continue }
-        if (!this.options.matches(a)) { blocked++; this.deps.extras.record(a.kind, 'Suppressed by notification settings'); continue }
+        if (!this.options.matches(a)) { blocked++; this.deps.extras.record(a.kind, 'Suppressed by notification settings', a.camera); continue }
         if (this.crossDuplicate(a, false)) { duplicates++; continue }
         // Suppress duplicate Vivint popup when Local AI already alerted for this camera within 60 s.
         // Doorbell rings always break through. Vivint still logs everything in Activity.
@@ -398,13 +398,13 @@ export class AlertService {
         const localAt = camKey ? this.recentLocalAlerts.get(camKey) : undefined
         if (a.kind !== 'Doorbell pressed' && localAt !== undefined && Date.now() - localAt <= 60000) {
           duplicates++
-          this.deps.extras.record(a.kind, 'Suppressed (already alerted by Local AI)')
+          this.deps.extras.record(a.kind, 'Suppressed (already alerted by Local AI)', a.camera)
           continue
         }
         eligible++
         if (!newest) newest = a
-        else if (AlertLogic.prefer(a.kind, a.arm, a.time, newest.kind, newest.arm, newest.time)) { this.deps.extras.record(newest.kind, 'Grouped under higher-priority or newer event'); newest = a }
-        else this.deps.extras.record(a.kind, 'Grouped under higher-priority or newer event')
+        else if (AlertLogic.prefer(a.kind, a.arm, a.time, newest.kind, newest.arm, newest.time)) { this.deps.extras.record(newest.kind, 'Grouped under higher-priority or newer event', newest.camera); newest = a }
+        else this.deps.extras.record(a.kind, 'Grouped under higher-priority or newer event', a.camera)
       }
       this.d.setMany({ eligible, filterReport: `Recent matched: ${events.length} · duplicates: ${duplicates} · before start: ${beforeStart} · blocked by settings: ${blocked} · other eligible events grouped: ${Math.max(0, eligible - 1)}` })
       if (newest) this.deliverReal(newest, requestedAt, receivedAt, requestMs, previousSuccess, pushHint ? 'PubNub-triggered history' : 'History')
@@ -546,14 +546,14 @@ export class AlertService {
     }
     if (this.deps.access.visible() && !this.deps.access.foregroundAlertAllowed()) {
       this.diag('delivery', 'In-app alert withheld on locked or inactive screen')
-      this.deps.extras.record(event.kind, 'Withheld on locked screen')
+      this.deps.extras.record(event.kind, 'Withheld on locked screen', event.camera)
       return
     }
     const now = performance.now()
     const panelId = AlertLogic.panel(event.key) || null
     if (!this.alertWindow.allows(event.kind, event.arm, panelId, now)) {
       this.diag('priorityDecision', `Suppressed equal/lower-priority ${event.kind} (${event.arm}) · ${Math.ceil(this.alertWindow.remaining(now) / 1000)}s remaining`)
-      this.deps.extras.record(event.kind, 'Suppressed during active priority window')
+      this.deps.extras.record(event.kind, 'Suppressed during active priority window', event.camera)
       if (local) this.diag('motionDecision', 'Suppressed by active notification priority')
       return
     }
@@ -574,7 +574,7 @@ export class AlertService {
         const prefix = event.kind === 'Motion detected' ? 'basic51' : 'ai51'
         this.d.setMany({ motionDelivered: this.d.num('motionDelivered', 0) + 1, [prefix + 'Delivered']: this.d.num(prefix + 'Delivered', 0) + 1, [prefix + 'Decision']: 'Notification submitted', motionDecision: 'Notification submitted' })
       }
-      this.deps.extras.record(event.kind, replacing ? 'Replaced previous alert' : 'Displayed or submitted')
+      this.deps.extras.record(event.kind, replacing ? 'Replaced previous alert' : 'Displayed or submitted', event.camera)
       this.alertWindow.delivered(event.kind, event.arm, panelId, now, this.options.durationMs())
       this.diag('priorityDecision', `${replacing ? 'Replaced active popup with ' : 'Displayed '}${event.kind} (${event.arm}, priority ${AlertLogic.priority(event.kind, event.arm)}/4)`)
       const deliveryTime = Date.now()
@@ -644,7 +644,8 @@ export class AlertService {
       this.previewModeAtShow = this.options.previewMode()
       this.diag('popupOpened', `${EventTimestamp.display(Date.now())} · ${this.options.durationFor(test)} seconds · ${overlayShown ? 'overlay' : posted ? 'system notification' : 'toast'}`)
       this.expiry = setTimeout(() => {
-        if (this.activeAlert && !this.activeAlert.key.startsWith('test')) this.deps.extras.record(this.activeAlert.kind, 'Timed out')
+        if (this.activeAlert && !this.activeAlert.key.startsWith('test')) this.deps.extras.record(this.activeAlert.kind, 'Timed out', this.activeAlert.camera)
+        this.alertWindow.clear()
         this.closePopup('Configured timeout elapsed')
       }, duration)
       if (overlayShown) this.startGuard(a)
@@ -894,7 +895,8 @@ export class AlertService {
 
   dismissPopup(reason = 'System notification dismiss'): void {
     if (this.pendingTest) { clearTimeout(this.pendingTest); this.pendingTest = null }
-    if (this.activeAlert && !this.activeAlert.key.startsWith('test')) this.deps.extras.record(this.activeAlert.kind, reason)
+    if (this.activeAlert && !this.activeAlert.key.startsWith('test')) this.deps.extras.record(this.activeAlert.kind, reason, this.activeAlert.camera)
+    this.alertWindow.clear()
     this.closePopup(reason)
   }
 

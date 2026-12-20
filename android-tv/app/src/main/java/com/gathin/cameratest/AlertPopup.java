@@ -660,7 +660,8 @@ abstract class AlertPopup extends Service {
     void dismissPopup(){dismissPopup("System notification dismiss");}
     void dismissPopup(String reason){
         if(pendingTest!=null){ui.removeCallbacks(pendingTest);pendingTest=null;}
-        if(activeAlert!=null&&!isTest(activeAlert))extras.record(activeAlert.kind,reason);
+        if(activeAlert!=null&&!isTest(activeAlert))extras.record(activeAlert.kind,reason,activeAlert.camera);
+        alertWindow.clear();
         closePopup(reason);if(worker==null)stopSelf();
     }
     void closePopup(String reason){

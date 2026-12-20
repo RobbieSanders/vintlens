@@ -195,17 +195,20 @@ export class AlertExtras {
     return true
   }
 
-  record(kind: string, outcome: string): void {
-    let old: { time: number; kind: string; outcome: string }[] = []
+  record(kind: string, outcome: string, camera = ''): void {
+    let old: { time: number; kind: string; outcome: string; camera?: string }[] = []
     try { old = JSON.parse(this.prefs.str('history', '[]')) } catch { old = [] }
-    const next = [{ time: Date.now(), kind, outcome }, ...old.slice(0, 79)]
+    const entry: { time: number; kind: string; outcome: string; camera?: string } = camera
+      ? { time: Date.now(), kind, camera, outcome }
+      : { time: Date.now(), kind, outcome }
+    const next = [entry, ...old.slice(0, 79)]
     this.prefs.set('history', JSON.stringify(next))
   }
 
   report(): string {
-    let list: { time: number; kind: string; outcome: string }[] = []
+    let list: { time: number; kind: string; outcome: string; camera?: string }[] = []
     try { list = JSON.parse(this.prefs.str('history', '[]')) } catch { list = [] }
-    const out = list.map(item => `${EventTimestamp.display(item.time)}  ·  ${item.kind}\n${item.outcome}\n\n`).join('')
+    const out = list.map(item => `${EventTimestamp.display(item.time)}  ·  ${item.kind}${item.camera ? `  ·  ${item.camera}` : ''}\n${item.outcome}\n\n`).join('')
     return out || 'No notification decisions recorded yet.'
   }
 

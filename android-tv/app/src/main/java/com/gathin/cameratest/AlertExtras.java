@@ -48,10 +48,13 @@ final class AlertExtras {
         for(int i=0;i<=live.size()-MAX;i++)e.remove(live.get(i).getKey());
         e.apply();return true;
     }
-    synchronized void record(String kind,String outcome){
+    synchronized void record(String kind,String outcome){record(kind,outcome,"");}
+    synchronized void record(String kind,String outcome,String camera){
         try{
             JSONArray old=new JSONArray(prefs.getString("history","[]")),next=new JSONArray();
-            next.put(new JSONObject().put("time",System.currentTimeMillis()).put("kind",kind).put("outcome",outcome));
+            JSONObject item=new JSONObject().put("time",System.currentTimeMillis()).put("kind",kind).put("outcome",outcome);
+            if(camera!=null&&!camera.isEmpty())item.put("camera",camera);
+            next.put(item);
             for(int i=0;i<Math.min(79,old.length());i++)next.put(old.getJSONObject(i));
             prefs.edit().putString("history",next.toString()).apply();
         }catch(Exception ignored){}
@@ -62,8 +65,9 @@ final class AlertExtras {
             JSONArray list=new JSONArray(prefs.getString("history","[]"));
             for(int i=0;i<list.length();i++){
                 JSONObject item=list.getJSONObject(i);
+                String cam=item.optString("camera","");
                 out.append(EventTimestamp.display(item.optLong("time"))).append("  ·  ")
-                    .append(item.optString("kind")).append("\n").append(item.optString("outcome")).append("\n\n");
+                    .append(item.optString("kind")).append(cam.isEmpty()?"":"  ·  "+cam).append("\n").append(item.optString("outcome")).append("\n\n");
             }
         }catch(Exception ignored){}
         return out.length()==0?"No notification decisions recorded yet.":out.toString();

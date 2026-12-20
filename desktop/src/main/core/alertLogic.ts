@@ -53,6 +53,13 @@ export class AlertWindow {
     this.until = now + durationMs
   }
 
+  clear(): void {
+    this.until = 0
+    this.highestKind = null
+    this.highestArm = null
+    this.highestPanel = null
+  }
+
   remaining(now: number): number { return Math.max(0, this.until - now) }
 }
 

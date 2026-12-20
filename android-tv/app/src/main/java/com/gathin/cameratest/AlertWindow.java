@@ -49,5 +49,11 @@ final class AlertWindow {
         highestPanel=panel;
         until=now+durationMs;
     }
+    void clear(){
+        until=0;
+        highestKind=null;
+        highestPanel=null;
+        highestArm=null;
+    }
     long remaining(long now){return Math.max(0,until-now);}
 }

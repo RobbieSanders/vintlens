@@ -251,6 +251,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         {kit.pick('Capture engine', 'detectionEngine', ['Live', 'Buffered'], 'Live', 'Live analyzes frames in real time; Buffered is the compatibility fallback.')}
         {kit.toggle('GPU acceleration for YOLOX-s AI (DirectML)', 'aiGpu', false)}
         <Hint>Uses your Windows GPU when supported by DirectML (falls back to CPU automatically).</Hint>
+        {kit.toggle('Keep Local AI active while viewing the Dashboard', 'localRunOnDashboard', false)}
+        <Hint>Off (default): Local AI pauses while the Dashboard grid is open and resumes when VintLens is minimized to the tray. Turn on if you keep the Dashboard open on a second monitor and want live Local AI alerts + Spotlight highlights.</Hint>
         {kit.toggle('Save Local AI detections to Activity archive', 'saveLocalEvents', true)}
         {bool(a, 'saveLocalEvents', true) && <>
           <SettingRow title="Local archive storage limit" subtitle="Older snapshots and clips are deleted automatically above this limit."

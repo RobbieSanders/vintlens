@@ -382,7 +382,11 @@ export class AccessController {
     return this.visible() && this.screen === 'settings' && this.sessionUntil > now && this.viewUntil > now && this.settingsUntil > now
   }
   motionTestActive(): boolean { return this.motionSettingsAllowed() && this.motionTestOpen }
-  motionForegroundAllowed(): boolean { return !this.visible() || this.motionSettingsAllowed() }
+  motionForegroundAllowed(): boolean {
+    if (!this.visible() || this.motionSettingsAllowed()) return true
+    const now = Date.now()
+    return this.alerts.bool('localRunOnDashboard', false) && this.screen === 'grid' && this.sessionUntil > now && this.viewUntil > now
+  }
 
   foregroundAlertAllowed(): boolean {
     const now = Date.now()

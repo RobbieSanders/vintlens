@@ -93,6 +93,11 @@ describe('AlertWindow', () => {
     expect(w.allows('Doorbell pressed', 'Armed Stay', '1', 91000)).toBe(false)
     expect(w.allows('Person lingering', 'Armed Stay', '1', 240999)).toBe(false)
     expect(w.allows('Person seen', 'Armed Stay', '1', 241000)).toBe(true)
+    w.delivered('Person seen', 'Armed Stay', '1', 241000, 180000)
+    expect(w.allows('Person seen', 'Armed Stay', '1', 250000)).toBe(false)
+    w.clear()
+    expect(w.allows('Person seen', 'Armed Stay', '1', 250000)).toBe(true)
+    expect(w.remaining(250000)).toBe(0)
   })
   it('changes priority when same panel changes mode', () => {
     const w = new AlertWindow()

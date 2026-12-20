@@ -39,6 +39,11 @@ public class AlertWindowTest {
         assertFalse(window.allows("Doorbell pressed","Armed Stay","1",91000));
         assertFalse(window.allows("Person lingering","Armed Stay","1",240999));
         assertTrue(window.allows("Person seen","Armed Stay","1",241000));
+        window.delivered("Person seen","Armed Stay","1",241000,180000);
+        assertFalse(window.allows("Person seen","Armed Stay","1",250000));
+        window.clear();
+        assertTrue(window.allows("Person seen","Armed Stay","1",250000));
+        assertEquals(0,window.remaining(250000));
     }
     @Test public void changesPriorityWhenSamePanelChangesMode(){
         AlertWindow window=new AlertWindow();

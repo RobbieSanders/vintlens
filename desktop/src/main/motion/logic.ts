@@ -85,9 +85,12 @@ export function reject(b: Box, zone: string): string | null {
   if (b.left < -0.25 || b.top < -0.25 || b.right > 1.25 || b.bottom > 1.25) return 'Box far outside frame'
   const w = f(clip(b.right) - clip(b.left)), h = f(clip(b.bottom) - clip(b.top))
   if (w <= 0 || h <= 0) return 'Invalid box'
-  if (f(w * h) > f(0.65) || w > f(0.85)) return 'Rejected oversized box'
+  const highConf = b.confidence >= 65
+  const maxArea = highConf ? 0.85 : 0.65
+  const maxW = highConf ? 0.92 : 0.85
+  if (f(w * h) > f(maxArea) || w > f(maxW)) return 'Rejected oversized box'
   if (w < f(0.015) || h < f(0.03)) return 'Rejected tiny box'
-  const maxAspect = b.label === 'vehicle' || b.label === 'animal' ? 3.6 : 1.8
+  const maxAspect = b.label === 'vehicle' || b.label === 'animal' ? 3.6 : highConf ? 2.4 : 1.8
   if (f(f(w * 320) / f(h * 180)) > f(maxAspect)) return 'Rejected wide box'
   const parsed = parseZone(zone)
   if (!boxAllowedByZone(b, parsed)) return parsed.mode === 'include' ? 'Outside active zone' : 'Inside masked zone'

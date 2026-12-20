@@ -297,13 +297,13 @@ public final class AlertService extends AlertPopup {
             diagnostics().edit().putString("delivery","Event suppressed before popup: service, screen, preferences or session changed").apply();return;
         }
         if(MainActivity.visible&&!MainActivity.foregroundAlertAllowed()){
-            diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();extras.record(event.kind,"Withheld on locked screen");return;
+            diagnostics().edit().putString("delivery","In-app alert withheld on locked or inactive screen").apply();extras.record(event.kind,"Withheld on locked screen",event.camera);return;
         }
         long now=SystemClock.elapsedRealtime();
         String panel=alertPanel(event);
         if(!alertWindow.allows(event.kind,event.arm,panel,now)){
             diagnostics().edit().putString("priorityDecision","Suppressed equal/lower-priority "+event.kind+" ("+event.arm+") · "+((alertWindow.remaining(now)+999)/1000)+"s remaining").apply();
-            extras.record(event.kind,"Suppressed during active priority window");if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","Suppressed by active notification priority").apply();return;
+            extras.record(event.kind,"Suppressed during active priority window",event.camera);if(AlertPreferences.isLocalMotion(event))diagnostics().edit().putString("motionDecision","Suppressed by active notification priority").apply();return;
         }
         boolean replacing=activeAlert!=null;
         if(showEvent(event)){
@@ -312,7 +312,7 @@ public final class AlertService extends AlertPopup {
                 if(idx>0)recentLocalAlerts.put(event.key.substring(0,idx),System.currentTimeMillis());
                 String prefix="Motion detected".equals(event.kind)?"basic51":"ai51";diagnostics().edit().putLong("motionDelivered",diagnostics().getLong("motionDelivered",0)+1).putLong(prefix+"Delivered",diagnostics().getLong(prefix+"Delivered",0)+1).putString(prefix+"Decision","Notification submitted").putString("motionDecision","Notification submitted").apply();
             }
-            extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted");
+            extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted",event.camera);
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();
             long deliveryTime=System.currentTimeMillis();
@@ -365,7 +365,7 @@ public final class AlertService extends AlertPopup {
                 }};countdownTick.run();
             }
             diagnostics().edit().putString("popupOpened",EventTimestamp.display(System.currentTimeMillis())+" · "+options.durationFor(test)+" seconds · "+(overlayShown?"overlay":posted?"system notification":"toast")).apply();
-            expiry=()->{if(activeAlert!=null&&!isTest(activeAlert))extras.record(activeAlert.kind,"Timed out");closePopup("Configured timeout elapsed");if(worker==null)stopSelf();};
+            expiry=()->{if(activeAlert!=null&&!isTest(activeAlert))extras.record(activeAlert.kind,"Timed out",activeAlert.camera);alertWindow.clear();closePopup("Configured timeout elapsed");if(worker==null)stopSelf();};
             ui.postDelayed(expiry,duration);
         }
         if(!test)diagnostics().edit().putString("delivery",overlayShown?"Overlay submitted":posted?"System notification submitted":toast?"In-app toast submitted":"No popup submitted; check TV permissions").apply();

@@ -70,6 +70,8 @@ describe('PersonValidation', () => {
     expect(reject(box(0.1, 0.4, 0.8, 0.65), 'Full frame')).not.toBeNull()
     expect(reject(box(0.4, 0.3, 0.57, 0.85), 'Full frame')).toBeNull()
     expect(reject(box(0.4, 0.4, 0.65, 0.75), 'Full frame')).toBeNull()
+    // High-confidence close-up indoor person (upper body / close to camera) is allowed.
+    expect(reject({ left: 0.1, top: 0.1, right: 0.9, bottom: 0.95, confidence: 78 }, 'Full frame')).toBeNull()
   })
   it('exclusion is optional', () => {
     const b = box(0.4, 0.05, 0.5, 0.25)

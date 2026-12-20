@@ -16,9 +16,11 @@ final class PersonValidation {
         if(b.left<-.25f||b.top<-.25f||b.right>1.25f||b.bottom>1.25f)return "Box far outside frame";
         float w=clip(b.right)-clip(b.left),h=clip(b.bottom)-clip(b.top);
         if(w<=0||h<=0)return "Invalid box";
-        if(w*h>.65f||w>.85f)return "Rejected oversized box";
+        boolean highConf=b.confidence>=65;
+        float maxArea=highConf?.85f:.65f,maxW=highConf?.92f:.85f;
+        if(w*h>maxArea||w>maxW)return "Rejected oversized box";
         if(w<.015f||h<.03f)return "Rejected tiny box";
-        float maxAspect="vehicle".equals(label)||"animal".equals(label)?3.6f:1.8f;
+        float maxAspect="vehicle".equals(label)||"animal".equals(label)?3.6f:highConf?2.4f:1.8f;
         if(w*320f/(h*180f)>maxAspect)return "Rejected wide box";
         if(!DetectionZones.allows(b.left,b.top,b.right,b.bottom,zone))return "Outside detection area";
         return null;
