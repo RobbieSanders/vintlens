@@ -155,6 +155,7 @@ abstract class SettingsScreen extends ActivityScreens {
                     root.addView(text("Snapshot shows the detection frame immediately. With Live, Recorded video prepares recent footage after the alert, then offers replay if available. With Buffered, it uses completed footage. No additional monitoring camera connection.",13,MUTED));
                 }
                 section("Pause schedule");
+                toggle("Alert always (even when Disarmed)","localAlwaysAlert",false,null);
                 toggle("Pause local detection during scheduled hours","localQuietEnabled",false,this::showSettings);
                 if(alerts.get("localQuietEnabled",false)){
                     button("Pause at "+minuteLabel(alerts.localQuietStart()),()->chooseLocalQuietTime(true));

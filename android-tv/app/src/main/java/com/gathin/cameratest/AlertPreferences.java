@@ -69,10 +69,13 @@ final class AlertPreferences {
         String selected=localMotionCamera(session);
         return localDetectionEnabled()&&!localQuietNow()&&isLocalMotion(a)&&!selected.isEmpty()&&a.key.startsWith(selected+":local-motion:")&&matches(a);
     }
+    boolean localAlwaysAlert(){return get("localAlwaysAlert",false);}
     boolean matches(VivintClient.Alert a){
         if(get("dnd",false)||!cameraEnabled(AlertExtras.panel(a.key),a.camera))return false;
         if(quietNow()&&!(get("quietOverride",false)&&AlertWindow.priority(a.kind,a.arm)==4))return false;
-        return SecurityPolicy.permitted(a.kind,a.arm,get("stay",true),get("away",true),get("disarmed",false),
-            get("linger",true),get("doorbell",true),isLocalMotion(a)||get("motion",false),isLocalMotion(a)||get("person",get("motion",false)));
+        boolean local=isLocalMotion(a);
+        boolean always=local&&localAlwaysAlert();
+        return SecurityPolicy.permitted(a.kind,a.arm,always||get("stay",true),always||get("away",true),always||get("disarmed",false),
+            get("linger",true),get("doorbell",true),local||get("motion",false),local||get("person",get("motion",false)));
     }
 }

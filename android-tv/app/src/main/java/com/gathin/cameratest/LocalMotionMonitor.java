@@ -148,7 +148,9 @@ final class LocalMotionMonitor implements AutoCloseable {
         boolean usingLive=wantLive&&!liveFallback;
         if(!personMode&&ai!=null){ai.close();ai=null;}
         String arm=arms.get(key);
-        boolean eligibleArm=arm!=null&&now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L)&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",arm,options.get("stay",true),options.get("away",true),options.get("disarmed",false),false,false,true,true);
+        boolean alwaysAlert=options.localAlwaysAlert();
+        String effectiveArm=arm!=null?arm:(alwaysAlert?"Disarmed":null);
+        boolean eligibleArm=effectiveArm!=null&&(alwaysAlert||now-armsAt<=Math.max(120000L,options.pollSeconds()*3000L))&&SecurityPolicy.permitted(personMode?"Person seen":"Motion detected",effectiveArm,alwaysAlert||options.get("stay",true),alwaysAlert||options.get("away",true),alwaysAlert||options.get("disarmed",false),false,false,true,true);
         String suppression=options.get("dnd",false)?"Do not disturb enabled":options.quietNow()?"Quiet hours":!eligibleArm?(arm==null?"Alarm mode not yet available":"Notifications disabled or stale for "+arm):"";
         if(!test&&!suppression.isEmpty()){pause("Paused · "+suppression);return null;}
         if(camera!=null&&(!key.equals(camera.key)||!marker.equals(session)))pause("Camera selection changed");
@@ -278,7 +280,7 @@ final class LocalMotionMonitor implements AutoCloseable {
             if("vehicle".equals(top.label))aiKind="Vehicle seen";
             else if("animal".equals(top.label))aiKind="Animal seen";
         }
-        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?aiKind:"Motion detected",arm,eventWall);
+        VivintClient.Alert event=new VivintClient.Alert(key+":local-motion:"+wall,camera.name,personMode?aiKind:"Motion detected",effectiveArm,eventWall);
         if(!options.localMotionMatches(event,marker)){decision("Detection · Notification preferences blocked alert");return null;}
         if(triggerFrame!=null&&!"Text only".equals(options.localPreviewMode())&&!MainActivity.visible&&!options.get("lowMemory",false)&&current(marker,key)){
             try{

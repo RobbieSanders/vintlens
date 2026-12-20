@@ -132,41 +132,43 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
     stop()
     const gen = generation.current, video = videoRef.current
     if (!video) return
-    setView('video'); setLoading(true); setStatus('Connecting to camera…')
+    const keepSnapshot = !!payload.local
+    if (!keepSnapshot) { setView('video'); setLoading(true) }
+    setStatus(keepSnapshot ? 'Detection snapshot · Connecting live video…' : 'Connecting to camera…')
     let handle
-    try { handle = await api.popupLive() } catch { if (gen === generation.current) { setLoading(false); setStatus('Preview unavailable') } return }
+    try { handle = await api.popupLive() } catch { if (gen === generation.current) { setLoading(false); setStatus(keepSnapshot ? 'Detection snapshot' : 'Preview unavailable') } return }
     if (gen !== generation.current) { void api.closeStream(handle.id); return }
     const playerAt = performance.now()
     let output = false, readySince = 0, lastFrames = 0, lastFrameAt = 0, fallbackReported = false
     const fail = (): void => {
       if (gen !== generation.current) return
       void api.popupStreamFailed()
-      stop(); setLoading(false); setView('none'); setStatus('Preview unavailable · Open camera to retry')
+      stop(); setLoading(false); setView(keepSnapshot ? 'local' : 'none'); setStatus(keepSnapshot ? 'Detection snapshot' : 'Preview unavailable · Open camera to retry')
       void api.popupDiag('previewState', 'Player ended or reported error')
     }
     if (handle.decoded && liveCanvasRef.current) {
-      setView('raw')
+      if (!keepSnapshot) setView('raw')
       let shown = false
       const raw = new RawPlayer(liveCanvasRef.current, handle.url, {
         failed: fail, ended: fail,
-        ready: () => { output = true; if (!shown) setStatus('Connecting video…') },
+        ready: () => { output = true; if (!shown) setStatus(keepSnapshot ? 'Detection snapshot · Connecting live…' : 'Connecting video…') },
         frame: () => {
           if (gen !== generation.current || shown) return
-          shown = true; setLoading(false); setStatus('Live preview · Muted')
+          shown = true; setView('raw'); setLoading(false); setStatus('Live preview · Muted')
           void api.popupDiag('previewState', `First frame displayed (compatibility) · player ${Math.round(performance.now() - playerAt)} ms`)
         }
       })
       raw.start()
       const timeout = window.setTimeout(() => {
-        if (gen === generation.current && !shown) { stop(); setLoading(false); setStatus('Preview unavailable · Open camera to retry'); void api.popupDiag('previewState', 'Compatibility preview timed out') }
+        if (gen === generation.current && !shown) { stop(); setLoading(false); setView(keepSnapshot ? 'local' : 'none'); setStatus(keepSnapshot ? 'Detection snapshot' : 'Preview unavailable · Open camera to retry'); void api.popupDiag('previewState', 'Compatibility preview timed out') }
       }, 20000)
       cleanup.current = () => { window.clearTimeout(timeout); raw.stop(); void api.closeStream(handle.id) }
       return
     }
     const player = new MsePlayer(video, handle.url, {
-      unsupported: () => { if (gen === generation.current) { stop(); setLoading(false); setStatus('Preview format not supported'); void api.popupDiag('previewState', 'Video format not supported') } },
+      unsupported: () => { if (gen === generation.current) { stop(); setLoading(false); setView(keepSnapshot ? 'local' : 'none'); setStatus(keepSnapshot ? 'Detection snapshot' : 'Preview format not supported'); void api.popupDiag('previewState', 'Video format not supported') } },
       failed: fail, ended: fail,
-      ready: () => { output = true; setStatus('Connecting video…'); void api.popupDiag('previewState', 'Video output reported; waiting for frames') }
+      ready: () => { output = true; setStatus(keepSnapshot ? 'Detection snapshot · Connecting live…' : 'Connecting video…'); void api.popupDiag('previewState', 'Video output reported; waiting for frames') }
     }, 1.2)
     video.muted = true
     player.start()
@@ -177,6 +179,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
         if (readySince === 0) {
           readySince = performance.now()
           lastFrameAt = readySince
+          setView('video')
           setLoading(false)
           setStatus('Live preview · Muted')
           void api.popupDiag('previewState', `First frame displayed · player ${Math.round(readySince - playerAt)} ms`)
@@ -184,19 +187,19 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       })
     }
     const timeout = window.setTimeout(() => {
-      if (gen === generation.current && !output) { stop(); setLoading(false); setStatus('Preview unavailable · Open camera to retry'); void api.popupDiag('previewState', 'Video output startup timed out') }
+      if (gen === generation.current && !output) { stop(); setLoading(false); setView(keepSnapshot ? 'local' : 'none'); setStatus(keepSnapshot ? 'Detection snapshot' : 'Preview unavailable · Open camera to retry'); void api.popupDiag('previewState', 'Video output startup timed out') }
     }, 20000)
     const guard = window.setInterval(() => {
       if (gen !== generation.current) return
       const t = performance.now(), frames = player.frames()
       if (frames > lastFrames && frames > 0) {
         lastFrames = frames; lastFrameAt = t
-        if (readySince === 0) { readySince = t; setLoading(false); void api.popupDiag('previewState', `Displayed-picture counter advancing · player ${Math.round(t - playerAt)} ms`) }
+        if (readySince === 0) { readySince = t; setView('video'); setLoading(false); void api.popupDiag('previewState', `Displayed-picture counter advancing · player ${Math.round(t - playerAt)} ms`) }
       }
       if (frames >= 0 && readySince > 0 && t - lastFrameAt > 4000) { readySince = 0; setStatus('Preview buffering…') }
       if (readySince > 0) { setLoading(false); setStatus('Live preview · Muted') }
       else if (output && t - playerAt >= 10000) {
-        setLoading(false); setStatus('Preview connected · Muted')
+        setView('video'); setLoading(false); setStatus('Preview connected · Muted')
         if (!fallbackReported) { fallbackReported = true; void api.popupDiag('previewState', 'Video output reported; displayed frames not confirmed') }
       }
     }, 1000)
@@ -273,7 +276,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       <div className="detail">{payload.title}{'\n'}{payload.camera} · {payload.arm}</div>
       {(payload.previewAllowed || payload.local) && (
         <div className="preview">
-          {payload.local && <canvas ref={canvasRef} width={payload.local.width} height={payload.local.height} style={{ visibility: view === 'video' ? 'hidden' : 'visible' }} />}
+          {payload.local && <canvas ref={canvasRef} width={payload.local.width} height={payload.local.height} style={{ visibility: view === 'local' ? 'visible' : 'hidden' }} />}
           <video ref={videoRef} muted playsInline style={{ visibility: view === 'video' ? 'visible' : 'hidden' }} />
           <canvas ref={liveCanvasRef} style={{ visibility: view === 'raw' ? 'visible' : 'hidden' }} />
           {image && view === 'image' && <img src={image} alt="Event snapshot" />}

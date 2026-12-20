@@ -7,7 +7,7 @@ import { AlertPreferences } from '../alertPrefs'
 import * as AlertLogic from '../core/alertLogic'
 import * as SecurityPolicy from '../core/securityPolicy'
 import type { Alert, Camera, Stream } from '../core/vivint'
-import { FfmpegProcess } from '../media/ffmpeg'
+import { FfmpegProcess, rtspInput } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
 import type { Store } from '../store'
 import type { SessionVault } from '../vault'
@@ -87,7 +87,7 @@ export class LocalMotionMonitor {
   }
   private error(value: string): void { this.d.setMany({ motionLastError: value, motionActiveError53: value }) }
   private current(marker: string, key: string): boolean {
-    return marker !== '' && marker === this.ctx.vault.sessionMarker() && key === this.options.localMotionCamera(marker) && this.ctx.foregroundAllowed()
+    return marker !== '' && marker === this.ctx.vault.sessionMarker() && (this.ctx.testActive() || this.options.localMotionCameras(marker).includes(key)) && this.ctx.foregroundAllowed()
   }
   private clearPendingLiveClip(): void { this.pendingLiveClip?.close(); this.pendingLiveClip = null; this.pendingClipDeadline = 0; this.pendingClipWall = 0 }
 
@@ -189,17 +189,17 @@ export class LocalMotionMonitor {
       ?? (quality === 'HD' ? camera.streams.find(s => s.label.startsWith('SD')) ?? null : null)
   }
 
-  async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number): Promise<Alert | null> {
+  async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number, targetKey?: string): Promise<Alert | null> {
     this.clearEventPreview(); this.clearPendingLiveClip()
     const now = performance.now()
-    const marker = this.ctx.vault.sessionMarker(), key = this.options.localMotionCamera(marker)
+    const marker = this.ctx.vault.sessionMarker(), key = targetKey ?? this.options.localMotionCamera(marker)
     if (!test) clearTestSample()
     if (!key) { this.pause('Off · No camera selected'); return null }
     if (blocked) { this.pause('Paused · ' + blocked); return null }
     const mode = this.options.localDetectionMode(), personMode = mode === 'AI person'
     const identity = marker + ':' + key
     let quality = personMode && this.options.text('aiQuality', 'SD') === 'HD' ? 'HD' : 'SD'
-    const night = this.options.get('aiNight', false), zone = this.options.text('aiZone', 'Full frame')
+    const night = this.options.get('aiNight', false), zone = this.options.cameraZone(key)
     const confirmation = this.options.text('aiConfirmMode', 'Balanced'), framing = this.options.text('aiFraming', 'Full view')
     const classes: DetectionLabel[] = []
     if (this.options.get('aiDetectPerson', true)) classes.push('person')
@@ -207,7 +207,8 @@ export class LocalMotionMonitor {
     if (this.options.get('aiDetectAnimal', false)) classes.push('animal')
     if (!classes.length) classes.push('person')
     const wantLive = this.options.liveDetectionEngine()
-    const config = [quality, night, zone, confirmation, framing, classes.join(','), this.options.text('localMotionSensitivity', 'Normal'), wantLive, this.options.localPreviewMode()].join(':')
+    const alwaysAlert = this.options.localAlwaysAlert()
+    const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, this.options.text('localMotionSensitivity', 'Normal'), wantLive, this.options.localPreviewMode()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
         this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
@@ -223,8 +224,9 @@ export class LocalMotionMonitor {
     const usingLive = wantLive && !this.liveFallback
     if (!personMode && this.ai) { this.ai.close(); this.ai = null }
     const arm = arms.get(key)
-    const eligibleArm = arm !== undefined && now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000)
-      && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', arm, this.options.get('stay', true), this.options.get('away', true), this.options.get('disarmed', false), false, false, true, true)
+    const effectiveArm = arm ?? (alwaysAlert ? 'Disarmed' : undefined)
+    const eligibleArm = effectiveArm !== undefined && (alwaysAlert || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
+      && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, alwaysAlert || this.options.get('stay', true), alwaysAlert || this.options.get('away', true), alwaysAlert || this.options.get('disarmed', false), false, false, true, true)
     const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.quietNow() ? 'Quiet hours'
       : !eligibleArm ? (arm === undefined ? 'Alarm mode not yet available' : 'Notifications disabled or stale for ' + arm) : ''
     if (!test && suppression) { this.pause('Paused · ' + suppression); return null }
@@ -341,7 +343,7 @@ export class LocalMotionMonitor {
     }
     if (!this.current(marker, key)) { this.pause('Session or camera changed during decoding'); return null }
     const sensitivity = this.options.text('localMotionSensitivity', 'Normal')
-    const threshold = personMode ? (sensitivity === 'Very high' ? 25 : sensitivity === 'High' ? 40 : sensitivity === 'Low' ? 70 : 55)
+    const threshold = personMode ? (sensitivity === 'Very high' ? 30 : sensitivity === 'High' ? 45 : sensitivity === 'Low' ? 70 : 55)
       : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
     const prefix = personMode ? 'ai51' : 'basic51'
     let triggerFrame: Uint8Array | null = null, triggerResult: DetectionResult | null = null
@@ -416,7 +418,7 @@ export class LocalMotionMonitor {
     if (usingLive && liveFrame) this.d.set('liveSampleToConfirm54', Math.round(Math.max(0, performance.now() - liveFrame.receivedAt)))
     const topBox = triggerResult?.boxes.slice().sort((a, b) => b.confidence - a.confidence)[0]
     const aiKind = topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
-    const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: arm!, time: eventWall, history: null }
+    const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: effectiveArm!, time: eventWall, history: null }
     if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
     if (triggerFrame && this.options.localPreviewMode() !== 'Text only' && !this.ctx.visible() && !this.options.get('lowMemory', false) && this.current(marker, key)) {
       try {
@@ -490,4 +492,25 @@ async function sampleSegment(segment: string): Promise<Uint8Array[]> {
   } finally {
     if (temp) deleteTree(temp)
   }
+}
+
+/** Grabs a single 640x360 RGB frame from a camera stream for the zone-drawing editor. */
+export async function grabCameraFrame(stream: Stream): Promise<Uint8Array | null> {
+  const args = [...rtspInput(stream, { lowLatency: true, hardware: true }), '-map', '0:v:0', '-an', '-frames:v', '1',
+    '-vf', `scale=${WIDTH}:${HEIGHT}:flags=bilinear`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
+  const proc = new FfmpegProcess(args, { stdout: true })
+  const chunks: Buffer[] = []
+  const needed = WIDTH * HEIGHT * 3
+  let total = 0
+  proc.child.stdout?.on('data', (c: Buffer) => {
+    chunks.push(c)
+    total += c.length
+    if (total >= needed) proc.kill()
+  })
+  await new Promise<void>(resolve => {
+    const timer = setTimeout(() => { proc.kill(); resolve() }, 10000)
+    proc.onExit(() => { clearTimeout(timer); resolve() })
+  })
+  if (total < needed) return null
+  return new Uint8Array(Buffer.concat(chunks).subarray(0, needed))
 }

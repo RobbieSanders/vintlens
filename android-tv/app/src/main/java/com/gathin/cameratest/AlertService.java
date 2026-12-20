@@ -257,6 +257,11 @@ public final class AlertService extends AlertPopup {
                 if(!extras.first(a.key,System.currentTimeMillis())){duplicates++;continue;}
                 if(!options.matches(a)){blocked++;extras.record(a.kind,"Suppressed by notification settings");continue;}
                 if(crossDuplicate(a,false)){duplicates++;continue;}
+                String camKey=a.history!=null?a.history.panel+":"+a.history.device:"";
+                Long localAt=camKey.isEmpty()?null:recentLocalAlerts.get(camKey);
+                if(!"Doorbell pressed".equals(a.kind)&&localAt!=null&&System.currentTimeMillis()-localAt<=60000L){
+                    duplicates++;extras.record(a.kind,"Suppressed (already alerted by Local AI)");continue;
+                }
                 eligible++;
                 if(newest==null)newest=a;
                 else if(AlertWindow.prefer(a.kind,a.arm,a.time,newest.kind,newest.arm,newest.time)){extras.record(newest.kind,"Grouped under higher-priority or newer event");newest=a;}
@@ -291,7 +296,11 @@ public final class AlertService extends AlertPopup {
         }
         boolean replacing=activeAlert!=null;
         if(showEvent(event)){
-            if(AlertPreferences.isLocalMotion(event)){String prefix="Motion detected".equals(event.kind)?"basic51":"ai51";diagnostics().edit().putLong("motionDelivered",diagnostics().getLong("motionDelivered",0)+1).putLong(prefix+"Delivered",diagnostics().getLong(prefix+"Delivered",0)+1).putString(prefix+"Decision","Notification submitted").putString("motionDecision","Notification submitted").apply();}
+            if(AlertPreferences.isLocalMotion(event)){
+                int idx=event.key.indexOf(":local-motion:");
+                if(idx>0)recentLocalAlerts.put(event.key.substring(0,idx),System.currentTimeMillis());
+                String prefix="Motion detected".equals(event.kind)?"basic51":"ai51";diagnostics().edit().putLong("motionDelivered",diagnostics().getLong("motionDelivered",0)+1).putLong(prefix+"Delivered",diagnostics().getLong(prefix+"Delivered",0)+1).putString(prefix+"Decision","Notification submitted").putString("motionDecision","Notification submitted").apply();
+            }
             extras.record(event.kind,replacing?"Replaced previous alert":"Displayed or submitted");
             alertWindow.delivered(event.kind,event.arm,panel,now,options.durationMs());
             diagnostics().edit().putString("priorityDecision",(replacing?"Replaced active popup with ":"Displayed ")+event.kind+" ("+event.arm+", priority "+AlertWindow.priority(event.kind,event.arm)+"/4)").apply();

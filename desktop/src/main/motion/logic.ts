@@ -1,5 +1,6 @@
 // Ports of LocalMotionDetector, PersonPresence, PersonValidation and LocalClipHandoff.
 // Frames are 8-bit RGB (3 bytes per pixel).
+import { boxAllowedByZone, parseZone } from '../../shared/zones'
 
 export const WIDTH = 640
 export const HEIGHT = 360
@@ -77,9 +78,8 @@ export function reject(b: Box, zone: string): string | null {
   if (w < f(0.015) || h < f(0.03)) return 'Rejected tiny box'
   const maxAspect = b.label === 'vehicle' || b.label === 'animal' ? 3.6 : 1.8
   if (f(f(w * 320) / f(h * 180)) > f(maxAspect)) return 'Rejected wide box'
-  const center = (clip(b.top) + clip(b.bottom)) / 2
-  const cutoff = zone === 'Ignore top 35%' ? 0.35 : zone === 'Ignore top 20%' ? 0.2 : 0
-  if (center < cutoff) return 'Outside detection area'
+  const parsed = parseZone(zone)
+  if (!boxAllowedByZone(b, parsed)) return parsed.mode === 'include' ? 'Outside active zone' : 'Inside masked zone'
   return null
 }
 

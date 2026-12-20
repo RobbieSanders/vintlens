@@ -1,4 +1,5 @@
 import type { DetectionBox } from '../../../shared/types'
+import type { CameraZone } from '../../../shared/zones'
 
 const COLORS: Record<string, string> = {
   person: '#77ccff',
@@ -10,6 +11,41 @@ const LABELS: Record<string, string> = {
   person: 'Person',
   vehicle: 'Vehicle',
   animal: 'Animal'
+}
+
+/** Draws active (green) or masked (red) user-defined detection zones onto a camera canvas. */
+export function drawZone(ctx: CanvasRenderingContext2D, zone: CameraZone): void {
+  if (zone.mode === 'full' || !zone.rects.length) return
+  const W = ctx.canvas.width, H = ctx.canvas.height
+  ctx.save()
+  if (zone.mode === 'include') {
+    // Dim everything outside the active rectangles, then outline the active zones in bright green.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
+    ctx.fillRect(0, 0, W, H)
+    for (const r of zone.rects) {
+      const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
+      ctx.clearRect(x, y, w, h)
+    }
+    ctx.strokeStyle = '#6ee787'
+    ctx.fillStyle = 'rgba(110, 231, 135, 0.14)'
+    ctx.lineWidth = Math.max(2, W / 240)
+    for (const r of zone.rects) {
+      const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
+      ctx.fillRect(x, y, w, h)
+      ctx.strokeRect(x, y, w, h)
+    }
+  } else {
+    ctx.fillStyle = 'rgba(255, 92, 92, 0.28)'
+    ctx.strokeStyle = '#ff7b7b'
+    ctx.lineWidth = Math.max(2, W / 240)
+    ctx.setLineDash([8, 5])
+    for (const r of zone.rects) {
+      const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
+      ctx.fillRect(x, y, w, h)
+      ctx.strokeRect(x, y, w, h)
+    }
+  }
+  ctx.restore()
 }
 
 /** Draws color-coded detection boxes and confidence labels. */

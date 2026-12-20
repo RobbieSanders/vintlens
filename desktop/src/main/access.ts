@@ -45,6 +45,7 @@ export class AccessController {
   screen = 'entry'
   stopped = true
   motionTestOpen = false
+  motionTestCamera = ''
   private pending: VivintClient | null = null
   private idleTimer: NodeJS.Timeout | null = null
   private settingsTimer: NodeJS.Timeout | null = null

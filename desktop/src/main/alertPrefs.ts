@@ -53,25 +53,52 @@ export class AlertPreferences {
   localQuietStart(): number { return this.prefs.num('localQuietStart', 22 * 60) }
   localQuietEnd(): number { return this.prefs.num('localQuietEnd', 7 * 60) }
   localQuietNow(): boolean { return this.get('localQuietEnabled', false) && AlertLogic.quiet(minuteOfDay(), this.localQuietStart(), this.localQuietEnd()) }
-  liveDetectionEngine(): boolean { return this.prefs.str('detectionEngine', 'Buffered') === 'Live' }
-  localPreviewMode(): string { const p = this.prefs.str('localPreview', 'Snapshot'); return p === 'Recorded video' || p === 'Text only' ? p : 'Snapshot' }
-  localDetectionMode(): string { return this.prefs.str('localDetectionMode', 'Basic motion') === 'AI person' ? 'AI person' : 'Basic motion' }
+  liveDetectionEngine(): boolean { return this.prefs.str('detectionEngine', 'Live') === 'Live' }
+  localPreviewMode(): string {
+    const p = this.prefs.str('localPreview', 'Snapshot + Live video')
+    return p === 'Recorded video' || p === 'Text only' || p === 'Snapshot' ? p : 'Snapshot + Live video'
+  }
+  localDetectionMode(): string { return this.prefs.str('localDetectionMode', 'AI person') === 'Basic motion' ? 'Basic motion' : 'AI person' }
+  localAlwaysAlert(): boolean { return this.get('localAlwaysAlert', false) }
+  cameraZone(key: string): string { return this.prefs.str('aiZone:' + key, '') || this.prefs.str('aiZone', 'Full frame') }
   static isLocalMotion(a: Alert | null): boolean { return !!a && a.key.includes(':local-motion:') }
   localMotionCamera(session: string): string {
-    return session && AlertLogic.hash(session) === this.prefs.str('localMotionSession', '') ? this.prefs.str('localMotionCamera', '') : ''
+    return this.localMotionCameras(session)[0] ?? ''
+  }
+  localMotionCameras(session: string): string[] {
+    if (!session || AlertLogic.hash(session) !== this.prefs.str('localMotionSession', '')) return []
+    const raw = this.prefs.str('localMotionCameras', '')
+    if (raw) {
+      try {
+        const arr = JSON.parse(raw)
+        if (Array.isArray(arr)) return [...new Set(arr.filter((v): v is string => typeof v === 'string' && v.length > 0))].slice(0, 3)
+      } catch { /* fall through */ }
+    }
+    const single = this.prefs.str('localMotionCamera', '')
+    return single ? [single] : []
   }
   setLocalMotionCamera(key: string, session: string): void {
-    this.prefs.setMany({ localMotionCamera: key, localMotionSession: AlertLogic.hash(session) })
+    this.setLocalMotionCameras(key ? [key] : [], session)
+  }
+  setLocalMotionCameras(keys: string[], session: string): void {
+    const clean = [...new Set(keys.filter(Boolean))].slice(0, 3)
+    this.prefs.setMany({
+      localMotionCamera: clean[0] ?? '',
+      localMotionCameras: JSON.stringify(clean),
+      localMotionSession: AlertLogic.hash(session)
+    })
   }
   localMotionMatches(a: Alert, session: string): boolean {
-    const selected = this.localMotionCamera(session)
-    return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a) && selected !== '' && a.key.startsWith(selected + ':local-motion:') && this.matches(a)
+    const selected = this.localMotionCameras(session)
+    return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a)
+      && selected.some(k => a.key.startsWith(k + ':local-motion:')) && this.matches(a)
   }
   matches(a: Alert): boolean {
     if (this.get('dnd', false) || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
     if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     const local = AlertPreferences.isLocalMotion(a)
-    return SecurityPolicy.permitted(a.kind, a.arm, this.get('stay', true), this.get('away', true), this.get('disarmed', false),
+    const always = local && this.localAlwaysAlert()
+    return SecurityPolicy.permitted(a.kind, a.arm, always || this.get('stay', true), always || this.get('away', true), always || this.get('disarmed', false),
       this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
   }
 }

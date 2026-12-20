@@ -20,7 +20,7 @@ import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatu
 import { checkHdStream, type HdCheck } from './media/hdCheck'
 import type { MediaRegistry } from './media/registry'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder } from './media/timeShift'
-import { clearTestSample, testSample } from './motion/monitor'
+import { clearTestSample, grabCameraFrame, testSample } from './motion/monitor'
 import * as Recordings from './recordings'
 import type { AppSession } from './session'
 import type { Stores } from './store'
@@ -475,7 +475,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('prefs:get', () => snapshot(), 'viewer')
   handle('prefs:set', (_e, scope: PrefScope, key: unknown, value: PrefValue) => {
     const k = str(key, 128)
-    if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > 200)) throw new SafeError('Invalid request.')
+    if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > 1024)) throw new SafeError('Invalid request.')
     if (scope === 'layout' && VIEW_LAYOUT_KEYS.test(k)) access.requireView()
     else if (scope === 'app' && VIEW_APP_KEYS.test(k)) access.requireView()
     else if (['alerts', 'security', 'layout', 'app'].includes(scope)) access.requireSettings()
@@ -498,6 +498,14 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     return snapshot()
   })
   handle('prefs:local-camera-get', () => { access.requireView(); return options.localMotionCamera(vault.sessionMarker()) })
+  handle('prefs:local-cameras-get', () => { access.requireView(); return options.localMotionCameras(vault.sessionMarker()) })
+  handle('prefs:local-cameras-set', (_e, keys: unknown) => {
+    access.requireSettings()
+    if (!Array.isArray(keys)) throw new SafeError('Invalid request.')
+    const valid = keys.map(k => str(k, 64)).filter(k => !!session.camera(k)).slice(0, 3)
+    options.setLocalMotionCameras(valid, vault.sessionMarker())
+    return snapshot()
+  })
   handle('prefs:alert-cameras', () => {
     access.requireSettings()
     return session.cameras.map(c => ({ key: c.key, name: c.name, enabled: options.cameraEnabled(panel(c.key), c.name) }))
@@ -522,18 +530,29 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   handle('alerts:test-result', () => stores.diagnostics.str('test', 'No result.'))
   handle('alerts:dismiss', () => alerts.dismissPopup('Dismiss from settings'))
-  handle('motion:test', (_e, open: unknown) => {
+  handle('motion:test', (_e, open: unknown, cameraKey?: unknown) => {
     if (open) {
       access.requireSettings()
-      if (!options.enabled() || !options.localMotionCamera(vault.sessionMarker())) throw new SafeError('Enable camera notifications and select a local motion camera first.')
+      const selected = options.localMotionCameras(vault.sessionMarker())
+      const target = typeof cameraKey === 'string' && cameraKey && session.camera(str(cameraKey, 64)) ? str(cameraKey, 64) : (selected[0] ?? '')
+      if (!options.enabled() || !target) throw new SafeError('Enable camera notifications and select at least one local AI camera first.')
+      access.motionTestCamera = target
       access.motionTestOpen = true
       alerts.start()
-    } else { access.motionTestOpen = false; clearTestSample() }
+    } else { access.motionTestOpen = false; access.motionTestCamera = ''; clearTestSample() }
   })
   handle('motion:sample', () => {
     if (!access.motionTestActive()) return null
     const sample = testSample(vault.sessionMarker(), access.motionTestActive())
     return sample ? { width: FRAME_WIDTH, height: FRAME_HEIGHT, pixels: sample.data, boxes: sample.boxes } : null
+  })
+  handle('motion:grab-frame', async (_e, cameraKey: unknown) => {
+    access.requireSettings()
+    const camera = session.camera(str(cameraKey, 64))
+    const stream = camera && selectStream(camera.streams, false)
+    if (!stream) throw new SafeError('Camera unavailable.')
+    const pixels = await grabCameraFrame(stream)
+    return pixels ? { width: FRAME_WIDTH, height: FRAME_HEIGHT, pixels } : null
   })
   handle('diag:snapshot', (): DiagnosticsSnapshot => {
     access.requireSettings()

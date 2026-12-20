@@ -241,6 +241,16 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .meter { height: 10px; border-radius: 5px; background: #1c2c3c; overflow: hidden; }
 .meter > div { height: 100%; background: var(--accent); }
 canvas.sample { width: 100%; max-height: 260px; object-fit: contain; background: #000; border-radius: 8px; }
+.zone-modes { display: flex; gap: 6px; flex-wrap: wrap; }
+.zone-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #091018; border: 1px solid #354c63; border-radius: 10px; overflow: hidden; user-select: none; }
+.zone-stage.drawable { cursor: crosshair; }
+.zone-stage canvas { width: 100%; height: 100%; display: block; object-fit: contain; pointer-events: none; }
+.zone-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8, 14, 22, 0.55); }
+.zone-box { position: absolute; box-sizing: border-box; border-radius: 4px; pointer-events: none; }
+.zone-box.include { background: rgba(110, 231, 135, 0.18); border: 2px solid #6ee787; }
+.zone-box.exclude { background: rgba(255, 92, 92, 0.28); border: 2px dashed #ff7b7b; }
+.zone-del { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(10, 18, 27, 0.85); color: #fff; font-weight: 700; line-height: 1; cursor: pointer; pointer-events: auto; display: flex; align-items: center; justify-content: center; }
+.zone-del:hover { background: #c93b3b; }
 
 /* Popup */
 html:has(body.popup-body), body.popup-body, body.popup-body #root { height: auto; }

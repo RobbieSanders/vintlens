@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
 import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, Tracker, enhance, reject, type Box } from '../src/main/motion/logic'
 import { categoryForCocoClass, decodeYolox, nms } from '../src/main/motion/yolox'
+import { boxAllowedByZone, parseZone, serializeZone, zoneSummary } from '../src/shared/zones'
 
 const box = (l: number, t: number, r: number, b: number): Box => ({ left: l, top: t, right: r, bottom: b, confidence: 43 })
 
@@ -223,5 +224,24 @@ describe('YOLOX-s decoder and multi-class NMS', () => {
     const wide = { left: 0.2, top: 0.4, right: 0.6, bottom: 0.65, confidence: 80 }
     expect(reject({ ...wide, label: 'person' }, 'Full frame')).not.toBeNull()
     expect(reject({ ...wide, label: 'vehicle' }, 'Full frame')).toBeNull()
+  })
+})
+
+describe('custom camera detection zones', () => {
+  it('supports legacy presets and custom include/exclude rectangles', () => {
+    const legacy = parseZone('Ignore top 20%')
+    expect(boxAllowedByZone({ left: 0.4, top: 0.02, right: 0.5, bottom: 0.18 }, legacy)).toBe(false)
+    expect(boxAllowedByZone({ left: 0.4, top: 0.4, right: 0.5, bottom: 0.8 }, legacy)).toBe(true)
+
+    const includeRaw = serializeZone({ mode: 'include', rects: [{ left: 0.2, top: 0.3, right: 0.7, bottom: 0.9 }] })
+    expect(zoneSummary(includeRaw)).toBe('1 active zone')
+    const include = parseZone(includeRaw)
+    expect(boxAllowedByZone({ left: 0.4, top: 0.5, right: 0.5, bottom: 0.7 }, include)).toBe(true)
+    expect(boxAllowedByZone({ left: 0.02, top: 0.05, right: 0.1, bottom: 0.2 }, include)).toBe(false)
+
+    const excludeRaw = serializeZone({ mode: 'exclude', rects: [{ left: 0, top: 0, right: 0.3, bottom: 0.3 }] })
+    expect(zoneSummary(excludeRaw)).toBe('1 masked zone')
+    expect(reject({ left: 0.05, top: 0.05, right: 0.2, bottom: 0.25, confidence: 80, label: 'person' }, excludeRaw)).toBe('Inside masked zone')
+    expect(reject({ left: 0.5, top: 0.4, right: 0.65, bottom: 0.8, confidence: 80, label: 'person' }, excludeRaw)).toBeNull()
   })
 })

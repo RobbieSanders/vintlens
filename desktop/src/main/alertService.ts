@@ -73,7 +73,8 @@ export class AlertService {
   private lastBackgroundKeep = 0
   private readonly recentPushDoorbells = new Map<string, number>()
   private readonly recentHistoryDoorbells = new Map<string, number>()
-  private localMotion: LocalMotionMonitor | null = null
+  private readonly recentLocalAlerts = new Map<string, number>()
+  private localMonitors = new Map<string, LocalMotionMonitor>()
   private localArms = new Map<string, string>()
   private localArmsAt = 0
   private localArmsSession = ''
@@ -111,6 +112,14 @@ export class AlertService {
     this.refreshRealtime()
   }
 
+  private makeMonitor(): LocalMotionMonitor {
+    return new LocalMotionMonitor({
+      vault: this.deps.vault, options: this.options, diagnostics: this.d, cacheRoot: this.deps.cacheRoot,
+      visible: () => this.deps.access.visible(), foregroundAllowed: () => this.deps.access.motionForegroundAllowed(),
+      testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode()
+    })
+  }
+
   // ---- Lifecycle ----
   start(): void {
     if (!this.deps.vault.exists() || !this.options.enabled()) { this.stop(); return }
@@ -119,11 +128,6 @@ export class AlertService {
     this.running = true
     this.deps.trayStatus('Monitoring selected camera events')
     this.pollTimer = setInterval(() => { void this.pollIfDue() }, 1000)
-    this.localMotion = new LocalMotionMonitor({
-      vault: this.deps.vault, options: this.options, diagnostics: this.d, cacheRoot: this.deps.cacheRoot,
-      visible: () => this.deps.access.visible(), foregroundAllowed: () => this.deps.access.motionForegroundAllowed(),
-      testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode()
-    })
     this.motionTimer = setInterval(() => { void this.checkLocalMotion() }, 500)
     this.refreshRealtime()
   }
@@ -135,8 +139,8 @@ export class AlertService {
     if (this.pollTimer) clearInterval(this.pollTimer)
     if (this.motionTimer) clearInterval(this.motionTimer)
     this.pollTimer = null; this.motionTimer = null
-    this.localMotion?.close()
-    this.localMotion = null
+    for (const m of this.localMonitors.values()) m.close()
+    this.localMonitors.clear()
     if (wasRunning) this.closePopup('Monitoring service stopped')
     if (this.pendingTest) clearTimeout(this.pendingTest)
     this.pendingTest = null
@@ -295,6 +299,15 @@ export class AlertService {
         if (!this.deps.extras.first(a.key, Date.now())) { duplicates++; continue }
         if (!this.options.matches(a)) { blocked++; this.deps.extras.record(a.kind, 'Suppressed by notification settings'); continue }
         if (this.crossDuplicate(a, false)) { duplicates++; continue }
+        // Suppress duplicate Vivint popup when Local AI already alerted for this camera within 60 s.
+        // Doorbell rings always break through. Vivint still logs everything in Activity.
+        const camKey = a.history ? `${a.history.panel}:${a.history.device}` : ''
+        const localAt = camKey ? this.recentLocalAlerts.get(camKey) : undefined
+        if (a.kind !== 'Doorbell pressed' && localAt !== undefined && Date.now() - localAt <= 60000) {
+          duplicates++
+          this.deps.extras.record(a.kind, 'Suppressed (already alerted by Local AI)')
+          continue
+        }
         eligible++
         if (!newest) newest = a
         else if (AlertLogic.prefer(a.kind, a.arm, a.time, newest.kind, newest.arm, newest.time)) { this.deps.extras.record(newest.kind, 'Grouped under higher-priority or newer event'); newest = a }
@@ -331,16 +344,27 @@ export class AlertService {
   }
 
   private async checkLocalMotion(): Promise<void> {
-    const monitor = this.localMotion
-    if (!monitor || this.motionBusy || this.handoff.deliveryPending()) return
+    if (!this.running || this.motionBusy || this.handoff.deliveryPending()) return
     this.motionBusy = true
     try {
       const test = this.deps.access.motionTestActive()
       const marker = this.deps.vault.sessionMarker()
       const block = this.motionBlock()
       const active = this.activeAlert
+      const wanted = test
+        ? [this.deps.access.motionTestCamera || this.options.localMotionCamera(marker)].filter(Boolean)
+        : this.options.localMotionCameras(marker)
+      // Stop monitors for deselected cameras; create monitors for newly selected ones (up to 3).
+      for (const [k, m] of [...this.localMonitors]) {
+        if (!wanted.includes(k)) { m.close(); this.localMonitors.delete(k) }
+      }
+      if (!wanted.length) return
+      for (const k of wanted) if (!this.localMonitors.has(k)) this.localMonitors.set(k, this.makeMonitor())
+
       if (active && this.handoff.requested(active.key)) {
-        if (!this.handoff.canPoll(active.key)) return
+        const key = wanted.find(k => active.key.startsWith(k + ':local-motion:'))
+        const monitor = key ? this.localMonitors.get(key) : undefined
+        if (!monitor || !this.handoff.canPoll(active.key)) return
         if (!monitor.awaitingLiveClip(block, active, marker)) {
           if (this.handoff.markResult(active.key)) this.failDeferredLocalClip(active.key, 'Recording request unavailable · Snapshot shown')
           monitor.pause('Paused · Local preview no longer eligible')
@@ -350,27 +374,36 @@ export class AlertService {
         if (ready) { if (this.handoff.markResult(active.key)) this.applyDeferredLocalClip(ready); else ready.close() }
         return
       }
-      const event = await monitor.tick(block, test, marker === this.localArmsSession ? this.localArms : new Map(), this.localArmsAt)
-      const captured = monitor.takeEventPreview()
-      const live = this.d.str('liveEngine54', '').startsWith('Live')
-      if (event) {
-        if (!this.handoff.beginDelivery(event.key)) { captured?.close(); return }
-        this.pendingLocal = captured
-        try {
-          if (!this.deps.access.motionTestActive() && this.motionBlock() === '' && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker)) {
-            const now = Date.now()
-            this.deliverReal(event, now, now, 0, 0, live ? 'VintLens live detection' : 'VintLens buffered detection')
-          } else this.diag('motionDecision', 'Alert suppressed: settings or authorization changed')
-        } finally {
-          this.pendingLocal = null
-          captured?.close()
-          this.handoff.finishDelivery(event.key)
-        }
-      } else captured?.close()
+
+      const arms = marker === this.localArmsSession ? this.localArms : new Map<string, string>()
+      for (const key of wanted) {
+        const monitor = this.localMonitors.get(key)
+        if (!monitor) continue
+        const event = await monitor.tick(block, test, arms, this.localArmsAt, key)
+        const captured = monitor.takeEventPreview()
+        const live = this.d.str('liveEngine54', '').startsWith('Live')
+        if (event) {
+          if (!this.handoff.beginDelivery(event.key)) { captured?.close(); continue }
+          this.pendingLocal = captured
+          try {
+            if (!this.deps.access.motionTestActive() && this.motionBlock() === '' && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker)) {
+              const now = Date.now()
+              this.recentLocalAlerts.set(key, now)
+              for (const [k, at] of this.recentLocalAlerts) if (now - at > 120000) this.recentLocalAlerts.delete(k)
+              this.deliverReal(event, now, now, 0, 0, live ? 'VintLens live detection' : 'VintLens buffered detection')
+              break
+            } else this.diag('motionDecision', 'Alert suppressed: settings or authorization changed')
+          } finally {
+            this.pendingLocal = null
+            captured?.close()
+            this.handoff.finishDelivery(event.key)
+          }
+        } else captured?.close()
+      }
     } catch (e) {
       const active = this.activeAlert
       if (active && this.handoff.markResult(active.key)) this.failDeferredLocalClip(active.key, 'Recording preparation failed · Snapshot shown')
-      monitor.pause(`Motion analysis failed (${(e as Error)?.name ?? 'Error'})`)
+      for (const m of this.localMonitors.values()) m.pause(`Motion analysis failed (${(e as Error)?.name ?? 'Error'})`)
     } finally {
       this.motionBusy = false
     }
@@ -507,13 +540,14 @@ export class AlertService {
       this.d.setMany({ localPreview53Status: localPreview.status, previewState: localPreview.status })
     }
     const test = a.key === 'test'
-    const allowPreview = !local && this.options.previewEnabled()
+    const localLive = local && !!localPreview && this.options.localPreviewMode() === 'Snapshot + Live video'
+    const allowPreview = ((!local && this.options.previewEnabled()) || localLive)
       && (this.previewAuthorized() || (test && this.deps.access.canView()))
       && (!visible || test)
       && !this.options.get('lowMemory', false)
     return {
       key: a.key, camera: a.camera, kind: a.kind, title: this.title(a), arm: a.arm, time: a.time, test, interactive, durationMs,
-      chime: this.options.get('chime', false), previewMode: test ? AlertLogic.LIVE : this.options.previewMode(),
+      chime: this.options.get('chime', false), previewMode: test || localLive ? AlertLogic.LIVE : this.options.previewMode(),
       previewAllowed: allowPreview,
       local: localPreview, hasHistory: a.history !== null
     }

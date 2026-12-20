@@ -40,6 +40,7 @@ abstract class AlertPopup extends Service {
     final java.util.concurrent.atomic.AtomicLong cameraHintAt=new java.util.concurrent.atomic.AtomicLong();
     long lastHintPoll=-10000L;
     final Map<String,Long> recentPushDoorbells=new HashMap<>(),recentHistoryDoorbells=new HashMap<>();
+    final Map<String,Long> recentLocalAlerts=new ConcurrentHashMap<>();
     final ExecutorService previewWorker=Executors.newSingleThreadExecutor();
     org.videolan.libvlc.LibVLC previewVlc;
     org.videolan.libvlc.MediaPlayer previewPlayer;
