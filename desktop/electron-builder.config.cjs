@@ -38,7 +38,8 @@ module.exports = {
   win: {
     icon: 'resources/icon.ico',
     target: [{ target: 'nsis', arch: ['x64'] }],
-    executableName: 'VintLens'
+    executableName: 'VintLens',
+    artifactName: 'VintLens-Setup-${version}.${ext}'
   },
   nsis: {
     oneClick: false,

@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish a GitHub release for auto-update (requires VINTLENS_UPDATE_REPO variable)
+        description: Publish a GitHub release for auto-update
         type: boolean
-        default: false
+        default: true
   push:
     branches: [main]
     paths:
@@ -99,27 +99,11 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
-      - name: Build installer
+      - name: Build and publish installer
         env:
           # Code signing is automatic when these secrets exist (base64 .pfx and its password).
           CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          VINTLENS_UPDATE_REPO: ${{ vars.VINTLENS_UPDATE_REPO }}
+          VINTLENS_UPDATE_REPO: ${{ vars.VINTLENS_UPDATE_REPO || github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run ${{ inputs.publish && 'release' || 'dist' }}
-      # Releases do not count against Actions artifact storage. One prerelease per version;
-      # rebuilding the same version replaces its installer.
-      - name: Publish installer as a GitHub release
-        if: ${{ !inputs.publish }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tag = "desktop-v$version"
-          $exe = Get-ChildItem dist -Filter *.exe | Select-Object -First 1
-          if (-not $exe) { throw 'No installer was built' }
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) { gh release create $tag --title "VintLens for Windows $version" --notes "Built from $env:GITHUB_SHA" --prerelease --target $env:GITHUB_SHA }
-          gh release upload $tag $exe.FullName --clobber
+        run: npm run ${{ (github.event_name == 'push' || inputs.publish) && 'release' || 'dist' }}
