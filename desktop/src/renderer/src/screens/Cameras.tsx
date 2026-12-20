@@ -31,7 +31,7 @@ function Tile(props: { camera: CameraView; local: number; selected: boolean; onO
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
       onKeyDown={e => { if (e.key === 'Enter') props.onOpen(e.altKey); if (e.key === 'ContextMenu') props.onOptions(source()) }}>
       <div className="frame" ref={frame}>
-        <LiveVideo camera={props.camera} hd={false} audio={false} mode="grid" transcode={app.transcode} delayMs={props.local * 100}
+        <LiveVideo camera={props.camera} hd={false} audio={false} mode="grid" transcode={app.transcode} delayMs={props.local * 25}
           onLabel={(text, visible) => setCaption({ text, visible })} onTiming={props.onTiming}
           onFirstFrame={d => props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))} />
         {caption.visible && caption.text && <div className="caption">{caption.text}</div>}
@@ -55,23 +55,20 @@ export function RenewBanner(): React.JSX.Element | null {
 export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Element | null {
   const app = useApp()
   if (app.notificationOnly || app.updateDismissed) return null
-  if (app.update?.state === 'downloading') {
-    return (
-      <div className={props.global ? 'app-update-bar' : undefined}>
-        <div className="banner info" role="status">
-          <span>Downloading VintLens {app.update.version} in the background…</span>
-        </div>
-      </div>
-    )
-  }
-  if (app.update?.state !== 'ready') return null
+  const u = app.update
+  if (!u || !['available', 'downloading', 'ready'].includes(u.state)) return null
   return (
     <div className={props.global ? 'app-update-bar' : undefined}>
-      <div className="banner info" role="status">
-        <span>VintLens {app.update.version} is ready to install.</span>
+      <div className="banner update" role="status">
+        <span className="banner-title">
+          {u.state === 'available' ? `★  New update available: VintLens ${u.version}`
+            : u.state === 'downloading' ? `⬇  Downloading VintLens ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}…`
+            : `★  VintLens ${u.version} is ready to install!`}
+        </span>
         <div className="banner-actions">
-          <Button primary onClick={() => void api.installUpdate()}>Restart to update</Button>
-          <Button onClick={app.dismissUpdate}>Later</Button>
+          {u.state === 'available' && <Button className="update-btn" onClick={() => void api.downloadUpdate()}>Download update</Button>}
+          {u.state === 'ready' && <Button className="update-btn" onClick={() => void api.installUpdate()}>Restart to update</Button>}
+          {u.state !== 'downloading' && <Button onClick={app.dismissUpdate}>Later</Button>}
         </div>
       </div>
     </div>

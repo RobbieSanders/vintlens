@@ -32,9 +32,10 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
       <div className="hint">{update?.detail ?? 'Checking update status…'}</div>
       {update && update.state !== 'not-configured' && <div className="toolbar">
         <Button disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => { void api.checkUpdates().then(setUpdate) }}>
-          {update.state === 'checking' ? 'Checking…' : update.state === 'downloading' ? `Downloading ${update.version}…` : 'Check for updates'}
+          {update.state === 'checking' ? 'Checking…' : update.state === 'downloading' ? `Downloading ${update.version}${typeof update.percent === 'number' ? ` (${update.percent}%)` : ''}…` : 'Check for updates'}
         </Button>
-        {update.state === 'ready' && <Button primary onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
+        {update.state === 'available' && <Button className="update-btn" onClick={() => { void api.downloadUpdate().then(setUpdate) }}>Download VintLens {update.version}</Button>}
+        {update.state === 'ready' && <Button className="update-btn" onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
       </div>}
     </SettingsCard>
     <SettingsCard>

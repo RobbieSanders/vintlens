@@ -5,6 +5,7 @@ import { api, type PopupPayload } from './api'
 import { Button, Spinner } from './components/ui'
 import { attachHls } from './media/hls'
 import { MsePlayer } from './media/mse'
+import { RawPlayer } from './media/rawPlayer'
 import { display } from './state'
 import { drawBoxes } from './components/boxes'
 import './styles.css'
@@ -29,11 +30,12 @@ function Popup(): React.JSX.Element {
   return <Alert payload={payload} />
 }
 
-type View = 'none' | 'video' | 'image' | 'local'
+type View = 'none' | 'video' | 'raw' | 'image' | 'local'
 
 function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
   const root = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const liveCanvasRef = useRef<HTMLCanvasElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [shownAt] = useState(Date.now())
   const [now, setNow] = useState(Date.now())
@@ -140,6 +142,25 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       void api.popupStreamFailed()
       stop(); setLoading(false); setView('none'); setStatus('Preview unavailable · Open camera to retry')
       void api.popupDiag('previewState', 'Player ended or reported error')
+    }
+    if (handle.decoded && liveCanvasRef.current) {
+      setView('raw')
+      let shown = false
+      const raw = new RawPlayer(liveCanvasRef.current, handle.url, {
+        failed: fail, ended: fail,
+        ready: () => { output = true; if (!shown) setStatus('Connecting video…') },
+        frame: () => {
+          if (gen !== generation.current || shown) return
+          shown = true; setLoading(false); setStatus('Live preview · Muted')
+          void api.popupDiag('previewState', `First frame displayed (compatibility) · player ${Math.round(performance.now() - playerAt)} ms`)
+        }
+      })
+      raw.start()
+      const timeout = window.setTimeout(() => {
+        if (gen === generation.current && !shown) { stop(); setLoading(false); setStatus('Preview unavailable · Open camera to retry'); void api.popupDiag('previewState', 'Compatibility preview timed out') }
+      }, 20000)
+      cleanup.current = () => { window.clearTimeout(timeout); raw.stop(); void api.closeStream(handle.id) }
+      return
     }
     const player = new MsePlayer(video, handle.url, {
       unsupported: () => { if (gen === generation.current) { stop(); setLoading(false); setStatus('Preview format not supported'); void api.popupDiag('previewState', 'Video format not supported') } },
@@ -253,6 +274,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
         <div className="preview">
           {payload.local && <canvas ref={canvasRef} width={320} height={180} style={{ visibility: view === 'video' ? 'hidden' : 'visible' }} />}
           <video ref={videoRef} muted playsInline style={{ visibility: view === 'video' ? 'visible' : 'hidden' }} />
+          <canvas ref={liveCanvasRef} style={{ visibility: view === 'raw' ? 'visible' : 'hidden' }} />
           {image && view === 'image' && <img src={image} alt="Event snapshot" />}
           {loading && <Spinner />}
         </div>

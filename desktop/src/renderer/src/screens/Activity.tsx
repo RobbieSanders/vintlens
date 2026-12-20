@@ -266,11 +266,25 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   const duration = v && Number.isFinite(v.duration) ? v.duration * 1000 : 0
   const current = v ? v.currentTime * 1000 : 0
   const ready = !!v && v.readyState >= 1 && !problem
-  const seek = (delta: number): void => { if (v && duration > 0) v.currentTime = Math.max(0, Math.min(duration, current + delta)) / 1000 }
+  const seekTo = (ms: number): void => {
+    if (!v || duration <= 0) return
+    const wasEnded = ended || v.ended
+    const clamped = Math.max(0, Math.min(duration, ms))
+    setEnded(false)
+    v.currentTime = clamped / 1000
+    if (wasEnded && clamped < duration - 250) void v.play().catch(() => {})
+    setTick(t => t + 1)
+  }
+  const seek = (delta: number): void => seekTo(current + delta)
   const toggle = (): void => {
     if (!v || !ready) return
     if (!v.paused && !v.ended) v.pause()
-    else { if (v.ended || (duration > 0 && current >= duration - 500)) v.currentTime = 0; void v.play() }
+    else {
+      if (v.ended || (duration > 0 && current >= duration - 500)) v.currentTime = 0
+      setEnded(false)
+      void v.play().catch(() => {})
+    }
+    setTick(t => t + 1)
   }
   const snapshot = (): void => { void saveSnapshot(video.current, props.event?.camera ?? props.title).then(app.setStatus) }
   const saveClip = (): void => {
@@ -307,7 +321,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
     <div className={fullscreen ? 'controls glass' : 'stack'}>
       <div className="status">{app.status || position}</div>
       <input type="range" min={0} max={Math.max(1, Math.round(duration))} step={100} value={Math.round(current)} disabled={!ready || duration <= 0}
-        aria-label="Recording timeline" onChange={e => { if (v) v.currentTime = Number(e.target.value) / 1000 }} />
+        aria-label="Recording timeline" onChange={e => seekTo(Number(e.target.value))} />
       <div className="toolbar">
         <Button onClick={back}>Back</Button>
         <Button disabled={!ready || duration <= 0} onClick={() => seek(-10000)} title="Rewind 10 seconds">⟲ 10s</Button>

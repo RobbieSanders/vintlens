@@ -10,7 +10,7 @@ const INVOKE = new Set([
   'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'motion:test', 'motion:sample',
   'diag:snapshot', 'diag:alert-history', 'diag:report', 'diag:licenses', 'diag:put',
   'stream:prewarm', 'stream:timing', 'stream:is-open', 'stream:needs-conversion', 'stream:hd-unavailable', 'stream:clear-fixes', 'media:save-snapshot', 'dvr:save-clip', 'app:fullscreen', 'popout:open', 'popout:on-top', 'popout:camera',
-  'access:renew-login', 'access:renew-verify', 'diag:safe-report', 'update:status', 'update:check', 'update:install',
+  'access:renew-login', 'access:renew-verify', 'diag:safe-report', 'update:status', 'update:check', 'update:download', 'update:install',
   'popup:live', 'popup:stream-failed', 'popup:recorded', 'popup:remote-status', 'popup:snapshot', 'popup:action', 'popup:diag'
 ])
 const SEND = new Set(['access:screen', 'access:touch', 'popup:height'])

@@ -67,12 +67,12 @@ export function Settings(): React.JSX.Element {
             </button>
           ))}
         </nav>
-        <div className="content glass">
-          <div className="settings-inner">
-            <div className="settings-head">
-              <h2>{active.id}</h2>
-              <p>{active.subtitle}</p>
-            </div>
+        <div className="content">
+          <div className="settings-head">
+            <h2>{active.id}</h2>
+            <p>{active.subtitle}</p>
+          </div>
+          <div className="settings-cards">
             {content()}
           </div>
         </div>

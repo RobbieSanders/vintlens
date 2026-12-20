@@ -188,11 +188,15 @@ app.whenReady().then(async () => {
 
   let updateNotifiedVersion = ''
   updates.onChange = status => {
-    if (status.state === 'ready') {
+    if (status.state === 'available' || status.state === 'ready') {
       updateTray(trayText)
       if (status.version && status.version !== updateNotifiedVersion && Notification.isSupported() && !windowShown()) {
         updateNotifiedVersion = status.version
-        const n = new Notification({ title: `VintLens ${status.version} is ready`, body: 'Click to open VintLens and restart to install the update.', icon })
+        const n = new Notification({
+          title: status.state === 'ready' ? `VintLens ${status.version} is ready` : `VintLens ${status.version} is available`,
+          body: status.state === 'ready' ? 'Click to open VintLens and restart to install.' : 'Click to open VintLens and download the update.',
+          icon
+        })
         n.on('click', () => showMain())
         n.show()
       }
@@ -230,12 +234,13 @@ app.whenReady().then(async () => {
     trayText = status
     if (!tray) return
     tray.setToolTip(status ? `VintLens · ${status}` : 'VintLens')
-    const ready = updates.status().state === 'ready'
+    const updateState = updates.status()
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open VintLens', click: () => showMain() },
       { label: status ?? 'Notifications off', enabled: false },
       { label: 'Dismiss active popup', click: () => alerts.dismissPopup('Dismiss from tray') },
-      ...(ready ? [{ label: `Restart to update to ${updates.status().version}`, click: () => { quitting = true; updates.install() } }] : []),
+      ...(updateState.state === 'available' ? [{ label: `Download update (${updateState.version})`, click: () => { showMain(); void updates.download() } }] : []),
+      ...(updateState.state === 'ready' ? [{ label: `Restart to update to ${updateState.version}`, click: () => { quitting = true; updates.install() } }] : []),
       { type: 'separator' },
       { label: 'Quit VintLens', click: () => { quitting = true; app.quit() } }
     ]))

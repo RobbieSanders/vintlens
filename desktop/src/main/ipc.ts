@@ -250,6 +250,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   handle('update:status', () => deps.updates.status())
   handle('update:check', () => deps.updates.check())
+  handle('update:download', () => deps.updates.download())
   handle('update:install', () => deps.installUpdate())
 
   // ---- Local DVR ----

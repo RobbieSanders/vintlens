@@ -25,9 +25,15 @@ export class PopupManager {
   get webContentsId(): number { return this.window && !this.window.isDestroyed() ? this.window.webContents.id : -1 }
 
   private pickArea(display?: string): WorkArea {
-    const primary = screen.getPrimaryDisplay().workArea
-    const displays = screen.getAllDisplays().map(d => d.workArea)
-    return choosePopupDisplay(displays, primary, screen.getCursorScreenPoint(), display ?? 'Primary display')
+    const primary = screen.getPrimaryDisplay()
+    if (display === 'Display with cursor') {
+      return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    }
+    if (display === 'Secondary display') {
+      const other = screen.getAllDisplays().find(d => d.id !== primary.id)
+      return (other ?? primary).workArea
+    }
+    return choosePopupDisplay(screen.getAllDisplays().map(d => d.workArea), primary.workArea, screen.getCursorScreenPoint(), display ?? 'Primary display')
   }
 
   private width(size: string, area: WorkArea): number {
@@ -66,6 +72,8 @@ export class PopupManager {
       const owner = win.webContents.id
       win.once('ready-to-show', () => {
         if (win.isDestroyed()) return
+        // Re-apply bounds after window creation so Windows multi-monitor DPI scaling places it on the chosen display.
+        if (this.area && this.layout) win.setBounds(this.bounds(width, this.height, this.layout.position, this.area))
         win.showInactive()
         this.onVisibility?.('Window reports visible')
       })

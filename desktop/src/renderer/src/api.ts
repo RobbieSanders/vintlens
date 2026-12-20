@@ -85,6 +85,7 @@ export const api = {
   safeReport: (renderer: Record<string, unknown>) => call<string>('diag:safe-report', renderer),
   updateStatus: () => call<UpdateStatus>('update:status'),
   checkUpdates: () => call<UpdateStatus>('update:check'),
+  downloadUpdate: () => call<UpdateStatus>('update:download'),
   installUpdate: () => call<void>('update:install'),
 
   popupLive: () => call<StreamHandle & { cached: boolean; lookupMs: number }>('popup:live'),
@@ -100,7 +101,12 @@ export const api = {
 }
 
 export type { PopupPayload }
-export interface UpdateStatus { state: 'not-configured' | 'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'error'; version: string; detail: string }
+export interface UpdateStatus {
+  state: 'not-configured' | 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'current' | 'error'
+  version: string
+  detail: string
+  percent?: number
+}
 
 export function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : 'Network or device error.'

@@ -122,7 +122,7 @@ export function App(): React.JSX.Element {
       api.on('update:status', payload => {
         const next = payload as UpdateStatus
         setUpdate(prev => {
-          if (next.state === 'ready' && prev?.version !== next.version) setUpdateDismissed(false)
+          if (next.state === 'downloading' || next.state === 'ready' || (next.state === 'available' && prev?.version !== next.version)) setUpdateDismissed(false)
           return next
         })
       })

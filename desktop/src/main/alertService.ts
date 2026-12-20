@@ -579,7 +579,9 @@ export class AlertService {
       if (matches !== 1 || !chosen || this.activeAlert !== a || !this.activeOverlay) return
       const sender = this.deps.popups.webContentsId
       if (sender <= 0) return
-      this.deps.live.prewarm(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
+      const decoded = needsConversion(chosen)
+      const transcode = !decoded && this.deps.transcode()
+      this.deps.live.prewarm(chosen, { audio: false, transcode, decode: decoded, lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
     } catch { /* normal popupLiveStream will handle fallback/diagnostics */ }
   }
 
@@ -601,10 +603,12 @@ export class AlertService {
     const lookupMs = Math.round(performance.now() - started)
     this.diag('previewLookup', `${result.cached ? 'Memory cache hit' : 'Camera lookup (cache miss or queued refresh)'} · ${lookupMs} ms`)
     if (matches !== 1 || !chosen || this.activeAlert !== a || !this.popupAllowed()) { this.diag('previewState', 'No unique compatible stream'); throw new SafeError('Preview unavailable') }
-    // Popup previews use low-latency probing (matching live tiles) and reuse prewarmed connections.
-    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
-    this.diag('previewState', `Connecting · ${this.options.softwarePreview() ? 'software' : 'hardware'} decoder preference · fast start`)
-    return { id, url: this.deps.media.liveUrl(id), quality: chosen.label.startsWith('HD') ? 'HD' : 'SD', label: chosen.label, cached: result.cached, lookupMs }
+    // Matches LiveVideo's exact stream key (compatibility decoding instead of slow H.264 re-encode) so warm connections are reused.
+    const decoded = needsConversion(chosen)
+    const transcode = !decoded && this.deps.transcode()
+    const id = this.deps.live.open(chosen, { audio: false, transcode, decode: decoded, lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
+    this.diag('previewState', `Connecting · ${decoded ? 'compatibility decoding' : this.options.softwarePreview() ? 'software decoder' : 'hardware decoder'} · fast start`)
+    return { id, url: this.deps.media.liveUrl(id), quality: chosen.label.startsWith('HD') ? 'HD' : 'SD', label: chosen.label, converted: transcode, decoded, cached: result.cached, lookupMs }
   }
 
   popupStreamFailed(): void { this.deps.vault.invalidateCameraInventory() }
