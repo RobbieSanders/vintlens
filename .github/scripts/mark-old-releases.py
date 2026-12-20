@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adds or refreshes a GitHub [!WARNING] banner on all older Windows and Android TV releases."""
+"""Adds cross-platform download callouts on latest releases and [!WARNING] banners on older releases."""
 import json
 import os
 import re
@@ -66,7 +66,7 @@ def fetch_all_releases(repo: str, token: str):
     return releases
 
 
-def build_banner(platform: str, latest_tag: str, latest_ver: str, repo: str) -> str:
+def build_outdated_banner(platform: str, latest_tag: str, latest_ver: str, repo: str) -> str:
     if platform == "windows":
         label = "VintLens for Windows"
         url = f"https://github.com/{repo}/releases/latest"
@@ -82,6 +82,44 @@ def build_banner(platform: str, latest_tag: str, latest_ver: str, repo: str) -> 
         f"> **[{cta}]({url})**\n"
         f"{END_MARKER}\n\n"
     )
+
+
+def build_latest_crosslink(platform: str, other_tag: str, other_ver: str, other_asset_url: str, repo: str) -> str:
+    if not other_tag:
+        return ""
+    if platform == "windows":
+        apk_link = (
+            f"**[Direct download: `VintLens-v{other_ver}.apk`]({other_asset_url})** · "
+            if other_asset_url
+            else ""
+        )
+        return (
+            f"{START_MARKER}\n"
+            f"> [!TIP]\n"
+            f"> **Looking for Android TV / Google TV?**\n"
+            f"> {apk_link}[View Android TV release ({other_ver})](https://github.com/{repo}/releases/tag/{other_tag})\n"
+            f"{END_MARKER}\n\n"
+        )
+    exe_link = (
+        f"**[Direct download: `VintLens-Setup-{other_ver}.exe`]({other_asset_url})** · "
+        if other_asset_url
+        else ""
+    )
+    return (
+        f"{START_MARKER}\n"
+        f"> [!TIP]\n"
+        f"> **Looking for Windows 10 / 11?**\n"
+        f"> {exe_link}[View Windows release ({other_ver})](https://github.com/{repo}/releases/latest)\n"
+        f"{END_MARKER}\n\n"
+    )
+
+
+def find_primary_asset(rel: dict, suffix: str) -> str:
+    for asset in rel.get("assets") or []:
+        name = asset.get("name") or ""
+        if name.lower().endswith(suffix):
+            return asset.get("browser_download_url") or ""
+    return ""
 
 
 def strip_banner(body: str) -> str:
@@ -105,21 +143,33 @@ def main() -> int:
         if platform:
             grouped[platform].append((parse_version(ver), ver, tag, rel))
 
+    for items in grouped.values():
+        items.sort(key=lambda x: (x[0], x[3].get("published_at") or ""), reverse=True)
+
+    latest = {}
+    for platform, items in grouped.items():
+        if items:
+            _, ver, tag, rel = items[0]
+            asset = find_primary_asset(rel, ".exe" if platform == "windows" else ".apk")
+            latest[platform] = (tag, ver, asset)
+            print(f"Latest {platform}: {tag} ({ver}) across {len(items)} release(s)")
+
     updated = 0
     for platform, items in grouped.items():
         if not items:
             continue
-        items.sort(key=lambda x: (x[0], x[3].get("published_at") or ""), reverse=True)
-        _, latest_ver, latest_tag, _ = items[0]
-        print(f"Latest {platform}: {latest_tag} ({latest_ver}) across {len(items)} release(s)")
+        latest_tag, latest_ver, _ = latest[platform]
+        other = "android" if platform == "windows" else "windows"
+        other_tag, other_ver, other_asset = latest.get(other, ("", "", ""))
 
         for idx, (_, ver, tag, rel) in enumerate(items):
             current_body = rel.get("body") or ""
             clean_body = strip_banner(current_body)
             if idx == 0:
-                desired_body = clean_body
+                banner = build_latest_crosslink(platform, other_tag, other_ver, other_asset, repo)
+                desired_body = banner + clean_body
             else:
-                desired_body = build_banner(platform, latest_tag, latest_ver, repo) + clean_body
+                desired_body = build_outdated_banner(platform, latest_tag, latest_ver, repo) + clean_body
 
             if desired_body == current_body:
                 continue
@@ -132,7 +182,7 @@ def main() -> int:
                     {"body": desired_body},
                 )
                 updated += 1
-                action = "Cleared banner on latest" if idx == 0 else "Updated banner on"
+                action = "Updated cross-platform tip on latest" if idx == 0 else "Updated banner on"
                 print(f"  {action} {tag}")
             except urllib.error.HTTPError as e:
                 print(f"  Failed to update {tag}: HTTP {e.code}", file=sys.stderr)
