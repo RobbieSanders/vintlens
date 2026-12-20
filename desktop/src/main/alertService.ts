@@ -428,7 +428,11 @@ export class AlertService {
     if (test || this.options.get('overlay', false)) {
       const payload = this.buildPayload(a, duration, interactive)
       overlayShown = this.deps.popups.show(payload, { position: this.options.position(), size: this.options.size(), display: this.options.display(), interactive })
-      if (overlayShown) { this.activePayload = payload; this.activeOverlay = true }
+      if (overlayShown) {
+        this.activePayload = payload; this.activeOverlay = true
+        // Start connecting FFmpeg immediately while the popup window boots its renderer.
+        if (payload.previewAllowed && (test || payload.previewMode === AlertLogic.LIVE)) void this.prewarmPopupLive(a)
+      }
     }
     let posted = false, toast = false, error = ''
     if (!overlayShown) {
@@ -561,6 +565,24 @@ export class AlertService {
       && (!this.deps.access.visible() || test)
   }
 
+  /** Prewarms the popup's camera stream while the popup window is still loading its UI. */
+  private async prewarmPopupLive(a: Alert): Promise<void> {
+    try {
+      const result = await this.deps.vault.previewInventory()
+      let chosen: Camera['streams'][number] | null = null, matchedKey = '', matches = 0
+      for (const camera of result.cameras) {
+        if (camera.name.toLowerCase() !== a.camera.toLowerCase()) continue
+        if (a.key !== 'test' && AlertLogic.panel(camera.key) !== AlertLogic.panel(a.key)) continue
+        matches++; matchedKey = camera.key
+        chosen = camera.streams.find(s => s.label.startsWith('SD')) ?? camera.streams[0] ?? null
+      }
+      if (matches !== 1 || !chosen || this.activeAlert !== a || !this.activeOverlay) return
+      const sender = this.deps.popups.webContentsId
+      if (sender <= 0) return
+      this.deps.live.prewarm(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
+    } catch { /* normal popupLiveStream will handle fallback/diagnostics */ }
+  }
+
   // ---- Popup IPC (called from the popup renderer) ----
   async popupLiveStream(sender: number): Promise<StreamHandle & { cached: boolean; lookupMs: number }> {
     const a = this.activeAlert
@@ -579,9 +601,9 @@ export class AlertService {
     const lookupMs = Math.round(performance.now() - started)
     this.diag('previewLookup', `${result.cached ? 'Memory cache hit' : 'Camera lookup (cache miss or queued refresh)'} · ${lookupMs} ms`)
     if (matches !== 1 || !chosen || this.activeAlert !== a || !this.popupAllowed()) { this.diag('previewState', 'No unique compatible stream'); throw new SafeError('Preview unavailable') }
-    // Popup previews use the same remembered per-camera conversion as camera pages.
-    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: this.options.fastPreviewBuffer(), hardware: !this.options.softwarePreview() }, sender, matchedKey)
-    this.diag('previewState', `Connecting · ${this.options.softwarePreview() ? 'software' : 'hardware'} decoder preference · ${this.options.fastPreviewBuffer() ? 'reduced' : 'standard'} buffer`)
+    // Popup previews use low-latency probing (matching live tiles) and reuse prewarmed connections.
+    const id = this.deps.live.open(chosen, { audio: false, transcode: this.deps.transcode() || needsConversion(chosen), lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
+    this.diag('previewState', `Connecting · ${this.options.softwarePreview() ? 'software' : 'hardware'} decoder preference · fast start`)
     return { id, url: this.deps.media.liveUrl(id), quality: chosen.label.startsWith('HD') ? 'HD' : 'SD', label: chosen.label, cached: result.cached, lookupMs }
   }
 

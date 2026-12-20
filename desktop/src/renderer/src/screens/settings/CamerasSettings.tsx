@@ -4,8 +4,8 @@ import { SettingRow, SettingsCard, type Kit } from './kit'
 
 export function CamerasSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
-  const layout = num(app.prefs.layout, 'layout', 4)
-  const layoutLabel = layout === 1 ? 'Focus (1)' : layout === 9 ? 'Large (9)' : 'Quad (4)'
+  const layout = num(app.prefs.layout, 'layout', 0)
+  const layoutLabel = layout === 0 ? 'Auto' : layout === 1 ? 'Focus (1)' : layout === 6 ? 'Six (6)' : layout === 9 ? 'Large (9)' : 'Quad (4)'
   return <>
     <SettingsCard>
       <Section>Dashboard & discovery</Section>

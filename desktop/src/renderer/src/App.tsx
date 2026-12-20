@@ -50,9 +50,12 @@ export function App(): React.JSX.Element {
 
   const cameras = useMemo(() => orderCameras(allCameras, prefs.layout).filter(c => !bool(prefs.layout, 'hidden:' + c.key, false)), [allCameras, prefs.layout])
   const capacity = useCallback(() => {
-    const layout = num(prefs.layout, 'layout', 4)
-    return bool(prefs.alerts, 'lowMemory', false) || layout === 1 ? 1 : layout === 9 ? 9 : 4
-  }, [prefs])
+    const layout = num(prefs.layout, 'layout', 0)
+    if (bool(prefs.alerts, 'lowMemory', false) || layout === 1) return 1
+    if (layout === 4 || layout === 6 || layout === 9) return layout
+    // Auto (0): fit all visible cameras cleanly up to 9 per page without empty placeholder tiles.
+    return Math.min(9, Math.max(1, cameras.length))
+  }, [prefs, cameras.length])
 
   const applyEntry = useCallback((result: EntryResult) => {
     if (result.state === 'login') { setAllCameras([]); go({ name: 'login', message: result.message }); return }

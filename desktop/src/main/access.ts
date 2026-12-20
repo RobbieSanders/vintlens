@@ -89,7 +89,13 @@ export class AccessController {
     if (this.unlockedScreen()) this.resetIdle()
   }
 
-  touch(): void { if (this.unlockedScreen()) this.resetIdle() }
+  touch(): void {
+    if (this.unlockedScreen()) this.resetIdle()
+    if (this.canSettings() && ['settings', 'manage', 'changePin', 'setup'].includes(this.screen)) {
+      this.settingsUntil = Date.now() + 300000
+      this.scheduleSettingsExpiry()
+    }
+  }
 
   private consumeTarget(): string | null {
     const target = this.targetCamera

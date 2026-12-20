@@ -101,6 +101,7 @@ export function Grid(): React.JSX.Element {
   // Dashboard tiles stream SD, so opening a camera in SD reuses the warm connection instantly.
   const open = (camera: CameraView, fullscreen: boolean): void => { app.setSelected(camera.key); app.showSingle(camera, app.preferredHd(camera), 'grid', fullscreen) }
   const visible = cameras.slice(page * capacity, page * capacity + capacity)
+  const gridClass = visible.length <= 1 ? 'focus' : visible.length === 2 ? 'two' : visible.length <= 4 ? 'quad' : visible.length <= 6 ? 'six' : 'nine'
   const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 ? `  ·  Page ${page + 1} of ${pages}` : ''}`
 
   return (
@@ -115,15 +116,15 @@ export function Grid(): React.JSX.Element {
         {pages > 1 && <Button disabled={page === 0} onClick={() => app.setGridPage(page - 1)}>‹ Previous</Button>}
         {pages > 1 && <Button disabled={page + 1 >= pages} onClick={() => app.setGridPage(page + 1)}>Next ›</Button>}
       </div>
-      <div className={`grid ${capacity === 1 ? 'focus' : capacity === 9 ? 'nine' : 'quad'}`} key={`${page}:${capacity}`}>
-        {Array.from({ length: capacity }, (_, local) => {
-          const camera = visible[local]
-          if (!camera) return <div key={'empty' + local} className="tile glass empty">No additional camera</div>
-          return <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
-            onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
-            onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
-        })}
-      </div>
+      {visible.length > 0 && (
+        <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
+          {visible.map((camera, local) => (
+            <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
+              onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
+              onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
+          ))}
+        </div>
+      )}
       {cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
       {options && <ChoiceDialog title={options.camera.name}
         options={[...(options.camera.qualities.includes('HD') ? ['Open HD'] : []), 'Open SD', 'Open full screen', 'Pop out (always on top)', 'Save snapshot', 'Refresh camera dashboard']}
@@ -176,12 +177,13 @@ export function List(): React.JSX.Element {
   )
 }
 
-function LayoutCard(props: { count: 1 | 4 | 9; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
-  const cols = props.count === 1 ? 1 : props.count === 4 ? 2 : 3
+function LayoutCard(props: { count: 0 | 1 | 4 | 6 | 9; activeCount?: number; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
+  const effective = props.count === 0 ? Math.min(9, Math.max(1, props.activeCount ?? 4)) : props.count
+  const cols = effective === 1 ? 1 : effective <= 4 ? 2 : 3
   return (
     <button type="button" className={`layout-card${props.selected ? ' selected' : ''}`} onClick={props.onClick}>
       <span className="mini-grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }} aria-hidden="true">
-        {Array.from({ length: props.count }, (_, i) => <span key={i} />)}
+        {Array.from({ length: effective }, (_, i) => <span key={i} />)}
       </span>
       <span className="layout-title">{props.title}</span>
       <span className="layout-desc">{props.desc}</span>
@@ -193,7 +195,8 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
   const app = useApp()
   const layout = app.prefs.layout
   const ordered = orderCameras(app.allCameras, layout)
-  const current = num(layout, 'layout', 4)
+  const shownCount = app.cameras.length
+  const current = num(layout, 'layout', 0)
   const [dragKey, setDragKey] = useState<string | null>(null)
   const done = (): void => app.go(props.from === 'settings' ? { name: 'settings' } : { name: 'grid' })
   const isFav = (c: CameraView): boolean => bool(layout, 'favorite:' + c.key, false)
@@ -261,11 +264,13 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
         <div className="settings-card">
           <Section>Dashboard grid</Section>
           <div className="layout-cards">
-            <LayoutCard count={1} title="Focus (1)" desc="One large camera per page" selected={current === 1} onClick={() => setLayout(1)} />
-            <LayoutCard count={4} title="Quad (4)" desc="2×2 grid (recommended)" selected={current === 4} onClick={() => setLayout(4)} />
-            <LayoutCard count={9} title="Large (9)" desc="3×3 grid for big monitors" selected={current === 9} onClick={() => setLayout(9)} />
+            <LayoutCard count={0} activeCount={shownCount} title="Auto (recommended)" desc={shownCount <= 1 ? 'Fits 1 camera' : `Fits all ${Math.min(9, shownCount)} cleanly`} selected={current === 0} onClick={() => setLayout(0)} />
+            <LayoutCard count={1} title="Focus (1)" desc="1 large camera / page" selected={current === 1} onClick={() => setLayout(1)} />
+            <LayoutCard count={4} title="Quad (up to 4)" desc="2×2 grid per page" selected={current === 4} onClick={() => setLayout(4)} />
+            <LayoutCard count={6} title="Six (up to 6)" desc="3×2 grid per page" selected={current === 6} onClick={() => setLayout(6)} />
+            <LayoutCard count={9} title="Large (up to 9)" desc="3×3 grid per page" selected={current === 9} onClick={() => setLayout(9)} />
           </div>
-          <div className="hint">Low-memory mode in Playback settings always uses Focus (1).</div>
+          <div className="hint">You currently have {shownCount} camera{shownCount === 1 ? '' : 's'} shown on the dashboard. Grids adapt to your camera count with no empty placeholder tiles (2 cameras show side-by-side, 5–6 show 3×2, and extra cameras paginate automatically).</div>
         </div>
         {favorites.length > 0 && renderGroup('Favorites (shown first)', favorites, true, 0)}
         {others.length > 0 && renderGroup(favorites.length > 0 ? 'Other cameras' : 'Your cameras', others, false, favorites.length)}

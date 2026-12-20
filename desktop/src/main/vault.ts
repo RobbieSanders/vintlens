@@ -10,7 +10,7 @@ import * as SecurityPolicy from './core/securityPolicy'
 import { VivintClient, type Camera } from './core/vivint'
 
 const derive = promisify(pbkdf2)
-const CAMERA_CACHE_MS = 60000
+const CAMERA_CACHE_MS = 5 * 60000
 
 export interface SecretBox {
   available(): boolean

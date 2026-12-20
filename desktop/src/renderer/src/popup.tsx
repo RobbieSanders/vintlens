@@ -145,7 +145,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       unsupported: () => { if (gen === generation.current) { stop(); setLoading(false); setStatus('Preview format not supported'); void api.popupDiag('previewState', 'Video format not supported') } },
       failed: fail, ended: fail,
       ready: () => { output = true; setStatus('Connecting video…'); void api.popupDiag('previewState', 'Video output reported; waiting for frames') }
-    }, 2)
+    }, 1.2)
     video.muted = true
     player.start()
     const fv = video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }
