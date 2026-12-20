@@ -162,44 +162,55 @@ abstract class SettingsScreen extends ActivityScreens {
             case "Popups":
                 section("Appearance & controls");
                 toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
-                button("Vivint event preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
-                root.addView(text("Recorded video shows what happened; live video shows what is happening now. If a recording is unavailable, a snapshot or live video may be shown. A valid remembered PIN is required for camera imagery.",13,MUTED));
+                button("Alert preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
+                root.addView(text("Recorded video shows what happened; live video shows what is happening now. If a recording is unavailable, a snapshot or live video may be shown.",13,MUTED));
                 toggle("Hands-free popup","passivePopup",false,null);
                 root.addView(text("Off: Dismiss and View live buttons. On: closes automatically without taking remote focus.",13,MUTED));
+                section("Placement & timing");
                 button("Position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
                 button("Size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
                 button("Display for: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
                 section("Test & permissions");
-                button("Test notification",this::testNotification);
+                if(AlertTiming.TEXT.equals(alerts.previewMode())){
+                    root.addView(text("Alert preview is set to Text only, so test popups won't show live video.",13,ACCENT));
+                    button("Enable video preview",()->{alerts.previewMode(AlertTiming.RECORDING);showSettings();});
+                }
+                if(allCameras.size()>1){
+                    VivintClient.Camera picked=chosenTestCamera();
+                    button("Camera to test: "+(picked!=null?picked.name:"None"),this::chooseTestCamera);
+                }
+                button("Test popup now",()->testNotification(false));
+                button("Test popup in 15 seconds",()->testNotification(true));
+                button("Dismiss active popup",()->AlertService.dismiss(this));
                 if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))button("Allow popups over other apps",this::openOverlaySettings);
                 break;
             case "Diagnostics":
+                section("Share with the developer");
                 button("Safe report (copy, share or save)",this::showSafeReport);
-                root.addView(text("App version, TV model and the reports below in one text, with camera names replaced by numbers and addresses, e-mails, links and IDs removed. Send it when something isn't working.",13,MUTED));
-                section("Notifications & playback");
+                root.addView(text("App version, TV model and diagnostics in one text, with camera names replaced by numbers and addresses, e-mails, links and IDs removed.",13,MUTED));
+                section("Live status reports");
                 button("Notification diagnostics",this::showNotificationDiagnostics);
                 button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
                 button("Recording request diagnostics",this::showClipDiagnostics);
-                section("Notification troubleshooting");
-                toggle("Use software decoder for live previews","softwarePreview",false,null);
-                toggle("Reduce live preview buffering","fastPreviewBuffer",false,null);
-                button("Backup event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Backup event check interval","pollSeconds",new String[]{"15","30","60"}));
-                root.addView(text("These advanced options can affect compatibility, speed and network use. Normally leave them unchanged.",13,MUTED));
-                button("Test popup duration: "+durationLabel(alerts.testDurationSeconds()),()->chooseAlertText("Test duration (seconds)","testDuration",new String[]{"15","30","60","120","180","300"}));
-                button("Test popup in 15 seconds",()->{
-                    if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
-                    status.setText(AlertService.test(this,allCameras.get(0).name,true)?"Test in 15 seconds. Open another app now.":"Could not start notification service.");
-                });
-                button("Dismiss active popup",()->AlertService.dismiss(this));
-                button("Popup permissions",this::openOverlaySettings);
-                section("Storage & advanced reports");
-                button("Camera recording & storage health",this::showRecordingDiagnostics);
-                button("Smart Drive compatibility",this::showRecordingStatus);
-                button("Event recording capability report",this::showEventRecordingReport);
-                button("Recording retrieval investigation",this::showRecordingRetrievalReport);
                 button("Imported recordings / local playback test",this::showImportedRecordings);
-                toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
-                root.addView(text("Default UTC. Only change when timestamps differ from Vivint.",13,MUTED));break;
+                button((diagnosticsAdvanced?"▾  Hide":"▸  Show")+" advanced troubleshooting",()->{diagnosticsAdvanced=!diagnosticsAdvanced;showSettings();});
+                if(diagnosticsAdvanced){
+                    section("Popup & polling tuning");
+                    toggle("Use software decoder for popup live previews","softwarePreview",false,null);
+                    toggle("Reduce popup live preview buffering","fastPreviewBuffer",false,null);
+                    button("Backup event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Backup event check interval","pollSeconds",new String[]{"15","30","60"}));
+                    button("Test popup duration: "+durationLabel(alerts.testDurationSeconds()),()->chooseAlertText("Test duration (seconds)","testDuration",new String[]{"15","30","60","120","180","300"}));
+                    button("Popup permissions",this::openOverlaySettings);
+                    root.addView(text("Normally leave these unchanged unless troubleshooting popup performance or timing.",13,MUTED));
+                    section("Storage & history tools");
+                    button("Camera recording & storage health",this::showRecordingDiagnostics);
+                    button("Smart Drive compatibility",this::showRecordingStatus);
+                    button("Event recording capability report",this::showEventRecordingReport);
+                    button("Recording retrieval investigation",this::showRecordingRetrievalReport);
+                    toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
+                    root.addView(text("Default UTC. Only change when timestamps differ from Vivint.",13,MUTED));
+                }
+                break;
             case "Account":
                 long days=Math.max(1,(sessionUntil-System.currentTimeMillis()+86399999L)/86400000L);
                 root.addView(text("Full Vivint sign-in expires in "+days+" day(s).",16,ACCENT));
@@ -220,7 +231,8 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     // ---- Notification quick setup: four remote-friendly steps; nothing is saved until Finish ----
     int setupStep,setupEvents,setupWhen,setupPopup;
-    boolean notificationAdvanced;
+    boolean notificationAdvanced,diagnosticsAdvanced;
+    String testCameraKey="";
     Button setupFocus;
     final Map<String,Boolean> setupCameras=new LinkedHashMap<>();
     static final String[] SETUP_EVENTS={"Doorbell only","Doorbell and people","Doorbell, people and other motion"};
@@ -488,10 +500,30 @@ abstract class SettingsScreen extends ActivityScreens {
                 alerts.durationSeconds(values[index]);dialog.dismiss();showSettings();
             }).setNegativeButton("Cancel",null).show();
     }
-    void testNotification(){
-        if(allCameras.isEmpty()){status.setText("No available cameras.");return;}
+    VivintClient.Camera chosenTestCamera(){
+        for(VivintClient.Camera c:allCameras)if(c.key.equals(testCameraKey))return c;
+        return allCameras.isEmpty()?null:allCameras.get(0);
+    }
+    void chooseTestCamera(){
+        if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime()||allCameras.isEmpty())return;
+        final ArrayList<VivintClient.Camera> list=new ArrayList<>(allCameras);
+        String[] names=new String[list.size()];int selected=0;
+        VivintClient.Camera current=chosenTestCamera();
+        for(int i=0;i<list.size();i++){names[i]=list.get(i).name;if(current!=null&&list.get(i).key.equals(current.key))selected=i;}
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera to test")
+            .setSingleChoiceItems(names,selected,(d,i)->{
+                if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){testCameraKey=list.get(i).key;d.dismiss();showSettings();}else d.dismiss();
+            }).setNegativeButton("Cancel",null).show();
+    }
+    void testNotification(boolean delayed){
+        VivintClient.Camera picked=chosenTestCamera();
+        if(picked==null){status.setText("No available cameras.");return;}
         final int request=++testRequest;
-        final String camera=allCameras.get(0).name;
+        final String camera=picked.name;
+        if(delayed){
+            status.setText(AlertService.test(this,camera,true)?"Test in 15 seconds. Open another app now.":"Could not start notification service.");
+            return;
+        }
         getSharedPreferences("alert_diagnostics",MODE_PRIVATE).edit().putString("test","Starting test…").apply();
         if(!AlertService.test(this,camera)){status.setText("Could not start notification service.");return;}
         status.setText("Testing notification and overlay…");

@@ -535,8 +535,13 @@ final class VivintClient {
                 }
             }
             JSONArray history;
-            try{history=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");}
-            catch(Exception e){result.historyAvailable=false;result.stats.historyFailures++;continue;}
+            try{
+                history=get(API+"/"+panel+"/1/history?lim=100",true).optJSONArray("his");
+                if(history==null)history=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");
+            }catch(Exception e){
+                try{history=get(API+"/"+panel+"/1/history?lim=30",true).optJSONArray("his");}
+                catch(Exception fallback){result.historyAvailable=false;result.stats.historyFailures++;continue;}
+            }
             if(history==null){result.historyAvailable=false;result.stats.historyFailures++;continue;}
             result.stats.historyResponses++;
             for(int j=0;j<history.length();j++){
@@ -573,7 +578,7 @@ final class VivintClient {
         if(states.size()==1)result.arm=states.iterator().next();
         else if(states.size()>1)result.arm="Multiple alarm states";
         result.events.sort((a,b)->Long.compare(b.time,a.time));
-        if(result.events.size()>30)result.events.subList(30,result.events.size()).clear();
+        if(result.events.size()>100)result.events.subList(100,result.events.size()).clear();
         return result;
     }
     String resolveHistoryClip(History event)throws Exception{return resolveHistoryClip(event,message->{});}

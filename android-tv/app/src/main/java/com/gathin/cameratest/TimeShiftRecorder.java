@@ -38,7 +38,7 @@ final class TimeShiftRecorder implements AutoCloseable {
     TimeShiftRecorder(Context context,VivintClient.Stream stream,int minutes,boolean motion,boolean live,boolean record,int sampleInterval)throws IOException{
         liveMode=live;recordEnabled=record;
         int retention=minutes==10||minutes==15||minutes==30||minutes==60?minutes:5;
-        maxSegments=motion?8:retention*20;retentionMs=motion?24000L:retention*60000L;
+        maxSegments=motion?8:retention*30;retentionMs=motion?24000L:retention*60000L;
         maxBytes=(motion?32L:Math.max(128L,retention*25L))*1024L*1024L;
         File parent=new File(context.getCacheDir(),motion?"motion-buffer":"timeshift");
         if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Private buffer unavailable");
@@ -55,7 +55,7 @@ final class TimeShiftRecorder implements AutoCloseable {
             media=new Media(vlc,Uri.parse(stream.address));
             media.addOption(":rtsp-tcp");media.addOption(":rtsp-user="+stream.username);media.addOption(":rtsp-pwd="+stream.password);
             media.addOption(":no-audio");media.addOption(":sout-no-audio");
-            String output="std{access=livehttp{seglen="+(motion?2:3)+",delsegs=true,numsegs="+maxSegments+",index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}";
+            String output="std{access=livehttp{seglen=2,delsegs=true,numsegs="+maxSegments+",index="+index.getAbsolutePath()+",index-url=segment-########.ts},mux=ts{use-key-frames},dst="+root+"/segment-########.ts}";
             if(liveMode){
                 liveFrames=new LiveFrameSource(sampleInterval);
                 media.setHWDecoderEnabled(true,false);
@@ -87,7 +87,7 @@ final class TimeShiftRecorder implements AutoCloseable {
     File playlist(){return playbackIndex;}
     File latestSegment(){return latestSegment;}
     static void clearMotionStale(File cache){deleteTree(new File(cache,"motion-buffer"));}
-    boolean ready(){return !closed&&availableMs>=10000L;}
+    boolean ready(){return !closed&&availableMs>=6000L;}
     long windowStart(){return windowStart;}
     long windowEnd(){return windowStart>0?windowStart+availableMs:0;}
     long availableMs(){return availableMs;}

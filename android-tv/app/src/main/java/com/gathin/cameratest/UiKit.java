@@ -221,6 +221,10 @@ abstract class UiKit extends Activity {
             .setTitle("Update available · VintLens "+version)
             .setMessage(body)
             .setPositiveButton("Close",null)
+            .setNeutralButton("Open releases page",(d,w)->{
+                try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(UpdateChecker.RELEASES_PAGE)));}
+                catch(RuntimeException e){showNotice("No browser installed on this TV. Use Downloader or ADB.");}
+            })
             .setNegativeButton("Later",(d,w)->{
                 updateDismissed=true;
                 if(updateBanner!=null)updateBanner.setVisibility(View.GONE);

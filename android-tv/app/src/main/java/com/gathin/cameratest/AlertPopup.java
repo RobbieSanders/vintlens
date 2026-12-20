@@ -119,6 +119,10 @@ abstract class AlertPopup extends Service {
         long grant=vault.rememberedUntil(security.getString("mode","balanced"),security.getInt("hours",168));
         return grant>System.currentTimeMillis()&&!(security.getBoolean("sleep",false)&&!MainActivity.visible);
     }
+    boolean testPreviewAllowed(VivintClient.Alert event){
+        boolean test=event!=null&&"test".equals(event.key);
+        return (previewAuthorized()||(test&&MainActivity.visible))&&(!MainActivity.visible||test);
+    }
     void playChime(){
         try{
             if(tone!=null)tone.release();
@@ -147,7 +151,7 @@ abstract class AlertPopup extends Service {
                 }
                 final VivintClient.Stream stream=matches==1?chosen:null;
                 ui.post(()->{
-                    if(generation!=previewGeneration||overlay==null||!previewAuthorized())return;
+                    if(generation!=previewGeneration||overlay==null||!testPreviewAllowed(event))return;
                     previewCacheHit=cacheHit;
                     previewLookupMs=SystemClock.elapsedRealtime()-previewRequestedAt;
                     diagnostics().edit().putString("previewLookup",(cacheHit?"Memory cache hit":"Camera lookup (cache miss or queued refresh)")+" · "+previewLookupMs+" ms").apply();
@@ -184,7 +188,7 @@ abstract class AlertPopup extends Service {
                         ui.postDelayed(previewTimeout,20000L);
                         previewGuard=new Runnable(){public void run(){
                             if(generation!=previewGeneration)return;
-                            if(!previewAuthorized()||!options.previewEnabled()||MainActivity.visible){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
+                            if(!testPreviewAllowed(event)||!options.previewEnabled()){stopPreview();state.setText("Preview hidden for privacy or performance");diagnostics().edit().putString("previewState","Stopped for privacy or foreground app performance").apply();return;}
                             updatePreviewProgress(event,state);
                             ui.postDelayed(this,1000);
                         }};
@@ -545,7 +549,7 @@ abstract class AlertPopup extends Service {
             boolean interactive=!options.get("passivePopup",false)||("test".equals(a.key)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;
             TextView previewStatus=null;
-            if(!AlertPreferences.isLocalMotion(a)&&options.previewEnabled()&&previewAuthorized()&&!MainActivity.visible&&!options.get("lowMemory",false)){
+            if(!AlertPreferences.isLocalMotion(a)&&options.previewEnabled()&&testPreviewAllowed(a)&&!options.get("lowMemory",false)){
                 preview=new org.videolan.libvlc.util.VLCVideoLayout(this);
                 preview.setFocusable(false);
                 int previewHeight=Math.min((width-dp(20))*9/16,Math.round(getResources().getDisplayMetrics().heightPixels*0.23f));

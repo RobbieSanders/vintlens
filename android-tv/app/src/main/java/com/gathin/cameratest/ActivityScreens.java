@@ -102,7 +102,7 @@ abstract class ActivityScreens extends LiveScreen {
                     ImageView placeholder=new ImageView(this);placeholder.setImageResource(systemEvent?R.drawable.ic_event_system:R.drawable.ic_event_camera);placeholder.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     tile.addView(placeholder,new FrameLayout.LayoutParams(dp(26),dp(26),Gravity.CENTER));
                     ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setContentDescription("Event thumbnail");image.setVisibility(View.INVISIBLE);tile.addView(image,new FrameLayout.LayoutParams(-1,-1));
-                    if(target!=null&&thumbnailRows.size()<8&&EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null)thumbnailRows.add(new ThumbRow(event,image,placeholder));
+                    if(target!=null&&thumbnailRows.size()<24&&EventClip.thumbnailUrl(event.storageProvider,event.thumbnail)!=null)thumbnailRows.add(new ThumbRow(event,image,placeholder));
                 }
                 LinearLayout labels=new LinearLayout(this);labels.setOrientation(LinearLayout.VERTICAL);card.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
                 TextView title=text(event.kind,17,WHITE);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);labels.addView(title);
