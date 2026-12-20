@@ -14,16 +14,19 @@ export function attachHls(video: HTMLVideoElement, url: string, options: HlsOpti
     loader: FetchLoader,
     enableWorker: true,
     lowLatencyMode: false,
-    liveSyncDuration: options.liveSyncSeconds ?? 8,
+    liveSyncDuration: options.liveSyncSeconds ?? 5,
     liveMaxLatencyDuration: options.live ? 60 * 60 : undefined,
     maxBufferLength: options.live ? 15 : 30,
-    backBufferLength: options.live ? 30 : 60,
+    backBufferLength: options.live ? 120 : 60,
+    maxBufferHole: 0.5,
+    nudgeMaxRetry: 6,
     manifestLoadingMaxRetry: 4,
     levelLoadingMaxRetry: 4,
     fragLoadingMaxRetry: 4
   })
   let firstFrame = false
   let recovering = false
+  const recoveryTimes: number[] = []
   const onFrame = (): void => {
     if (firstFrame) return
     if (video.readyState >= 2 && video.currentTime > 0) { firstFrame = true; options.onFirstFrame?.() }
@@ -35,7 +38,17 @@ export function attachHls(video: HTMLVideoElement, url: string, options: HlsOpti
   hls.on(Hls.Events.ERROR, (_event, data) => {
     options.onWarning?.(`${data.fatal ? 'fatal ' : ''}${data.type}/${data.details}${data.error ? ' ' + data.error.message : ''}`)
     if (!data.fatal) return
-    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) { recovering = true; hls.recoverMediaError(); return }
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+      const now = performance.now()
+      while (recoveryTimes.length && now - recoveryTimes[0] > 30000) recoveryTimes.shift()
+      const last = recoveryTimes[recoveryTimes.length - 1] ?? 0
+      if (recoveryTimes.length < 3 && now - last >= 2000) {
+        recoveryTimes.push(now)
+        recovering = true
+        hls.recoverMediaError()
+        return
+      }
+    }
     options.onError(String(data.details ?? data.type))
   })
   hls.loadSource(url)

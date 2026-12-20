@@ -9,7 +9,7 @@ import type { LiveStreamHub } from './liveStreams'
 
 export const SCHEME = 'vlmedia'
 
-interface DirEntry { dir: string; allowed: (name: string) => boolean; owner: number }
+interface DirEntry { dir: string; allowed: (name: string) => boolean; owner: number; virtual?: (name: string) => string | null }
 interface RemoteEntry { url: string; lastStatus: number; blocked: boolean; owner: number }
 interface FileEntry { path: string; owner: number; type: string }
 
@@ -28,8 +28,8 @@ export class MediaRegistry {
 
   liveUrl(id: string): string { return `${SCHEME}://live/${id}` }
 
-  registerDir(dir: string, allowed: (name: string) => boolean, owner: number, token: string = randomUUID()): string {
-    this.dirs.set(token, { dir, allowed, owner })
+  registerDir(dir: string, allowed: (name: string) => boolean, owner: number, token: string = randomUUID(), virtual?: (name: string) => string | null): string {
+    this.dirs.set(token, { dir, allowed, owner, virtual })
     return token
   }
   dirUrl(token: string, name: string): string { return `${SCHEME}://dir/${token}/${encodeURIComponent(name)}` }
@@ -76,7 +76,10 @@ export class MediaRegistry {
         const entry = this.dirs.get(parts[0] ?? '')
         const name = parts[1] ?? ''
         if (!entry || parts.length !== 2 || name !== basename(name) || !entry.allowed(name)) return status(404)
-        return serveFile(join(entry.dir, name), TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream', request)
+        const type = TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream'
+        const text = entry.virtual?.(name)
+        if (typeof text === 'string') return new Response(text, { headers: { ...baseHeaders, 'Content-Type': type } })
+        return serveFile(join(entry.dir, name), type, request)
       }
       case 'file': {
         const entry = this.files.get(parts[0] ?? '')

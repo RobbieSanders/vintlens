@@ -37,6 +37,7 @@ export const api = {
   thumbnails: (ids: string[]) => call<Record<string, string>>('history:thumbnails', ids),
   streamClip: (id: string) => call<ClipResult & { timings: string }>('history:stream', id),
   downloadClip: (id: string) => call<ClipResult>('history:download', id),
+  saveEventClip: (id: string, token: string) => call<string | null>('history:save-clip', id, token),
   streamFailed: (message: string) => call<void>('history:stream-failed', message),
   streamStarted: (timings: string, totalMs: number) => call<void>('history:stream-started', timings, totalMs),
   cancelClip: () => call<void>('history:cancel'),

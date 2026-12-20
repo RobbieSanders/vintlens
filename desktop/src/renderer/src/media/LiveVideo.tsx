@@ -23,6 +23,7 @@ export interface LiveVideoProps {
 // cleared whenever camera access ends (lock, sleep, sign-out, window hidden).
 const stills = new Map<string, string>()
 export function clearStills(): void { stills.clear() }
+export function getStill(key: string): string | undefined { return stills.get(key) }
 function rememberStill(key: string, source: HTMLVideoElement | HTMLCanvasElement): void {
   const width = source instanceof HTMLVideoElement ? source.videoWidth : source.width
   const height = source instanceof HTMLVideoElement ? source.videoHeight : source.height

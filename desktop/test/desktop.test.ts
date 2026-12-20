@@ -9,7 +9,10 @@ import { describe, expect, it } from 'vitest'
 import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
 import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsConversion, needsLongProbe, setStreamFixStore, type StreamFix } from '../src/main/media/ffmpeg'
 import { authorization } from '../src/main/media/rtspRelay'
+import { MediaRegistry } from '../src/main/media/registry'
+import { LiveStreamHub } from '../src/main/media/liveStreams'
 import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
+import { clampPan, clampZoom } from '../src/shared/zoom'
 import { sanitize } from '../src/shared/reports'
 
 const md5 = (v: string): string => createHash('md5').update(v).digest('hex')
@@ -169,5 +172,31 @@ describe('window placement helpers', () => {
     expect(choosePopupDisplay([primary, secondary], primary, { x: 2500, y: 400 }, 'Display with cursor')).toEqual(secondary)
     expect(choosePopupDisplay([primary, secondary], primary, { x: 500, y: 400 }, 'Secondary display')).toEqual(secondary)
     expect(choosePopupDisplay([primary], primary, { x: 500, y: 400 }, 'Secondary display')).toEqual(primary)
+  })
+})
+
+describe('digital zoom and pan helpers', () => {
+  it('clamps zoom within 1x to 4x and snaps near 1x', () => {
+    expect(clampZoom(0.5)).toBe(1)
+    expect(clampZoom(1.03)).toBe(1)
+    expect(clampZoom(2.25)).toBe(2.25)
+    expect(clampZoom(9)).toBe(4)
+  })
+  it('clamps pan to keep the video filling the stage', () => {
+    expect(clampPan({ x: 50, y: 50 }, 1, 1000, 600)).toEqual({ x: 0, y: 0 })
+    expect(clampPan({ x: 999, y: -999 }, 2, 1000, 600)).toEqual({ x: 500, y: -300 })
+    expect(clampPan({ x: 120, y: -80 }, 2, 1000, 600)).toEqual({ x: 120, y: -80 })
+  })
+})
+
+describe('MediaRegistry virtual DVR manifest', () => {
+  it('serves in-memory playback.m3u8 without touching disk', async () => {
+    const registry = new MediaRegistry(new LiveStreamHub())
+    const playlist = '#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:2.000,\nsegment-00000001.m4s\n'
+    const token = registry.registerDir(join(tmpdir(), 'nonexistent-dvr-dir'), name => name === 'playback.m3u8', 1, 'tok1', name => (name === 'playback.m3u8' ? playlist : null))
+    const res = await registry.handle(new Request(registry.dirUrl(token, 'playback.m3u8')))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/vnd.apple.mpegurl')
+    expect(await res.text()).toBe(playlist)
   })
 })

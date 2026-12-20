@@ -119,6 +119,11 @@ button, input, select { font: inherit; }
 .live-still { pointer-events: none; }
 .caption { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; background: rgba(12, 22, 32, .6); padding: 6px; font-size: 13px; pointer-events: none; }
 .stage { flex: 1; position: relative; background: #000; border-radius: var(--radius); overflow: hidden; min-height: 0; }
+.zoom-layer { position: absolute; inset: 0; transform-origin: center center; will-change: transform; }
+.zoom-badge { position: absolute; top: 12px; right: 12px; z-index: 6; display: flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 13px; font-weight: 600; }
+.zoom-badge span { min-width: 34px; text-align: center; color: var(--accent); }
+.stage.fullscreen.idle .zoom-badge { opacity: 0; pointer-events: none; }
+.stage.fullscreen .zoom-badge { transition: opacity .25s; }
 .stage.floating .controls { position: absolute; left: 12px; right: 12px; bottom: 12px; }
 .controls { padding: 4px; }
 .controls .toolbar > .btn { min-height: 42px; }

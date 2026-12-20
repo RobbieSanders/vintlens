@@ -4,7 +4,7 @@ const INVOKE = new Set([
   'access:entry', 'access:login', 'access:verify', 'access:enroll', 'access:cancel', 'access:unlock', 'access:verify-settings', 'access:change-pin',
   'access:lock', 'access:sign-out', 'access:state', 'access:regrant', 'app:hide', 'app:shown', 'app:version',
   'cameras:refresh', 'stream:open', 'stream:close', 'stream:error', 'dvr:start', 'dvr:status', 'dvr:stop',
-  'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:stream-failed', 'history:stream-started', 'history:cancel',
+  'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',
   'media:remote-status', 'media:release', 'recordings:list', 'recordings:open-folder', 'recordings:play',
   'prefs:get', 'prefs:set', 'prefs:profile', 'prefs:preview-mode', 'prefs:duration', 'prefs:local-camera', 'prefs:local-camera-get', 'prefs:alert-cameras', 'prefs:set-alert-cameras',
   'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'motion:test', 'motion:sample',

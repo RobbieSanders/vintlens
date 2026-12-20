@@ -3,9 +3,12 @@ import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, Spinner } from '../components/ui'
 import { attachHls } from '../media/hls'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
-import { LiveVideo } from '../media/LiveVideo'
+import { useZoomPan } from '../components/useZoomPan'
+import { getStill, LiveVideo } from '../media/LiveVideo'
 import { bool, orderCameras, playbackClock, useApp, wallClock } from '../state'
 import type { CameraView, DvrStatus } from '../../../shared/types'
+
+const LIVE_SYNC_S = 5
 
 interface Props { camera: CameraView; hd: boolean; audio: boolean; dvr: boolean; returnTo: 'grid' | 'list' | 'exit'; fullscreen?: boolean }
 
@@ -53,6 +56,7 @@ export function Single(props: Props): React.JSX.Element {
   useEffect(() => { void api.putDiagnostic('liveTiming', `Opening ${camera.name} · ${props.hd ? 'HD' : 'SD'}`) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const stopDvr = useCallback(() => {
+    if (seekTimer.current) { window.clearTimeout(seekTimer.current); seekTimer.current = null }
     detach.current?.(); detach.current = null
     if (recorderId.current) void api.dvrStop(recorderId.current)
     recorderId.current = null
@@ -104,7 +108,7 @@ export function Single(props: Props): React.JSX.Element {
       if (!detach.current && next.ready && v) {
         setPlayerOpen(true)
         detach.current = attachHls(v, next.playlistUrl, {
-          live: true, liveSyncSeconds: 8,
+          live: true, liveSyncSeconds: LIVE_SYNC_S,
           onError: details => leaveDvr(`DVR playback failed (${details})`),
           onFirstFrame: () => {
             setFirstFrame(true)
@@ -126,27 +130,27 @@ export function Single(props: Props): React.JSX.Element {
     return () => window.clearInterval(timer)
   }, [dvrEnabled, leaveDvr])
 
-  // Timeline geometry (Media3 timeline equivalent).
+  // Timeline geometry (anchored to the live-sync playback edge so scrubbing never snaps backward).
   const v = video.current
   const seekStart = v && v.seekable.length ? v.seekable.start(0) : 0
   const seekEnd = v && v.seekable.length ? v.seekable.end(v.seekable.length - 1) : 0
-  const available = playerOpen ? Math.max(0, (seekEnd - seekStart) * 1000) : 0
+  const liveEnd = Math.max(seekStart, seekEnd - LIVE_SYNC_S)
+  const available = playerOpen ? Math.max(0, (liveEnd - seekStart) * 1000) : 0
   const ready = dvrEnabled && !!status?.ready && available > 0
-  const behind = v && ready ? Math.max(0, (seekEnd - v.currentTime) * 1000) : 0
-  const livePosition = (): number => Math.max(seekStart, seekEnd - 8)
+  const behind = v && ready ? Math.max(0, (liveEnd - v.currentTime) * 1000) : 0
   const windowStart = status?.windowStart ?? 0
 
   const returnToLive = (): void => {
     setQueued(null)
     if (!v || !ready) return
     setFollowLive(true)
-    v.currentTime = livePosition()
+    v.currentTime = liveEnd
     void v.play().catch(() => {})
   }
   const requestReplay = (ms: number): void => {
     if (!v || !ready) return
     setFollowLive(false)
-    v.currentTime = Math.max(seekStart, Math.min(livePosition(), seekEnd - ms / 1000))
+    v.currentTime = Math.max(seekStart + 0.25, Math.min(liveEnd, liveEnd - ms / 1000))
     void v.play().catch(() => {})
   }
   const moveBehind = (delta: number): void => {
@@ -209,6 +213,7 @@ export function Single(props: Props): React.JSX.Element {
     return () => { window.clearTimeout(timer); window.removeEventListener('mousemove', wake); window.removeEventListener('keydown', wake) }
   }, [fullscreen])
 
+  const zp = useZoomPan(stage, `${camera.key}:${dvrEnabled}`)
   const currentVideo = (): HTMLVideoElement | HTMLCanvasElement | null => (dvrEnabled ? video.current : activeFrameSource(stage.current))
   const snapshot = (): void => { void saveSnapshot(currentVideo(), camera.name).then(app.setStatus) }
   const popout = (): void => { api.popout(camera.key, liveHd).catch(e => app.setStatus(message(e))) }
@@ -220,7 +225,9 @@ export function Single(props: Props): React.JSX.Element {
   }
   const wheelAt = useRef(0)
   const onWheel = (e: React.WheelEvent): void => {
-    if (!ready || Math.abs(e.deltaY) < 1) return
+    if (Math.abs(e.deltaY) < 1) return
+    // Mouse wheel zooms live video (or Ctrl+wheel while DVR is active); plain wheel scrubs DVR timeline.
+    if (!ready || e.ctrlKey) { zp.onWheel(e); return }
     const now = performance.now()
     if (now - wheelAt.current < 120) return
     wheelAt.current = now
@@ -228,13 +235,36 @@ export function Single(props: Props): React.JSX.Element {
     moveBehind((e.deltaY > 0 ? 1 : -1) * (e.shiftKey ? 15000 : 5000))
   }
 
+  const toggleQuality = (): void => {
+    if (!hdAvailable) return
+    const next = !liveHd
+    app.rememberQuality(camera, next)
+    app.go({ name: 'single', camera, hd: next, audio: props.audio, dvr: dvrEnabled, returnTo: props.returnTo, fullscreen })
+  }
+  const toggleAudio = (): void => {
+    if (dvrEnabled) { app.setStatus('DVR is muted. Turn DVR off to use live audio.'); setLabel('DVR is muted. Turn DVR off to use live audio.'); return }
+    app.go({ name: 'single', camera, hd: liveHd, audio: !props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
+  }
+
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
       if (document.querySelector('.backdrop')) return
       if (e.key === 'Escape' || e.key === 'BrowserBack') { if (fullscreen) setFullscreen(false); else app.leaveSingle(props.returnTo); return }
-      if (e.key === 'f' || e.key === 'F11') { e.preventDefault(); setFullscreen(v => !v); return }
-      if (!dvrEnabled) return
+      if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); setFullscreen(v => !v); return }
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
+      if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
+      if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
+      if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
+      if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleAudio(); return }
+      if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); toggleQuality(); return }
+      if ((e.key === 'd' || e.key === 'D') && !notificationOnly) { e.preventDefault(); toggleDvr(); return }
+      if ((e.key === 'p' || e.key === 'P') && !notificationOnly) { e.preventDefault(); popout(); return }
+      if (!dvrEnabled) {
+        if (e.key === 'ArrowLeft' && !notificationOnly) { e.preventDefault(); step(-1) }
+        else if (e.key === 'ArrowRight' && !notificationOnly) { e.preventDefault(); step(1) }
+        return
+      }
       if (e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); togglePause() }
       else if (e.key === 'MediaRewind' || e.key === 'j' || (e.key === 'ArrowLeft' && !(e.target instanceof HTMLInputElement))) { e.preventDefault(); moveBehind(e.shiftKey || e.key === 'MediaRewind' ? 30000 : 10000) }
       else if (e.key === 'MediaFastForward' || e.key === 'l' || (e.key === 'ArrowRight' && !(e.target instanceof HTMLInputElement))) { e.preventDefault(); moveBehind(e.shiftKey || e.key === 'MediaFastForward' ? -30000 : -10000) }
@@ -265,12 +295,9 @@ export function Single(props: Props): React.JSX.Element {
       <div className="toolbar">
         <Button disabled={notificationOnly} onClick={() => step(-1)} title="Previous camera"><span onMouseEnter={() => prewarm(-1)}>‹ Prev</span></Button>
         <Button disabled={notificationOnly} onClick={() => step(1)} title="Next camera"><span onMouseEnter={() => prewarm(1)}>Next ›</span></Button>
-        {hdAvailable && <Button onClick={() => { const next = !liveHd; app.rememberQuality(camera, next); app.go({ name: 'single', camera, hd: next, audio: props.audio, dvr: dvrEnabled, returnTo: props.returnTo, fullscreen }) }}>{liveHd ? 'HD' : 'SD'}</Button>}
-        <Button onClick={() => {
-          if (dvrEnabled) { app.setStatus('DVR is muted. Turn DVR off to use live audio.'); setLabel('DVR is muted. Turn DVR off to use live audio.'); return }
-          app.go({ name: 'single', camera, hd: liveHd, audio: !props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
-        }}>{props.audio ? 'Mute' : 'Audio'}</Button>
-        {!notificationOnly && <Button onClick={toggleDvr}>{dvrLabel}</Button>}
+        {hdAvailable && <Button onClick={toggleQuality} title="Toggle HD / SD (H)">{liveHd ? 'HD' : 'SD'}</Button>}
+        <Button onClick={toggleAudio} title="Toggle audio (M)">{props.audio ? 'Mute' : 'Audio'}</Button>
+        {!notificationOnly && <Button onClick={toggleDvr} title="Toggle local DVR (D)">{dvrLabel}</Button>}
         <Button onClick={() => setFullscreen(v => !v)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : '⛶ Full screen'}</Button>
         <Button onClick={() => setOptions(true)}>More</Button>
         <Button onClick={() => app.leaveSingle(props.returnTo)}>{props.returnTo === 'exit' || notificationOnly ? 'Close' : 'Back'}</Button>
@@ -304,23 +331,35 @@ export function Single(props: Props): React.JSX.Element {
 
   const overlay = floating || fullscreen
   const moreOptions = ['Reconnect', 'Save snapshot', ...(notificationOnly ? [] : ['Pop out (always on top)']), ...(ready ? ['Save DVR clip…'] : [])]
+  const dvrStill = dvrEnabled && (!playerOpen || !firstFrame) ? getStill(camera.key) : undefined
   return (
     <div className={`page${fullscreen ? ' fullscreen' : ''}`}>
       {!fullscreen && <Heading title={camera.name} status={app.status || label} />}
-      <div ref={stage} className={`stage${overlay ? ' floating' : ''}${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`} onWheel={onWheel}
-        onDoubleClick={e => { const tag = (e.target as HTMLElement).tagName; if (tag === 'VIDEO' || tag === 'CANVAS') setFullscreen(v => !v) }}
+      <div ref={stage} className={`stage${overlay ? ' floating' : ''}${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`} onWheel={onWheel} onMouseDown={zp.onMouseDown}
+        onDoubleClick={e => { if (zp.consumeDrag()) return; const tag = (e.target as HTMLElement).tagName; if (tag === 'VIDEO' || tag === 'CANVAS') setFullscreen(v => !v) }}
         onContextMenu={e => { e.preventDefault(); setOptions(true) }}>
         {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name} · {app.status || label}</div>}
-        {!dvrEnabled && (
-          <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode}
-            onLabel={text => setLabel(text)}
-            onHdUnavailable={view => app.setAllCameras(app.allCameras.map(c => (c.key === view.key ? view : c)))}
-            onFirstFrame={d => {
-              void api.putDiagnostic('liveTiming', `${d.confirmed ? 'First displayed frame observed' : 'Video output ready (frame timing unavailable)'}: ${Math.round(performance.now() - openedAt.current)} ms · Current connection: ${d.attemptMs} ms · ${d.hd ? 'HD' : 'SD'} · Attempt ${d.attempt + 1} · ${d.attempt === 0 ? 'Low-latency start' : 'Standard start'}${d.source ? ` · ${d.source}` : ''}`)
-            }} />
-        )}
-        <video ref={video} data-dvr="1" className="live-video" muted playsInline style={{ display: dvrEnabled && playerOpen ? 'block' : 'none' }} />
+        <div className="zoom-layer" style={zp.style}>
+          {!dvrEnabled && (
+            <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode}
+              onLabel={text => setLabel(text)}
+              onHdUnavailable={view => app.setAllCameras(app.allCameras.map(c => (c.key === view.key ? view : c)))}
+              onFirstFrame={d => {
+                void api.putDiagnostic('liveTiming', `${d.confirmed ? 'First displayed frame observed' : 'Video output ready (frame timing unavailable)'}: ${Math.round(performance.now() - openedAt.current)} ms · Current connection: ${d.attemptMs} ms · ${d.hd ? 'HD' : 'SD'} · Attempt ${d.attempt + 1} · ${d.attempt === 0 ? 'Low-latency start' : 'Standard start'}${d.source ? ` · ${d.source}` : ''}`)
+              }} />
+          )}
+          <video ref={video} data-dvr="1" className="live-video" muted playsInline style={{ display: dvrEnabled && playerOpen ? 'block' : 'none' }} />
+          {dvrStill && <img className="live-video live-still" alt="" src={dvrStill} style={{ opacity: 0.45 }} />}
+        </div>
         {dvrEnabled && (!playerOpen || !firstFrame) && <div style={{ position: 'absolute', left: 'calc(50% - 18px)', top: 'calc(50% - 18px)' }}><Spinner /></div>}
+        {zp.zoom > 1 && (
+          <div className="zoom-badge glass">
+            <Button className="small" onClick={zp.zoomOut} title="Zoom out (-)">−</Button>
+            <span>{zp.zoom.toFixed(1)}×</span>
+            <Button className="small" onClick={zp.zoomIn} title="Zoom in (+)">+</Button>
+            <Button className="small" onClick={zp.reset} title="Reset zoom (0)">Reset</Button>
+          </div>
+        )}
         {overlay && <div className="controls" style={{ position: 'absolute', left: 12, right: 12, bottom: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>{shift}{bar}</div>}
       </div>
       {!overlay && shift}

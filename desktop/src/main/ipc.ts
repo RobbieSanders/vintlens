@@ -1,6 +1,6 @@
 // IPC surface for renderer windows. Every camera, recording and settings operation is gated
 // by the AccessController; popups get a separate, narrower set of handlers.
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { BrowserWindow, app, clipboard, dialog, ipcMain, shell, webContents, type IpcMainInvokeEvent } from 'electron'
 import { buildSafeReport } from './safeReport'
@@ -305,7 +305,8 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     } catch (e) {
       throw new SafeError(e instanceof Error && e.message === 'Not enough free storage' ? 'Not enough free storage' : 'Could not start local recorder')
     }
-    const token = media.registerDir(recorder.dir, TimeShiftRecorder.servable, event.sender.id)
+    const token = media.registerDir(recorder.dir, TimeShiftRecorder.servable, event.sender.id, undefined,
+      name => (name === 'playback.m3u8' ? recorder.manifestText() || null : null))
     recorders.set(recorder.id, { recorder, token, owner: event.sender.id, camera: camera.key })
     return recorder.id
   })
@@ -397,6 +398,32 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     } catch (e) {
       d.set('clipRequestState', safeError(e))
       throw new SafeError(safeError(e))
+    }
+  })
+  handle('history:save-clip', async (event, id: unknown, token: unknown) => {
+    const history = clipEvent(id)
+    const folder = join(app.getPath('videos'), 'VintLens')
+    mkdirSync(folder, { recursive: true })
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const label = safeName(`${history.camera} ${history.kind}`)
+    const options = { title: 'Save event clip', defaultPath: join(folder, `${label} ${stamp()}.mp4`), filters: [{ name: 'MP4 video', extensions: ['mp4'] }] }
+    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return null
+    access.requireView()
+    const existing = typeof token === 'string' ? files.get(token) : undefined
+    if (existing && statSync(existing.path, { throwIfNoEntry: false })?.isFile()) {
+      copyFileSync(existing.path, result.filePath)
+      return basename(result.filePath)
+    }
+    let temp: string | null = null
+    try {
+      temp = await Recordings.load(vault, history, join(deps.cacheRoot, 'event-clips'), () => access.canView(), () => {}, () => {})
+      copyFileSync(temp, result.filePath)
+      return basename(result.filePath)
+    } catch (e) {
+      throw new SafeError(safeError(e))
+    } finally {
+      if (temp) rmSync(temp, { force: true })
     }
   })
   handle('history:stream-failed', (_e, message: unknown) => { stores.diagnostics.set('clipRequestState', typeof message === 'string' ? message.slice(0, 160) : 'Streaming failed') })

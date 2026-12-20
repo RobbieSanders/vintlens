@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, Spinner } from '../components/ui'
+import { saveSnapshot } from '../components/snapshot'
+import { useZoomPan } from '../components/useZoomPan'
 import { cameraIcon, systemIcon } from '../icons'
 import { bool, display, eventTime, hourMinute, playbackClock, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording } from '../../../shared/types'
@@ -18,6 +20,16 @@ export function Activity(): React.JSX.Element {
   const [error, setError] = useState('')
   const thumbsEnabled = bool(app.prefs.alerts, 'activityThumbnails', true)
   const signature = useRef('')
+  const pageRef = useRef<HTMLDivElement>(null)
+  const inView = useRef(new Set<string>())
+  const attempted = useRef(new Set<string>())
+  const fetching = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -36,26 +48,64 @@ export function Activity(): React.JSX.Element {
     return true
   })
 
-  // Thumbnails for up to eight displayed rows; missing ones are retried when history refreshes.
-  const wanted = thumbsEnabled ? visible.filter(e => e.hasThumbnail).slice(0, 8) : []
-  const wantedKey = wanted.map(e => e.id).join(',')
+  // Lazy-load thumbnails for all scrolled rows in batches of 8 (replaces the old 8-row cap).
+  const drainThumbs = useCallback(() => {
+    if (!thumbsEnabled || fetching.current || !mounted.current) return
+    const batch: string[] = []
+    for (const id of inView.current) {
+      if (attempted.current.has(id)) continue
+      attempted.current.add(id)
+      batch.push(id)
+      if (batch.length >= 8) break
+    }
+    if (!batch.length) return
+    fetching.current = true
+    api.thumbnails(batch).then(result => {
+      if (mounted.current && Object.keys(result).length) setThumbs(t => ({ ...t, ...result }))
+    }, () => {}).finally(() => {
+      fetching.current = false
+      if (mounted.current) drainThumbs()
+    })
+  }, [thumbsEnabled])
+
+  const visibleIdsKey = visible.filter(e => e.hasThumbnail).map(e => e.id).join(',')
   useEffect(() => {
-    if (!wanted.length) return
-    let active = true
-    const missing = wanted.filter(e => !thumbs[e.id]).map(e => e.id)
-    if (!missing.length) return
-    api.thumbnails(missing).then(result => { if (active) setThumbs(t => ({ ...t, ...result })) }, () => {})
-    return () => { active = false }
-  }, [wantedKey, overview?.signature]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!thumbsEnabled || !pageRef.current) return
+    inView.current.clear()
+    const rows = pageRef.current.querySelectorAll<HTMLElement>('[data-thumb-id]')
+    if (!rows.length) return
+    if (typeof IntersectionObserver === 'undefined') {
+      rows.forEach(r => { const id = r.dataset.thumbId; if (id) inView.current.add(id) })
+      drainThumbs()
+      return
+    }
+    const observer = new IntersectionObserver(entries => {
+      let added = false
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.thumbId
+        if (!id || !entry.isIntersecting) continue
+        inView.current.add(id)
+        observer.unobserve(entry.target)
+        added = true
+      }
+      if (added) drainThumbs()
+    }, { root: pageRef.current, rootMargin: '240px 0px' })
+    rows.forEach(r => observer.observe(r))
+    return () => observer.disconnect()
+  }, [thumbsEnabled, visibleIdsKey, overview?.signature, drainThumbs])
+
   useEffect(() => {
-    if (overview && signature.current && signature.current !== overview.signature) setThumbs({})
+    if (overview && signature.current && signature.current !== overview.signature) {
+      attempted.current.clear()
+      setThumbs({})
+    }
     if (overview) signature.current = overview.signature
   }, [overview])
 
   const summary = overview ? `${overview.arm} · History as of ${hourMinute(app.overviewAt)} · Auto refresh: 60s` : 'Loading activity…'
   const target = (event: HistoryView) => app.allCameras.find(c => c.key === `${event.panel}:${event.device}`)
   return (
-    <div className="page scroll">
+    <div className="page scroll" ref={pageRef}>
       <Heading title="Recent activity" status={error || summary} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }) }} />
       <div className="toolbar">
         <Button onClick={() => setDialog('type')}>{filters.type}</Button>
@@ -75,7 +125,7 @@ export function Activity(): React.JSX.Element {
         const sub = (event.system ? '' : camera ? `${camera.name}  ·  ` : event.camera ? `${event.camera} (unavailable)  ·  ` : 'Unknown camera  ·  ')
           + eventTime(event.time) + (!event.system && !event.playable ? '  ·  Recording unavailable' : '')
         return (
-          <div key={event.id} className={`event${event.playable ? ' playable' : ''}`} tabIndex={event.playable ? 0 : -1} role={event.playable ? 'button' : undefined}
+          <div key={event.id} data-thumb-id={event.hasThumbnail ? event.id : undefined} className={`event${event.playable ? ' playable' : ''}`} tabIndex={event.playable ? 0 : -1} role={event.playable ? 'button' : undefined}
             aria-label={event.playable ? `${event.kind} ${camera?.name ?? ''} ${eventTime(event.time)} Play recording` : undefined}
             onClick={() => event.playable && app.go({ name: 'event', event, download: false })}
             onKeyDown={e => { if (e.key === 'Enter' && event.playable) app.go({ name: 'event', event, download: false }) }}>
@@ -154,13 +204,31 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
 export function Recorded(props: { title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; timings: string; began: number }): React.JSX.Element {
   const app = useApp()
   const video = useRef<HTMLVideoElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
   const [, setTick] = useState(0)
   const [muted, setMuted] = useState(true)
   const [speed, setSpeed] = useState(1)
   const [problem, setProblem] = useState('')
   const [ended, setEnded] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [idle, setIdle] = useState(false)
+  const [saving, setSaving] = useState(false)
   const rendered = useRef(false)
+  const zp = useZoomPan(stage, props.token)
   const back = (): void => app.go(props.event ? { name: 'activity' } : { name: 'recordings' })
+
+  useEffect(() => {
+    if (fullscreen) void api.fullscreen(true)
+    return () => { if (fullscreen) void api.fullscreen(false) }
+  }, [fullscreen])
+  useEffect(() => {
+    if (!fullscreen) { setIdle(false); return }
+    let timer = window.setTimeout(() => setIdle(true), 3000)
+    const wake = (): void => { setIdle(false); window.clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), 3000) }
+    window.addEventListener('mousemove', wake)
+    window.addEventListener('keydown', wake)
+    return () => { window.clearTimeout(timer); window.removeEventListener('mousemove', wake); window.removeEventListener('keydown', wake) }
+  }, [fullscreen])
 
   useEffect(() => {
     const v = video.current!
@@ -204,9 +272,25 @@ export function Recorded(props: { title: string; detail: string; url: string; to
     if (!v.paused && !v.ended) v.pause()
     else { if (v.ended || (duration > 0 && current >= duration - 500)) v.currentTime = 0; void v.play() }
   }
+  const snapshot = (): void => { void saveSnapshot(video.current, props.event?.camera ?? props.title).then(app.setStatus) }
+  const saveClip = (): void => {
+    if (!props.event || saving) return
+    setSaving(true)
+    app.setStatus('Saving event clip…')
+    api.saveEventClip(props.event.id, props.token)
+      .then(name => app.setStatus(name ? `Clip saved: ${name}` : 'Clip not saved.'), e => app.setStatus(message(e)))
+      .finally(() => setSaving(false))
+  }
+
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') back()
+      if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
+      if (e.key === 'Escape') { if (fullscreen) setFullscreen(false); else back() }
+      else if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); setFullscreen(f => !f) }
+      else if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn() }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut() }
+      else if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset() }
+      else if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot() }
       else if (e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); toggle() }
       else if (e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'MediaRewind') { e.preventDefault(); seek(-10000) }
       else if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'MediaFastForward') { e.preventDefault(); seek(10000) }
@@ -219,11 +303,9 @@ export function Recorded(props: { title: string; detail: string; url: string; to
     : ended ? 'Recording complete'
     : `${props.event ? `${wallClock(props.event.time + current)} (approx.)` : 'RECORDED'} · ${playbackClock(current)} / ${duration > 0 ? playbackClock(duration) : '—'}`
 
-  return (
-    <div className="page">
-      <Heading title={props.title} status={problem && props.streaming ? problem : props.detail} back={{ label: 'Back', onClick: back }} />
-      <div className="player"><video ref={video} playsInline /></div>
-      <div className="status">{position}</div>
+  const controls = (
+    <div className={fullscreen ? 'controls glass' : 'stack'}>
+      <div className="status">{app.status || position}</div>
       <input type="range" min={0} max={Math.max(1, Math.round(duration))} step={1000} value={Math.round(current)} disabled={!ready || duration <= 0}
         aria-label="Recording timeline" onChange={e => { if (v) v.currentTime = Number(e.target.value) / 1000 }} />
       <div className="toolbar">
@@ -233,8 +315,35 @@ export function Recorded(props: { title: string; detail: string; url: string; to
         <Button disabled={!ready || duration <= 0} onClick={() => seek(10000)} title="Forward 10 seconds">10s ⟳</Button>
         <Button disabled={!ready} onClick={() => { if (v) { v.muted = !muted; setMuted(!muted) } }}>{muted ? 'Audio off' : 'Audio on'}</Button>
         <Button disabled={!ready} onClick={() => { const next = speed === 1 ? 2 : speed === 2 ? 4 : 1; if (v) v.playbackRate = next; setSpeed(next) }}>{speed}x</Button>
+        <Button disabled={!ready} onClick={snapshot} title="Save snapshot (S)">📷 Snapshot</Button>
+        {props.event && <Button disabled={saving} onClick={saveClip} title="Download this event recording as MP4">{saving ? 'Saving…' : '⬇ Save clip'}</Button>}
+        <Button onClick={() => setFullscreen(f => !f)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : '⛶ Full screen'}</Button>
         <Button onClick={() => goLive(app, props.event)}>{props.event ? 'Go live' : 'Cameras'}</Button>
       </div>
+    </div>
+  )
+
+  return (
+    <div className={`page${fullscreen ? ' fullscreen' : ''}`}>
+      {!fullscreen && <Heading title={props.title} status={problem && props.streaming ? problem : props.detail} back={{ label: 'Back', onClick: back }} />}
+      <div ref={stage} className={`player stage${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`}
+        onWheel={e => { zp.onWheel(e) }} onMouseDown={zp.onMouseDown}
+        onDoubleClick={e => { if (zp.consumeDrag()) return; if ((e.target as HTMLElement).tagName === 'VIDEO') setFullscreen(f => !f) }}>
+        {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{props.title} · {props.detail}</div>}
+        <div className="zoom-layer" style={zp.style}>
+          <video ref={video} playsInline />
+        </div>
+        {zp.zoom > 1 && (
+          <div className="zoom-badge glass">
+            <Button className="small" onClick={zp.zoomOut} title="Zoom out (-)">−</Button>
+            <span>{zp.zoom.toFixed(1)}×</span>
+            <Button className="small" onClick={zp.zoomIn} title="Zoom in (+)">+</Button>
+            <Button className="small" onClick={zp.reset} title="Reset zoom (0)">Reset</Button>
+          </div>
+        )}
+        {fullscreen && <div className="controls" style={{ position: 'absolute', left: 12, right: 12, bottom: 12 }}>{controls}</div>}
+      </div>
+      {!fullscreen && controls}
     </div>
   )
 }

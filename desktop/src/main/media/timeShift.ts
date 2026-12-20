@@ -110,7 +110,7 @@ export class TimeShiftRecorder {
     this.liveMode = options.live
     this.recordEnabled = options.record
     const retention = [10, 15, 30, 60].includes(options.minutes) ? options.minutes : 5
-    this.maxSegments = options.motion ? 8 : retention * 20
+    this.maxSegments = options.motion ? 8 : retention * 30
     this.retentionMs = options.motion ? 24000 : retention * 60000
     this.maxBytes = (options.motion ? 32 : Math.max(128, retention * 25)) * 1024 * 1024
     const parent = join(options.cacheRoot, options.motion ? 'motion-buffer' : 'timeshift')
@@ -127,8 +127,9 @@ export class TimeShiftRecorder {
       if (options.transcode) args.push(...videoEncoderArgs('record'))
       else args.push('-c:v', 'copy')
       // Relative names with cwd = private buffer dir: FFmpeg writes init.mp4 relative to cwd.
-      args.push('-an', '-f', 'hls', '-hls_time', options.motion ? '2' : '3', '-hls_list_size', String(this.maxSegments),
-        '-hls_flags', 'delete_segments+independent_segments+temp_file', '-hls_delete_threshold', '2',
+      // 2 s segments start DVR quickly; delete_threshold 8 keeps rotated tail segments readable by hls.js.
+      args.push('-an', '-f', 'hls', '-hls_time', '2', '-hls_list_size', String(this.maxSegments),
+        '-hls_flags', 'delete_segments+independent_segments+temp_file', '-hls_delete_threshold', '8',
         '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4',
         '-hls_segment_filename', 'segment-%08d.m4s', 'buffer.m3u8')
     }
@@ -157,8 +158,9 @@ export class TimeShiftRecorder {
   liveFrames(): LiveFrames | null { return this.frames }
   recordingEnabled(): boolean { return this.recordEnabled }
   playlist(): string { return this.playbackIndex }
+  manifestText(): string { return this.published }
   latestSegment(): string | null { return this.latest }
-  ready(): boolean { return !this.closed && this.available >= 10000 }
+  ready(): boolean { return !this.closed && this.available >= 6000 }
   windowStart(): number { return this.windowStartTime }
   availableMs(): number { return this.available }
   completedSegments(): number { return this.completed }
@@ -222,10 +224,14 @@ export class TimeShiftRecorder {
           const manifest = view.manifest(Math.round(first))
           if (!complete) this.status = 'Manifest references incomplete or missing footage'
           if (complete && manifest !== this.published) {
-            const temp = join(this.dir, 'playback.tmp')
-            writeFileSync(temp, manifest)
-            renameSync(temp, this.playbackIndex)
             this.published = manifest
+            // Best-effort disk copy for tools/fallback; live hls.js reads manifestText() from memory
+            // so Windows file locks during rename never stall DVR playback.
+            try {
+              const temp = join(this.dir, 'playback.tmp')
+              writeFileSync(temp, manifest)
+              renameSync(temp, this.playbackIndex)
+            } catch { /* served from memory */ }
             this.available = view.durationMs
             this.completed = view.segments.length
             this.status = 'Completed footage available'
@@ -254,7 +260,8 @@ export class TimeShiftRecorder {
   /** Saves the newest `maxMs` of buffered footage as an MP4 (stream copy, no re-encode). */
   async exportClip(maxMs: number, destination: string): Promise<void> {
     if (this.closed) throw new Error('Recorder stopped')
-    const view = TimeShiftPlaylist.parse(readFileSync(this.playbackIndex, 'utf8'), this.maxSegments)
+    const raw = this.published || readFileSync(this.playbackIndex, 'utf8')
+    const view = TimeShiftPlaylist.parse(raw, this.maxSegments)
     let total = 0, first = view.segments.length
     for (let i = view.segments.length - 1; i >= 0; i--) {
       if (total > 0 && total + view.segments[i].durationMs > maxMs) break
