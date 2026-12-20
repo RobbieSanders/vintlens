@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
 import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, SceneBackground, Tracker, enhance, reject, type Box } from '../src/main/motion/logic'
-import { categoryForCocoClass, decodeYolox, nms } from '../src/main/motion/yolox'
+import { categoryForCocoClass, decodeDfine, decodeYolox, nms } from '../src/main/motion/yolox'
 import { addMaskedBox, boxAllowedByZone, parseZone, serializeZone, zoneSummary } from '../src/shared/zones'
 
 const box = (l: number, t: number, r: number, b: number): Box => ({ left: l, top: t, right: r, bottom: b, confidence: 43 })
@@ -253,6 +253,32 @@ describe('YOLOX-s decoder and multi-class NMS', () => {
     expect(res.candidates.length).toBe(1)
     expect(res.candidates[0].label).toBe('person')
     expect(res.candidates[0].confidence).toBe(83)
+  })
+  it('decodes D-FINE transformer logits/boxes, respects 80-class argmax, and converts cxcywh', () => {
+    const logits = new Float32Array(3 * 80).fill(-8)
+    const boxes = new Float32Array(3 * 4)
+    // Query 0: TV (class 62 = +2.5 -> 92%) beats person (class 0 = +0.5 -> 62%) -> rejected
+    logits[0 * 80 + 0] = 0.5
+    logits[0 * 80 + 62] = 2.5
+    boxes.set([0.85, 0.5, 0.2, 0.5], 0)
+    // Query 1: Genuine person (class 0 = +2.0 -> 88%) at center [0.5, 0.5], size [0.2, 0.4]
+    logits[1 * 80 + 0] = 2.0
+    boxes.set([0.5, 0.5, 0.2, 0.4], 4)
+    // Query 2: Dog (class 16 = +1.8 -> 86%)
+    logits[2 * 80 + 16] = 1.8
+    boxes.set([0.2, 0.7, 0.1, 0.2], 8)
+
+    const personOnly = decodeDfine(logits, boxes, 0.6, new Set(['person']))
+    expect(personOnly.candidates).toHaveLength(1)
+    expect(personOnly.candidates[0].label).toBe('person')
+    expect(personOnly.candidates[0].confidence).toBe(88)
+    expect(personOnly.candidates[0].left).toBeCloseTo(0.4, 3)
+    expect(personOnly.candidates[0].top).toBeCloseTo(0.3, 3)
+    expect(personOnly.candidates[0].right).toBeCloseTo(0.6, 3)
+    expect(personOnly.candidates[0].bottom).toBeCloseTo(0.7, 3)
+
+    const withAnimals = decodeDfine(logits, boxes, 0.6, new Set(['person', 'animal']))
+    expect(withAnimals.candidates.map(b => b.label).sort()).toEqual(['animal', 'person'])
   })
   it('allows wide aspect ratio for vehicles while rejecting wide person false positives', () => {
     const wide = { left: 0.2, top: 0.4, right: 0.6, bottom: 0.65, confidence: 80 }

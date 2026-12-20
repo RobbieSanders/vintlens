@@ -21,7 +21,7 @@ export type AiModelTier = 'fast' | 'accurate'
 
 export function modelPath(tier: AiModelTier = 'fast'): string {
   const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
-  return join(base, 'models', tier === 'accurate' ? 'yolox_m.onnx' : 'yolox_s.onnx')
+  return join(base, 'models', tier === 'accurate' ? 'dfine_m.onnx' : 'yolox_s.onnx')
 }
 
 export function hasAccurateModel(): boolean {

@@ -18,7 +18,7 @@ const CATEGORIES = [
   { id: 'Playback', icon: '▶', subtitle: 'Live streaming, local DVR rewind buffer and video compatibility' },
   { id: 'Security', icon: '🔒', subtitle: 'PIN prompt schedule, idle lock and wake protection' },
   { id: 'Notifications', icon: '🔔', subtitle: 'Master alert switch, Vivint cloud events, armed modes and quiet hours' },
-  { id: 'AI camera settings', icon: '🎯', subtitle: 'Offline YOLOX-s AI on this PC — detection zones, object types and live test (separate from Vivint app settings)' },
+  { id: 'AI camera settings', icon: '🎯', subtitle: 'Offline Local AI on this PC — D-FINE-M / YOLOX-s, detection zones, object types and live test (separate from Vivint)' },
   { id: 'Popups', icon: '🪟', subtitle: 'Always-on-top alert window position, monitor, preview and tests' },
   { id: 'Diagnostics', icon: '🛠', subtitle: 'Safe bug reports, live status and advanced troubleshooting' },
   { id: 'Account', icon: '👤', subtitle: 'Vivint session renewal, automatic updates and license notices' }

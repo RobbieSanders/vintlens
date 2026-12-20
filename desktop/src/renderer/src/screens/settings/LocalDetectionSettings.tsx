@@ -112,7 +112,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     const v = field === 'aiDetectVehicle' ? next : camBool(key, 'aiDetectVehicle', false)
     const an = field === 'aiDetectAnimal' ? next : camBool(key, 'aiDetectAnimal', false)
     if (!p && !v && !an) {
-      app.setStatus('Keep at least one detection type enabled for YOLOX-s AI.')
+      app.setStatus('Keep at least one detection type enabled for Local AI.')
       return
     }
     kit.set('alerts', field + ':' + key, next)
@@ -136,15 +136,16 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const modelMode = str(a, 'aiModelMode', 'Auto')
   const gpuMode = Object.prototype.hasOwnProperty.call(a, 'aiGpuMode') ? str(a, 'aiGpuMode', 'Auto') : (bool(a, 'aiGpu', false) ? 'On' : 'Auto')
   const clipSec = num(a, 'localClipSeconds', 10)
-  const autoModelName = hardware?.recommendedModel === 'accurate' ? 'Accurate (YOLOX-m)' : 'Fast (YOLOX-s)'
-  const modelDisplay = modelMode === 'Accurate' ? 'Accurate (YOLOX-m)' : modelMode === 'Fast' ? 'Fast (YOLOX-s)' : `Auto (${hardware ? autoModelName : 'detecting…'})`
+  const autoModelName = hardware?.recommendedModel === 'accurate' ? 'Accurate (D-FINE-M)' : 'Fast (YOLOX-s)'
+  const activeAiName = modelMode === 'Accurate' || (modelMode === 'Auto' && hardware?.recommendedModel === 'accurate') ? 'D-FINE-M AI' : 'YOLOX-s AI'
+  const modelDisplay = modelMode === 'Accurate' ? 'Accurate (D-FINE-M)' : modelMode === 'Fast' ? 'Fast (YOLOX-s)' : `Auto (${hardware ? autoModelName : 'detecting…'})`
   const gpuDisplay = gpuMode === 'On' ? 'On (DirectML)' : gpuMode === 'Off' ? 'Off (CPU only)' : `Auto (${hardware ? (hardware.recommendedGpu ? 'GPU DirectML' : 'CPU') : 'detecting…'})`
 
   return <>
     <SettingsCard>
       <Section>Cameras & local AI status (this PC only)</Section>
-      {kit.toggle('Enable local YOLOX-s AI & motion detection', 'localDetectionEnabled', true)}
-      <Hint>These settings and zones control VintLens’s offline YOLOX-s AI on this PC — they do not modify your Vivint app settings. Click any camera below to tune its individual sensitivity, objects, night IR, schedule, and zone.</Hint>
+      {kit.toggle('Enable local AI & motion detection', 'localDetectionEnabled', true)}
+      <Hint>These settings and zones control VintLens’s offline Local AI ({activeAiName}) on this PC — they do not modify your Vivint app settings. Click any camera below to tune its individual sensitivity, objects, night IR, schedule, and zone.</Hint>
       {ordered.map(cam => {
         const active = selectedKeys.includes(cam.key)
         const selected = currentCam?.key === cam.key
@@ -196,9 +197,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         )}
         <SettingRow title="Detection zone (this PC only)" subtitle="Draw green active areas or red masked areas (e.g. parked cars)."
           value={zoneSummary(zoneFor(ck))} onClick={() => setZoneCamera({ key: ck, name: currentCam.name })} />
-        <SettingRow title="Detection mode" subtitle="YOLOX-s (640×360 offline AI) recognizes objects accurately; Basic motion detects pixel changes."
-          value={ai ? 'YOLOX-s AI' : 'Basic motion'}
-          onClick={() => kit.ask({ title: `${currentCam.name} · Detection mode`, options: ['YOLOX-s AI', 'Basic motion'], selected: ai ? 'YOLOX-s AI' : 'Basic motion',
+        <SettingRow title="Detection mode" subtitle={`${activeAiName} (640×360 offline AI) recognizes objects accurately; Basic motion detects pixel changes.`}
+          value={ai ? activeAiName : 'Basic motion'}
+          onClick={() => kit.ask({ title: `${currentCam.name} · Detection mode`, options: [activeAiName, 'Basic motion'], selected: ai ? activeAiName : 'Basic motion',
             apply: v => kit.set('alerts', 'localDetectionMode:' + ck, v === 'Basic motion' ? 'Basic motion' : 'AI person') })} />
         {ai && <>
           <Toggle label="Detect people" checked={camBool(ck, 'aiDetectPerson', true)} onChange={v => toggleObjectClass(ck, 'aiDetectPerson', v)} />
@@ -217,7 +218,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <Toggle label="Ignore static objects (TVs, furniture, parked cars)" checked={camBool(ck, 'aiIgnoreStatic', true)} onChange={v => kit.set('alerts', 'aiIgnoreStatic:' + ck, v)} />
           <Toggle label="Automatic night vision enhancement" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)} />
           <SettingRow title="Camera stream quality"
-            subtitle={camHasHd ? 'SD uses less CPU; HD gives YOLOX-s sharper edges for distant or dark objects.' : 'HD is not available on this camera; SD is used automatically.'}
+            subtitle={camHasHd ? `SD uses less CPU; HD gives ${activeAiName} sharper edges for distant or dark objects.` : 'HD is not available on this camera; SD is used automatically.'}
             value={camHasHd ? quality : 'SD only'}
             disabled={!camHasHd}
             onClick={() => kit.ask({ title: `${currentCam.name} · Camera stream quality`, options: ['SD', 'HD'], selected: quality,
@@ -247,7 +248,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             selected: alwaysAlert ? 'Always (even when Disarmed)' : 'Match Vivint alarm modes',
             apply: (_v, i) => kit.set('alerts', 'localAlwaysAlert:' + ck, i === 1) })} />
         <div className="action-row">
-          <Button primary onClick={() => setMotionTest(true)}>Live YOLOX test · {currentCam.name}</Button>
+          <Button primary onClick={() => setMotionTest(true)}>Live AI test · {currentCam.name}</Button>
           {ordered.length > 1 && (
             <Button disabled={copying} onClick={() => void copySettingsToAll()}>Copy settings to all AI cameras</Button>
           )}
@@ -265,17 +266,17 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           </div>
         )}
         <SettingRow title="AI detection model"
-          subtitle="Auto picks the best model for your PC and steps down automatically if inference slows down. Accurate (YOLOX-m) cuts false alerts; Fast (YOLOX-s) uses the least CPU."
+          subtitle="Auto picks the best model for your PC and steps down automatically if inference slows down. Accurate (D-FINE-M Transformer · 55.1 mAP) understands whole-room context to eliminate false alerts; Fast (YOLOX-s) uses the least CPU."
           value={modelDisplay}
           onClick={() => kit.ask({
             title: 'AI detection model',
             options: [
               `Auto — Recommended (${hardware ? autoModelName : 'matches your PC'})`,
-              'Accurate (YOLOX-m · best accuracy, heavier)',
+              'Accurate (D-FINE-M Transformer · best accuracy)',
               'Fast (YOLOX-s · lightest CPU usage)'
             ],
             selected: modelMode === 'Accurate'
-              ? 'Accurate (YOLOX-m · best accuracy, heavier)'
+              ? 'Accurate (D-FINE-M Transformer · best accuracy)'
               : modelMode === 'Fast'
                 ? 'Fast (YOLOX-s · lightest CPU usage)'
                 : `Auto — Recommended (${hardware ? autoModelName : 'matches your PC'})`,
@@ -334,7 +335,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <Button onClick={() => setEngine(true)}>Engine diagnostics</Button>
           <Button onClick={() => setClearArchive(true)}>Clear local AI archive</Button>
         </div>
-        <Hint>Local AI automatically follows Quiet hours, Snooze and Do Not Disturb under Notifications, and shares one YOLOX-s worker across up to 6 cameras.</Hint>
+        <Hint>Local AI automatically follows Quiet hours, Snooze and Do Not Disturb under Notifications, and shares one AI worker across up to 6 cameras.</Hint>
       </SettingsCard>
     )}
 

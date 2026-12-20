@@ -84,7 +84,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
             ) : undefined} />
         ))}
         {cameras?.length === 0 && <Hint>No cameras found. Refresh cameras from Settings first.</Hint>}
-        <Hint>Optional: click Edit AI zone to draw active or masked areas for VintLens’s local YOLOX-s AI (does not change Vivint app settings). You can also edit zones later under AI camera settings.</Hint>
+        <Hint>Optional: click Edit AI zone to draw active or masked areas for VintLens’s local AI (does not change Vivint app settings). You can also edit zones later under AI camera settings.</Hint>
       </>,
       valid: !!cameras && cameras.some(c => c.enabled)
     },
@@ -114,7 +114,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         <Option selected={style === 'popup'} label="Popup without video" description="The same popup with just the event, camera and alarm mode." onClick={() => setStyle('popup')} />
         <Option selected={style === 'windows'} label="Windows notification" description="A standard Windows notification in the corner of the screen." onClick={() => setStyle('windows')} />
         <Section>Speed & local AI (optional)</Section>
-        <Toggle label="Fast local YOLOX-s AI alerts (recommended)" checked={useLocalAi} onChange={setUseLocalAi} />
+        <Toggle label="Fast local AI alerts (recommended)" checked={useLocalAi} onChange={setUseLocalAi} />
         <Hint>Runs offline on your PC for ~1 s popups (including indoor cameras Vivint doesn’t alert on) and suppresses duplicate Vivint popups. Tune object types and zones anytime in AI camera settings.</Hint>
         <Toggle label="Instant Vivint doorbell alerts" checked={instant} onChange={setInstant} />
         <Hint>Doorbell button presses arrive in about a second over Vivint’s real-time feed.</Hint>

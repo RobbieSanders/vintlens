@@ -106,9 +106,9 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
       </SettingsCard>
       <SettingsCard>
         <Section>Local AI detection zones (this PC only)</Section>
-        <Hint>Draw active or masked areas for VintLens’s local YOLOX-s AI. These zones do not change your Vivint app settings.</Hint>
+        <Hint>Draw active or masked areas for VintLens’s local AI. These zones do not change your Vivint app settings.</Hint>
         {(cams ?? []).filter(c => c.enabled).map(c => (
-          <SettingRow key={c.key} title={c.name} subtitle="Local YOLOX-s AI zone (separate from Vivint)" value={zoneSummary(zoneFor(c.key))}
+          <SettingRow key={c.key} title={c.name} subtitle="Local AI zone (separate from Vivint)" value={zoneSummary(zoneFor(c.key))}
             onClick={() => setZoneCamera({ key: c.key, name: c.name })} />
         ))}
         <div className="action-row">

@@ -29,7 +29,7 @@ export interface MotionContext {
   foregroundAllowed(): boolean
   testActive(): boolean
   transcode(): boolean
-  /** Shared YOLOX worker across monitored cameras so multi-camera AI uses one ONNX process. */
+  /** Shared AI worker across monitored cameras so multi-camera AI uses one ONNX process. */
   acquireAi?(): PersonDetector
   releaseAi?(): void
   /** Detected PC hardware profile for Auto model & DirectML GPU selection. */
@@ -289,7 +289,7 @@ export class LocalMotionMonitor {
     if (personMode && !this.ai) {
       try {
         this.ai = this.ctx.acquireAi ? this.ctx.acquireAi() : new PersonDetector()
-        this.d.set('personRuntimeStatus', 'Isolated YOLOX-s engine connected; awaiting inference')
+        this.d.set('personRuntimeStatus', 'Isolated Local AI engine connected; awaiting inference')
       } catch (e) { this.fallbackAi(e); return null }
     }
     if (!this.recorder) {
@@ -461,7 +461,7 @@ export class LocalMotionMonitor {
             aiNightState52: `${result.nightState} · ${framing}`
           })
           if (!this.ctx.visible()) this.decision(confirmed ? `${labelName} confirmed` : `${result.validation} · ${this.tracking.streak()}/${required}`)
-          const modelLabel = result.model === 'accurate' ? 'YOLOX-m' : 'YOLOX-s'
+          const modelLabel = result.model === 'accurate' ? 'D-FINE-M' : 'YOLOX-s'
           this.d.set('personRuntimeStatus', `${modelLabel} AI (${result.provider === 'dml' ? 'GPU DirectML' : 'CPU'}) · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms${this.accurateSlowFallback ? ' · Auto stepped down to Fast' : ''}`)
           inference = result.elapsedMs
           this.lastInferenceMs = inference

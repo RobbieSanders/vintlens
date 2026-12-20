@@ -336,7 +336,7 @@ export function Activity(): React.JSX.Element {
           )
         })}
       </> : <>
-        <div className="hint">Local YOLOX-s AI detections captured on this PC (including vehicles, animals and indoor cameras). Automatically pruned to your storage cap and cleared on sign-out.</div>
+        <div className="hint">Local AI detections captured on this PC (including vehicles, animals and indoor cameras). Automatically pruned to your storage cap and cleared on sign-out.</div>
         {localItems.length === 0 && <div className="hint">No local AI events saved yet. Enable Local AI in Settings › AI camera settings.</div>}
         {localItems.length > 0 && visibleLocal.length === 0 && <div className="hint">No matching local AI events.</div>}
         {visibleLocal.map((item, idx) => (

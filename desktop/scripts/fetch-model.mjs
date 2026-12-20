@@ -1,6 +1,6 @@
 // Downloads the offline AI object-detection models at install time:
 // - Megvii YOLOX-s (Fast · Apache-2.0, COCO 80-class, 640x640, 40.5 mAP, ~34 MiB)
-// - Megvii YOLOX-m (Accurate · Apache-2.0, COCO 80-class, 640x640, 46.9 mAP, ~97 MiB)
+// - USTC D-FINE-M Objects365->COCO (Accurate Transformer · Apache-2.0, COCO 80-class, 640x640, 55.1 mAP, ~75 MiB)
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const modelsDir = join(root, 'resources', 'models')
-const legacy = join(modelsDir, 'ssd_mobilenet_v1_12.onnx')
+const legacyFiles = [
+  join(modelsDir, 'ssd_mobilenet_v1_12.onnx'),
+  join(modelsDir, 'yolox_m.onnx')
+]
 
 const MODELS = [
   {
@@ -17,17 +20,15 @@ const MODELS = [
     url: 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx',
     minBytes: 20_000_000,
     maxBytes: 60_000_000,
-    shaEnv: 'VINTLENS_MODEL_SHA256',
-    required: true
+    shaEnv: 'VINTLENS_MODEL_SHA256'
   },
   {
-    name: 'YOLOX-m (Accurate)',
-    file: join(modelsDir, 'yolox_m.onnx'),
-    url: 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_m.onnx',
-    minBytes: 70_000_000,
-    maxBytes: 140_000_000,
-    shaEnv: 'VINTLENS_MODEL_M_SHA256',
-    required: false
+    name: 'D-FINE-M Transformer (Accurate)',
+    file: join(modelsDir, 'dfine_m.onnx'),
+    url: 'https://huggingface.co/onnx-community/dfine_m_obj2coco-ONNX/resolve/main/onnx/model.onnx',
+    minBytes: 60_000_000,
+    maxBytes: 110_000_000,
+    shaEnv: 'VINTLENS_MODEL_DFINE_SHA256'
   }
 ]
 
@@ -40,8 +41,8 @@ function valid(bytes, spec) {
   return null
 }
 
-// Clean up legacy SSD MobileNet v1 model so packaged installers only bundle YOLOX.
-if (existsSync(legacy)) rmSync(legacy, { force: true })
+// Clean up legacy models so packaged installers only bundle YOLOX-s and D-FINE-M.
+for (const old of legacyFiles) if (existsSync(old)) rmSync(old, { force: true })
 mkdirSync(modelsDir, { recursive: true })
 
 for (const spec of MODELS) {

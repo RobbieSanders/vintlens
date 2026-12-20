@@ -42,7 +42,7 @@ export function EngineDiagnostics(props: { onClose: () => void }): React.JSX.Ele
 export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?: string; onClose: () => void }): React.JSX.Element {
   const app = useApp()
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [details, setDetails] = useState('Starting YOLOX-s frame analysis…')
+  const [details, setDetails] = useState('Starting Local AI frame analysis…')
   const [score, setScore] = useState(0)
   const [error, setError] = useState('')
   const modeRaw = str(app.prefs.alerts, 'localDetectionMode:' + props.cameraKey, '') || str(app.prefs.alerts, 'localDetectionMode', 'AI person')
@@ -64,7 +64,7 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
         const counts = { person: 0, vehicle: 0, animal: 0 }
         for (const b of sample?.boxes ?? []) counts[b.label ?? 'person']++
         setDetails(`${v(d, 'localMotion', 'Starting')}\nEngine: ${v(d, 'liveEngine54', 'Not started')}${live ? ` · Frame age: ${n(d, 'liveFrameAge54')} ms` : ''} · Zone: ${zoneSummary(props.zoneRaw)}`
-          + `\nMode: ${ai ? 'YOLOX-s AI (640×360)' : 'Basic motion'} · ${ai ? 'Confidence' : 'Movement'}: ${n(d, prefix + 'Score')}% / ${n(d, prefix + 'Threshold')}%`
+          + `\nMode: ${ai ? 'Local AI (640×360)' : 'Basic motion'} · ${ai ? 'Confidence' : 'Movement'}: ${n(d, prefix + 'Score')}% / ${n(d, prefix + 'Threshold')}%`
           + `\nFrames: ${n(d, 'motionFrames')} · Unique: ${n(d, 'motionUniqueFrames')} · Inference: ${n(d, 'personInferenceMs')} ms`
           + (ai ? `\nVisible now: ${counts.person} person, ${counts.vehicle} vehicle, ${counts.animal} animal · Peak: ${n(d, prefix + 'Peak')}%` : `\nMovement peak: ${n(d, prefix + 'Peak')}%`)
           + `\nLast frame: ${last === 0 ? 'None' : display(last)} · Last detection: ${movement === 0 ? 'None' : display(movement)}`
@@ -91,7 +91,7 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Dialog title={`Live YOLOX test · ${props.camera}`} onClose={props.onClose} wide>
+    <Dialog title={`Live AI test · ${props.camera}`} onClose={props.onClose} wide>
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
       <canvas ref={canvas} className="sample" width={640} height={360} aria-label="Latest locally analyzed camera sample with detection boxes" />
       <div className="meter"><div style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>

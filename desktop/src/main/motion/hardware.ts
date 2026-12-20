@@ -1,4 +1,4 @@
-// System hardware detection for smart Auto AI model (YOLOX-m vs YOLOX-s) and DirectML GPU selection.
+// System hardware detection for smart Auto AI model (D-FINE-M Transformer vs YOLOX-s) and DirectML GPU selection.
 import { cpus, totalmem } from 'node:os'
 import type { AiHardwareProfile } from '../../shared/types'
 
@@ -64,7 +64,7 @@ export function pickGpu(devices: GpuDeviceHint[], glRenderer = ''): { name: stri
   return { name: best.name, capable: best.capable }
 }
 
-/** Pure hardware classifier: selects Accurate (YOLOX-m) vs Fast (YOLOX-s) and DirectML GPU. */
+/** Pure hardware classifier: selects Accurate (D-FINE-M Transformer) vs Fast (YOLOX-s) and DirectML GPU. */
 export function classifyAiHardware(input: HardwareInput): AiHardwareProfile {
   const cpuModel = (input.cpuModel || 'CPU').replace(/\s+/g, ' ').trim().slice(0, 64)
   const cpuThreads = Math.max(1, Math.round(input.cpuThreads || 1))
@@ -78,11 +78,11 @@ export function classifyAiHardware(input: HardwareInput): AiHardwareProfile {
   if (input.hasAccurateModel && gpu.capable && totalRamGb >= 6) {
     recommendedModel = 'accurate'
     recommendedGpu = true
-    reason = `Capable GPU (${gpu.name}) detected — Accurate (YOLOX-m) with DirectML GPU gives the fewest false alerts and lowest CPU load.`
+    reason = `Capable GPU (${gpu.name}) detected — Accurate (D-FINE-M Transformer) with DirectML GPU gives the fewest false alerts and lowest CPU load.`
   } else if (input.hasAccurateModel && cpuThreads >= 8 && totalRamGb >= 8) {
     recommendedModel = 'accurate'
     recommendedGpu = false
-    reason = `${cpuThreads}-thread CPU & ${Math.round(totalRamGb)} GB RAM detected — Accurate (YOLOX-m) runs smoothly with motion-gated AI.`
+    reason = `${cpuThreads}-thread CPU & ${Math.round(totalRamGb)} GB RAM detected — Accurate (D-FINE-M Transformer) runs smoothly with motion-gated AI.`
   } else if (!input.hasAccurateModel) {
     recommendedModel = 'fast'
     recommendedGpu = gpu.capable && totalRamGb >= 6

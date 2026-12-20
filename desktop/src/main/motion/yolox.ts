@@ -98,6 +98,51 @@ export function decodeYolox(
   return { candidates, peak }
 }
 
+/**
+ * Decodes D-FINE / RT-DETRv2 transformer outputs (`logits: [1, 300, 80]`, `pred_boxes: [1, 300, 4]`
+ * in normalized `[cx, cy, w, h]`). Runs argmax across all 80 COCO classes first so non-security
+ * classes (tvmonitor, chair, couch, potted plant, etc.) never report as a person.
+ */
+export function decodeDfine(
+  logits: Float32Array,
+  boxes: Float32Array,
+  threshold: number,
+  enabled: ReadonlySet<DetectionLabel>
+): { candidates: DetectedBox[]; peak: number } {
+  const candidates: DetectedBox[] = []
+  let peak = 0
+  if (!enabled.size) return { candidates, peak }
+  const queries = Math.min(Math.floor(logits.length / NUM_CLASSES), Math.floor(boxes.length / 4))
+  for (let q = 0; q < queries; q++) {
+    const lBase = q * NUM_CLASSES
+    let bestClass = -1
+    let bestLogit = -Infinity
+    for (let cid = 0; cid < NUM_CLASSES; cid++) {
+      const v = logits[lBase + cid]
+      if (Number.isFinite(v) && v > bestLogit) { bestLogit = v; bestClass = cid }
+    }
+    const bestLabel = bestClass >= 0 ? CLASS_MAP[bestClass] ?? null : null
+    if (!bestLabel || !enabled.has(bestLabel)) continue
+    const score = 1 / (1 + Math.exp(-bestLogit))
+    const pct = Math.max(0, Math.min(100, Math.round(score * 100)))
+    if (pct > peak) peak = pct
+    if (score < threshold) continue
+
+    const bBase = q * 4
+    const cx = boxes[bBase], cy = boxes[bBase + 1], w = boxes[bBase + 2], h = boxes[bBase + 3]
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) continue
+    candidates.push({
+      left: cx - w / 2,
+      top: cy - h / 2,
+      right: cx + w / 2,
+      bottom: cy + h / 2,
+      confidence: pct,
+      label: bestLabel
+    })
+  }
+  return { candidates, peak }
+}
+
 function iou(a: DetectedBox, b: DetectedBox): number {
   const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
   const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))

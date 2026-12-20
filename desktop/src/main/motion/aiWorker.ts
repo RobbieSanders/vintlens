@@ -1,9 +1,10 @@
-// Isolated AI process: ONNX Runtime running Megvii YOLOX-s (640x640, COCO 80-class, Apache-2.0).
-// Receives 640x360 RGB frames and returns validated person/vehicle/animal boxes in frame pixels.
+// Isolated AI process: ONNX Runtime running D-FINE-M Transformer (Accurate, 55.1 mAP, Apache-2.0)
+// or Megvii YOLOX-s (Fast, 40.5 mAP, Apache-2.0). Receives 640x360 RGB frames and returns validated
+// person/vehicle/animal boxes in frame pixels.
 import { cpus } from 'node:os'
 import * as ort from 'onnxruntime-node'
 import { Framing, enhance, reject, type Box } from './logic'
-import { decodeYolox, nms, type DetectionLabel } from './yolox'
+import { decodeDfine, decodeYolox, nms, type DetectedBox, type DetectionLabel } from './yolox'
 
 const INPUT = 640
 const PLANE = INPUT * INPUT
@@ -69,47 +70,92 @@ async function infer(request: Request): Promise<unknown> {
   const started = performance.now()
   const enhanced = enhance(request.pixels, width, height, request.night)
   const pixels = enhanced.pixels
-  const framing = new Framing(width, height, INPUT, INPUT, request.framing === 'Center zoom')
+  const zoom = request.framing === 'Center zoom'
+  const isDfine = model.outputNames.includes('logits') && model.outputNames.includes('pred_boxes')
+  const enabled = new Set<DetectionLabel>(request.classes?.length ? request.classes : ['person'])
 
-  // YOLOX expects NCHW float32 in BGR order (0-255) with 114 letterbox padding.
-  const bBase = 0
-  const gBase = PLANE
-  const rBase = PLANE * 2
-  for (let y = 0; y < INPUT; y++) {
-    const sy = framing.sourceY(y)
-    const y0 = Math.trunc(sy), y1 = Math.min(height - 1, y0 + 1), fy = sy - y0
-    const rowOffset = y * INPUT
-    for (let x = 0; x < INPUT; x++) {
-      const idx = rowOffset + x
-      if (!framing.content(x, y)) {
-        input[bBase + idx] = 114
-        input[gBase + idx] = 114
-        input[rBase + idx] = 114
-        continue
+  let suppressed: DetectedBox[]
+  let peak: number
+  let mapBox: (det: DetectedBox) => Box | null
+
+  if (isDfine) {
+    // D-FINE expects NCHW float32 in RGB order (0..1), direct bilinear resize to 640x640 (no letterbox).
+    const cropW = zoom ? Math.min(width, height) : width
+    const cropX = (width - cropW) / 2
+    const inv255 = 1 / 255
+    const rBase = 0, gBase = PLANE, bBase = PLANE * 2
+    for (let y = 0; y < INPUT; y++) {
+      const sy = Math.max(0, Math.min(height - 1, ((y + 0.5) * height) / INPUT - 0.5))
+      const y0 = Math.trunc(sy), y1 = Math.min(height - 1, y0 + 1), fy = sy - y0
+      const rowOffset = y * INPUT
+      for (let x = 0; x < INPUT; x++) {
+        const sx = Math.max(cropX, Math.min(cropX + cropW - 1, cropX + ((x + 0.5) * cropW) / INPUT - 0.5))
+        const x0 = Math.trunc(sx), x1 = Math.min(width - 1, x0 + 1), fx = sx - x0
+        const p00 = (y0 * width + x0) * 3, p01 = (y0 * width + x1) * 3, p10 = (y1 * width + x0) * 3, p11 = (y1 * width + x1) * 3
+        const idx = rowOffset + x
+        input[rBase + idx] = ((pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy) * inv255
+        input[gBase + idx] = ((pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy) * inv255
+        input[bBase + idx] = ((pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy) * inv255
       }
-      const sx = framing.sourceX(x)
-      const x0 = Math.trunc(sx), x1 = Math.min(width - 1, x0 + 1), fx = sx - x0
-      const p00 = (y0 * width + x0) * 3, p01 = (y0 * width + x1) * 3, p10 = (y1 * width + x0) * 3, p11 = (y1 * width + x1) * 3
-      const r = (pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy
-      const g = (pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy
-      const b = (pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy
-      input[bBase + idx] = b
-      input[gBase + idx] = g
-      input[rBase + idx] = r
+    }
+    const outputs = await model.run({ [model.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, INPUT, INPUT]) })
+    const logits = outputs['logits'].data as Float32Array
+    const predBoxes = outputs['pred_boxes'].data as Float32Array
+    const decoded = decodeDfine(logits, predBoxes, threshold, enabled)
+    peak = decoded.peak
+    suppressed = nms(decoded.candidates, 0.65, 25)
+    mapBox = det => {
+      const l = (cropX + det.left * cropW) / width
+      const r = (cropX + det.right * cropW) / width
+      const t = det.top
+      const b = det.bottom
+      if (r <= l || b <= t) return null
+      return { left: l, top: t, right: r, bottom: b, confidence: det.confidence, label: det.label }
+    }
+  } else {
+    const framing = new Framing(width, height, INPUT, INPUT, zoom)
+    // YOLOX expects NCHW float32 in BGR order (0-255) with 114 letterbox padding.
+    const bBase = 0
+    const gBase = PLANE
+    const rBase = PLANE * 2
+    for (let y = 0; y < INPUT; y++) {
+      const sy = framing.sourceY(y)
+      const y0 = Math.trunc(sy), y1 = Math.min(height - 1, y0 + 1), fy = sy - y0
+      const rowOffset = y * INPUT
+      for (let x = 0; x < INPUT; x++) {
+        const idx = rowOffset + x
+        if (!framing.content(x, y)) {
+          input[bBase + idx] = 114
+          input[gBase + idx] = 114
+          input[rBase + idx] = 114
+          continue
+        }
+        const sx = framing.sourceX(x)
+        const x0 = Math.trunc(sx), x1 = Math.min(width - 1, x0 + 1), fx = sx - x0
+        const p00 = (y0 * width + x0) * 3, p01 = (y0 * width + x1) * 3, p10 = (y1 * width + x0) * 3, p11 = (y1 * width + x1) * 3
+        const r = (pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy
+        const g = (pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy
+        const b = (pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy
+        input[bBase + idx] = b
+        input[gBase + idx] = g
+        input[rBase + idx] = r
+      }
+    }
+    const outputs = await model.run({ [model.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, INPUT, INPUT]) })
+    const raw = outputs[model.outputNames[0]].data as Float32Array
+    const decoded = decodeYolox(raw, INPUT, threshold, enabled)
+    peak = decoded.peak
+    suppressed = nms(decoded.candidates, 0.45, 25)
+    mapBox = det => {
+      const mapped = framing.map(det.left, det.top, det.right, det.bottom, det.confidence)
+      return mapped ? { ...mapped, label: det.label } : null
     }
   }
-
-  const outputs = await model.run({ [model.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, INPUT, INPUT]) })
-  const raw = outputs[model.outputNames[0]].data as Float32Array
-  const enabled = new Set<DetectionLabel>(request.classes?.length ? request.classes : ['person'])
-  const { candidates, peak } = decodeYolox(raw, INPUT, threshold, enabled)
-  const suppressed = nms(candidates, 0.45, 25)
 
   const accepted: Box[] = []
   let rejected = 0, validation = peak > 0 ? 'Below confidence threshold' : 'No object candidate'
   for (const det of suppressed) {
-    const mapped = framing.map(det.left, det.top, det.right, det.bottom, det.confidence)
-    const candidate: Box | null = mapped ? { ...mapped, label: det.label } : null
+    const candidate = mapBox(det)
     const reason = candidate === null ? 'Rejected padding or oversized analysis region' : reject(candidate, request.zone)
     if (reason !== null || candidate === null) { rejected++; validation = reason ?? validation; continue }
     accepted.push({
@@ -125,7 +171,7 @@ async function infer(request: Request): Promise<unknown> {
   return {
     boxes: accepted, peak, rejected, validation, elapsed: Math.round(performance.now() - started),
     provider: activeProvider,
-    model: modelPath.endsWith('yolox_m.onnx') ? 'accurate' : 'fast',
+    model: isDfine ? 'accurate' : 'fast',
     nightState: enhanced.applied ? 'Night enhancement on' : request.night ? 'Standard color input' : 'Night enhancement off'
   }
 }
