@@ -38,6 +38,7 @@ export function Single(props: Props): React.JSX.Element {
   const [fullscreen, setFullscreen] = useState(!!props.fullscreen)
   const [idle, setIdle] = useState(false)
   const [clipDialog, setClipDialog] = useState(false)
+  const [dvrLocalEvents, setDvrLocalEvents] = useState<{ time: number; kind: string }[]>([])
   const stage = useRef<HTMLDivElement>(null)
   const [queued, setQueued] = useState<number | null>(null)
   const video = useRef<HTMLVideoElement>(null)
@@ -85,7 +86,14 @@ export function Single(props: Props): React.JSX.Element {
       if (!active) { void api.dvrStop(id); return }
       recorderId.current = id
     }, e => { if (active) leaveDvr(message(e) === 'Not enough free storage' ? 'Not enough free storage' : 'Could not start local recorder') })
-    return () => { active = false; stopDvr() }
+    const loadMarkers = (): void => {
+      void api.localEvents().then(res => {
+        if (active) setDvrLocalEvents(res.items.filter(e => e.cameraKey === camera.key).map(e => ({ time: e.time, kind: e.kind })))
+      }, () => {})
+    }
+    loadMarkers()
+    const markerTimer = window.setInterval(loadMarkers, 15000)
+    return () => { active = false; window.clearInterval(markerTimer); stopDvr() }
   }, [dvrEnabled]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Recorder health polling (pollShift equivalent).
@@ -310,19 +318,50 @@ export function Single(props: Props): React.JSX.Element {
     </div>
   )
 
+  const dvrMarkers = ready && windowStart > 0 && available > 0 ? (() => {
+    const endWall = windowStart + available
+    const combined: { time: number; kind: string }[] = [
+      ...(app.overview?.events ?? []).filter(e => `${e.panel}:${e.device}` === camera.key && !e.system).map(e => ({ time: e.time, kind: e.kind })),
+      ...dvrLocalEvents
+    ]
+    return combined
+      .filter(e => e.time >= windowStart && e.time <= endWall)
+      .slice(0, 30)
+      .map(e => ({
+        ...e,
+        pct: Math.max(0, Math.min(100, ((e.time - windowStart) / available) * 100)),
+        behindMs: Math.max(0, endWall - e.time + 3000)
+      }))
+  })() : []
+
   const shift = !notificationOnly && (dvrEnabled || dvrFailure) && (
     <div className="shift glass" onWheel={e => { e.stopPropagation(); onWheel(e) }}>
       <div className="shift-status">{shiftText()}</div>
       {ready && <>
-        <input type="range" min={0} max={Math.max(1, Math.round(available))} step={1000} aria-label="Live rewind timeline"
-          value={queued !== null ? Math.max(0, available - queued) : followLive ? Math.round(available) : Math.round(Math.max(0, available - behind))}
-          onChange={e => {
-            const value = Number(e.target.value)
-            const target = Math.max(0, available - value)
-            setQueued(target)
-            if (seekTimer.current) window.clearTimeout(seekTimer.current)
-            seekTimer.current = window.setTimeout(() => { setQueued(null); if (target <= 500) returnToLive(); else requestReplay(target) }, 180)
-          }} />
+        <div className="shift-track">
+          {dvrMarkers.length > 0 && (
+            <div className="shift-markers" aria-label="Event markers on timeline">
+              {dvrMarkers.map((m, idx) => {
+                const cls = m.kind === 'Doorbell pressed' ? 'doorbell' : m.kind.includes('Vehicle') ? 'vehicle' : m.kind.includes('Animal') ? 'animal' : 'person'
+                return (
+                  <button key={`${m.time}-${idx}`} type="button" className={`shift-marker ${cls}`}
+                    style={{ left: `${m.pct}%` }}
+                    title={`${m.kind} · ${wallClock(m.time)} (click to jump)`}
+                    onClick={() => requestReplay(Math.min(available, m.behindMs))} />
+                )
+              })}
+            </div>
+          )}
+          <input type="range" min={0} max={Math.max(1, Math.round(available))} step={1000} aria-label="Live rewind timeline"
+            value={queued !== null ? Math.max(0, available - queued) : followLive ? Math.round(available) : Math.round(Math.max(0, available - behind))}
+            onChange={e => {
+              const value = Number(e.target.value)
+              const target = Math.max(0, available - value)
+              setQueued(target)
+              if (seekTimer.current) window.clearTimeout(seekTimer.current)
+              seekTimer.current = window.setTimeout(() => { setQueued(null); if (target <= 500) returnToLive(); else requestReplay(target) }, 180)
+            }} />
+        </div>
         <div className="shift-times"><span>{wallClock(windowStart)}</span><span>LIVE · {wallClock(windowStart > 0 ? windowStart + available : 0)}</span></div>
         <div className="toolbar">
           <Button onClick={togglePause} title={v?.paused ? 'Play' : 'Pause'}>{v?.paused ? '▶' : 'Ⅱ'}</Button>

@@ -51,7 +51,7 @@ app.whenReady().then(async () => {
   const stores = openStores(join(userData, 'preferences'))
   const options = new AlertPreferences(stores.alerts)
   const extras = new AlertExtras(stores.alertHistory)
-  const localEvents = new LocalEventStore(cacheRoot)
+  const localEvents = new LocalEventStore(cacheRoot, stores.app.str('localEventsDir', ''))
   const vault = new SessionVault(join(userData, 'security_vault.bin'), {
     available: () => safeStorage.isEncryptionAvailable(),
     encrypt: plain => safeStorage.encryptString(plain),
@@ -130,13 +130,30 @@ app.whenReady().then(async () => {
   }, () => windowShown() || popouts.size > 0)
 
   // ---- Pop-out camera windows (always on top, survive minimizing the main window) ----
+  interface SavedPopout { key: string; hd: boolean; bounds?: { x: number; y: number; width: number; height: number } }
   const popouts = new Map<number, { win: BrowserWindow; key: string; hd: boolean }>()
+  const loadSavedPopouts = (): SavedPopout[] => {
+    try {
+      const parsed = JSON.parse(stores.app.str('savedPopouts', '[]'))
+      return Array.isArray(parsed) ? parsed.filter((p): p is SavedPopout => p && typeof p.key === 'string').slice(0, 4) : []
+    } catch { return [] }
+  }
+  const persistPopouts = (): void => {
+    const active = [...popouts.values()].filter(p => !p.win.isDestroyed()).map(p => ({ key: p.key, hd: p.hd, bounds: p.win.getNormalBounds() }))
+    if (active.length) stores.app.set('savedPopouts', JSON.stringify(active))
+  }
   function closePopouts(): void { for (const { win } of [...popouts.values()]) if (!win.isDestroyed()) win.destroy() }
-  function openPopout(key: string, hd: boolean): void {
+  function openPopout(key: string, hd: boolean, savedBounds?: { x: number; y: number; width: number; height: number }): void {
     if (popouts.size >= 4) { [...popouts.values()][0].win.destroy() }
+    const displays = screen.getAllDisplays().map(d => d.workArea)
     const area = mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()).workArea : screen.getPrimaryDisplay().workArea
     const existing = [...popouts.values()].filter(p => !p.win.isDestroyed()).map(p => p.win.getBounds())
-    const bounds = nextPopoutBounds(existing, area)
+    const bounds = savedBounds
+      ? (() => {
+          const restored = loadWindowBounds(JSON.stringify(savedBounds), displays, { width: 520, height: 340 }, { width: 320, height: 220 })
+          return restored.x !== undefined && restored.y !== undefined ? { x: restored.x, y: restored.y, width: restored.width, height: restored.height } : nextPopoutBounds(existing, area)
+        })()
+      : nextPopoutBounds(existing, area)
     const win = new BrowserWindow({
       ...bounds, minWidth: 320, minHeight: 220, alwaysOnTop: true,
       backgroundColor: '#000000', title: 'VintLens camera', icon, autoHideMenuBar: true, show: false,
@@ -148,8 +165,16 @@ app.whenReady().then(async () => {
     win.webContents.on('will-navigate', event => event.preventDefault())
     const id = win.webContents.id
     popouts.set(id, { win, key, hd })
-    win.once('ready-to-show', () => win.show())
+    let saveTimer: NodeJS.Timeout | null = null
+    const scheduleSave = (): void => {
+      if (saveTimer) clearTimeout(saveTimer)
+      saveTimer = setTimeout(() => { saveTimer = null; persistPopouts() }, 300)
+    }
+    win.on('move', scheduleSave)
+    win.on('resize', scheduleSave)
+    win.once('ready-to-show', () => { win.show(); persistPopouts() })
     win.on('closed', () => {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
       popouts.delete(id)
       live.closeOwner(id)
       media.releaseOwner(id)
@@ -157,6 +182,18 @@ app.whenReady().then(async () => {
       if (!popouts.size && !windowShown()) access.suspend('hidden')
     })
     load(win, 'index', 'popout')
+  }
+  function restorePopouts(): number {
+    const saved = loadSavedPopouts().filter(p => !!appSession.camera(p.key))
+    if (!saved.length) return 0
+    const openKeys = new Set([...popouts.values()].map(p => p.key))
+    let opened = 0
+    for (const item of saved) {
+      if (openKeys.has(item.key)) continue
+      openPopout(item.key, item.hd, item.bounds)
+      opened++
+    }
+    return opened
   }
 
   const showMain = (): void => {
@@ -186,6 +223,7 @@ app.whenReady().then(async () => {
       if (wasShown) send('access:notification-entry')
     },
     foregroundToast: text => { if (!windowShown()) return false; send('toast', text); return true },
+    notifyDashboard: payload => { if (windowShown()) send('alert:camera', payload) },
     trayStatus: text => updateTray(text)
   })
 
@@ -208,6 +246,8 @@ app.whenReady().then(async () => {
     },
     popoutIds: () => [...popouts.keys()],
     openPopout,
+    restorePopouts,
+    savedPopoutCount: () => loadSavedPopouts().length,
     popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
     updates,
     installUpdate: () => { quitting = true; updates.install() }

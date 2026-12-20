@@ -23,6 +23,7 @@ import { RealtimeSubscriber, crossSourceDuplicate, fresh } from './realtime'
 import * as Recordings from './recordings'
 import type { Store } from './store'
 import type { SessionVault } from './vault'
+import { sendWebhook } from './webhooks'
 import type { CameraAiStatus, PopupPayload, StreamHandle } from '../shared/types'
 
 export interface AlertDeps {
@@ -43,11 +44,13 @@ export interface AlertDeps {
   keepWarmKey(): string
   openCamera(camera: string, lifetimeMs: number): void
   foregroundToast(text: string): boolean
+  notifyDashboard?(payload: { camera: string; cameraKey: string; kind: string; time: number }): void
   trayStatus(text: string | null): void
 }
 
 const LOCAL_KINDS: Record<string, string> = {
   'Person seen': 'Local person detected',
+  'Person lingering': 'Local person lingering',
   'Vehicle seen': 'Local vehicle detected',
   'Animal seen': 'Local animal detected',
   'Motion detected': 'Local motion detected'
@@ -239,7 +242,14 @@ export class AlertService {
     this.closePopup('Computer locked or asleep')
   }
 
-  // ---- Tests ----
+  async testWebhook(cameraName: string, cameraKey: string): Promise<string> {
+    const cfg = this.options.webhookConfig()
+    if (!cfg.url.trim()) return 'Enter a webhook URL first.'
+    const res = await sendWebhook({ ...cfg, enabled: true }, {
+      kind: 'Test notification', camera: cameraName, cameraKey, arm: 'Demo', time: Date.now(), source: 'VintLens test'
+    })
+    return res.detail
+  }
   test(camera: string | null, delayed: boolean, cameraKey = ''): string {
     if (!this.deps.vault.exists()) return 'Sign in to VintLens before testing.'
     if (this.pendingTest) { clearTimeout(this.pendingTest); this.pendingTest = null }
@@ -548,6 +558,17 @@ export class AlertService {
       return
     }
     const replacing = this.activeAlert !== null
+    const eventCamKey = local ? event.key.split(':local-motion:')[0] : event.history ? `${event.history.panel}:${event.history.device}` : ''
+    this.deps.notifyDashboard?.({ camera: event.camera, cameraKey: eventCamKey, kind: event.kind, time: event.time })
+    const hook = this.options.webhookConfig()
+    if (hook.enabled && hook.url.trim()) {
+      const savedId = local ? this.savedLocalEventIds.get(event.key) : undefined
+      const snap = savedId && hook.includeSnapshot ? this.deps.localEvents.snapshotDataUrl(savedId) : null
+      const peakConf = local ? (this.pendingLocal?.boxes.reduce((m, b) => Math.max(m, b.confidence), 0) ?? 0) : 0
+      void sendWebhook(hook, {
+        kind: event.kind, camera: event.camera, cameraKey: eventCamKey, arm: event.arm, time: event.time, source, confidence: peakConf, snapshotDataUrl: snap
+      })
+    }
     if (this.showEvent(event)) {
       if (local) {
         const prefix = event.kind === 'Motion detected' ? 'basic51' : 'ai51'

@@ -343,7 +343,7 @@ public final class AlertService extends AlertPopup {
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                 PendingIntent view=open(a.camera,duration);
                 Notification n=new Notification.Builder(this,ALERT_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?("Person seen".equals(a.kind)?"Local person detected":"Vehicle seen".equals(a.kind)?"Local vehicle detected":"Animal seen".equals(a.kind)?"Local animal detected":"Local motion detected"):a.kind))
+                    .setSmallIcon(R.drawable.ic_security).setContentTitle("VintLens: "+(AlertPreferences.isLocalMotion(a)?("Person lingering".equals(a.kind)?"Local person lingering":"Person seen".equals(a.kind)?"Local person detected":"Vehicle seen".equals(a.kind)?"Local vehicle detected":"Animal seen".equals(a.kind)?"Local animal detected":"Local motion detected"):a.kind))
                     .setContentText(a.camera+" · "+a.arm).setContentIntent(view)
                     .addAction(new Notification.Action.Builder(null,"View",view).build())
                     .addAction(new Notification.Action.Builder(null,"Dismiss",dismiss).build())

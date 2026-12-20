@@ -47,6 +47,7 @@ abstract class UiKit extends Activity {
     static final int BG=0xff0b1420, PANEL=0xff182635, WHITE=0xfff5f8fc, MUTED=0xffa8bdd0, ACCENT=0xffa3ddff;
     static final int OVERLAY_PERMISSION=201;
     int gridPage=0, selectedIndex=0;
+    Runnable patrolTick;
     boolean authForm=false, primaryAdded=false;
     boolean controlsHidden=false;
     Button authPrimary,authSecondary;

@@ -8,8 +8,9 @@ import { SettingRow, SettingsCard, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
 
-const PER_CAM_BOOLS = ['aiDetectPerson', 'aiDetectVehicle', 'aiDetectAnimal', 'aiNight', 'localAlwaysAlert'] as const
+const PER_CAM_BOOLS = ['aiDetectPerson', 'aiDetectVehicle', 'aiDetectAnimal', 'aiNight', 'localAlwaysAlert', 'aiScheduleEnabled'] as const
 const PER_CAM_STRS = ['localDetectionMode', 'localMotionSensitivity', 'aiConfirmMode', 'aiQuality', 'aiFraming'] as const
+const PER_CAM_NUMS = ['aiLingerSeconds', 'aiCooldownSeconds', 'aiScheduleStart', 'aiScheduleEnd'] as const
 
 export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
@@ -21,9 +22,11 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const [engine, setEngine] = useState(false)
   const [copying, setCopying] = useState(false)
   const [clearArchive, setClearArchive] = useState(false)
+  const [archiveDir, setArchiveDir] = useState<{ dir: string; custom: boolean } | null>(null)
   const [statuses, setStatuses] = useState<Record<string, CameraAiStatus>>({})
 
   useEffect(() => { api.localCameras().then(setSelectedKeys, () => {}) }, [app.prefs])
+  useEffect(() => { api.localEventsDir().then(setArchiveDir, () => {}) }, [])
   useEffect(() => {
     let active = true
     const poll = (): void => {
@@ -47,6 +50,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     has(base + ':' + camKey) ? bool(a, base + ':' + camKey, fallback) : bool(a, base, fallback)
   const camStr = (camKey: string, base: string, fallback: string): string =>
     has(base + ':' + camKey) ? str(a, base + ':' + camKey, fallback) : str(a, base, fallback)
+  const camNum = (camKey: string, base: string, fallback: number): number =>
+    has(base + ':' + camKey) ? num(a, base + ':' + camKey, fallback) : num(a, base, fallback)
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
 
   const toggleCamera = (key: string): void => {
@@ -85,6 +90,10 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           const val = camStr(currentCam.key, base, def)
           batch[base + ':' + target.key] = base === 'aiQuality' && val === 'HD' && !target.qualities.includes('HD') ? 'SD' : val
         }
+        for (const base of PER_CAM_NUMS) {
+          const def = base === 'aiScheduleStart' ? 22 * 60 : base === 'aiScheduleEnd' ? 6 * 60 : 0
+          batch[base + ':' + target.key] = camNum(currentCam.key, base, def)
+        }
       }
       const latest = await api.setPrefs('alerts', batch)
       app.setPrefs(latest)
@@ -115,7 +124,13 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const quality = ck && camHasHd ? camStr(ck, 'aiQuality', 'SD') : 'SD'
   const framing = ck ? camStr(ck, 'aiFraming', 'Full view') : 'Full view'
   const alwaysAlert = ck ? camBool(ck, 'localAlwaysAlert', false) : false
+  const lingerSec = ck ? camNum(ck, 'aiLingerSeconds', 0) : 0
+  const cooldownSec = ck ? camNum(ck, 'aiCooldownSeconds', ai ? 0 : 60) : 0
+  const schedEnabled = ck ? camBool(ck, 'aiScheduleEnabled', false) : false
+  const schedStart = ck ? camNum(ck, 'aiScheduleStart', 22 * 60) : 22 * 60
+  const schedEnd = ck ? camNum(ck, 'aiScheduleEnd', 6 * 60) : 6 * 60
   const camActive = ck ? selectedKeys.includes(ck) : false
+  const cooldownLabel = (sec: number): string => (sec <= 0 ? 'Off (presence-based)' : sec < 60 ? `${sec} seconds` : sec === 60 ? '1 minute' : `${sec / 60} minutes`)
 
   return <>
     <SettingsCard>
@@ -198,6 +213,21 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <SettingRow title="Camera framing" value={framing}
             onClick={() => kit.ask({ title: `${currentCam.name} · Camera framing`, options: ['Full view', 'Center zoom'], selected: framing,
               apply: v => kit.set('alerts', 'aiFraming:' + ck, v) })} />
+          <SettingRow title="Loitering / lingering alert" subtitle="Send a high-priority alert if a person stays continuously in view."
+            value={lingerSec > 0 ? `${lingerSec} seconds` : 'Off'}
+            onClick={() => kit.ask({ title: `${currentCam.name} · Loitering threshold`, options: ['Off', '15 seconds', '30 seconds', '60 seconds'],
+              selected: lingerSec > 0 ? `${lingerSec} seconds` : 'Off',
+              apply: (_v, i) => kit.set('alerts', 'aiLingerSeconds:' + ck, [0, 15, 30, 60][i]) })} />
+        </>}
+        <SettingRow title="Alert cooldown" subtitle="Minimum wait before this camera sends another local alert."
+          value={cooldownLabel(cooldownSec)}
+          onClick={() => kit.ask({ title: `${currentCam.name} · Alert cooldown`, options: ['Off (presence-based)', '15 seconds', '30 seconds', '1 minute', '2 minutes', '5 minutes'],
+            selected: cooldownLabel(cooldownSec),
+            apply: (_v, i) => kit.set('alerts', 'aiCooldownSeconds:' + ck, [0, 15, 30, 60, 120, 300][i]) })} />
+        <Toggle label="Only monitor this camera during specific hours" checked={schedEnabled} onChange={v => kit.set('alerts', 'aiScheduleEnabled:' + ck, v)} />
+        {schedEnabled && <>
+          <SettingRow title="Active window starts at" value={minuteLabel(schedStart)} onClick={() => kit.askTime(`${currentCam.name} · Active start`, 'aiScheduleStart:' + ck, schedStart)} />
+          <SettingRow title="Active window ends at" value={minuteLabel(schedEnd)} onClick={() => kit.askTime(`${currentCam.name} · Active end`, 'aiScheduleEnd:' + ck, schedEnd)} />
         </>}
         <SettingRow title="When to alert" subtitle="Choose whether this camera alerts 24/7 or follows Vivint’s armed modes."
           value={alwaysAlert ? 'Always (even Disarmed)' : 'Match Vivint modes'}
@@ -222,12 +252,20 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         {kit.toggle('GPU acceleration for YOLOX-s AI (DirectML)', 'aiGpu', false)}
         <Hint>Uses your Windows GPU when supported by DirectML (falls back to CPU automatically).</Hint>
         {kit.toggle('Save Local AI detections to Activity archive', 'saveLocalEvents', true)}
-        {bool(a, 'saveLocalEvents', true) && (
+        {bool(a, 'saveLocalEvents', true) && <>
           <SettingRow title="Local archive storage limit" subtitle="Older snapshots and clips are deleted automatically above this limit."
             value={`${num(a, 'localEventsCapMb', 500)} MB`}
             onClick={() => kit.ask({ title: 'Local archive storage limit', options: ['250 MB', '500 MB', '1000 MB', '2000 MB'], selected: `${num(a, 'localEventsCapMb', 500)} MB`,
               apply: (_v, i) => kit.set('alerts', 'localEventsCapMb', [250, 500, 1000, 2000][i]) })} />
-        )}
+          <SettingRow title="Local archive folder" subtitle={archiveDir?.dir ?? 'Default private cache'}
+            value={archiveDir?.custom ? 'Custom' : 'Default'}
+            onClick={() => { void api.chooseLocalEventsDir().then(res => { if (res) { setArchiveDir(res); app.setStatus(`Local AI archive folder updated: ${res.dir}`) } }, e => app.setStatus(message(e))) }} />
+          {archiveDir?.custom && (
+            <div className="action-row">
+              <Button className="small" onClick={() => { void api.resetLocalEventsDir().then(res => { setArchiveDir(res); app.setStatus('Restored default Local AI archive folder.') }) }}>Reset folder to default</Button>
+            </div>
+          )}
+        </>}
         {kit.toggle('Pause Local AI on a schedule', 'localQuietEnabled', false)}
         {bool(a, 'localQuietEnabled', false) && <>
           <SettingRow title="Pause starts at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Local AI pause start', 'localQuietStart', num(a, 'localQuietStart', 1320))} />

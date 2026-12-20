@@ -55,8 +55,8 @@ export function Settings(): React.JSX.Element {
 
   return (
     <div className="page">
-      <Heading title="Settings" status={app.status || 'Manage your cameras, privacy and notifications'} back={{ label: 'Back to cameras', onClick: close }}
-        actions={<div className="actions"><Button primary onClick={close}>Done</Button></div>} />
+      <Heading title="Settings" status={app.status || 'Manage your cameras, privacy and notifications'} back={{ label: 'Back to cameras', onClick: close, onMouseEnter: app.prewarmDashboard }}
+        actions={<div className="actions"><Button primary onClick={close} onMouseEnter={app.prewarmDashboard}>Done</Button></div>} />
       <div className="settings">
         <nav aria-label="Settings categories">
           {CATEGORIES.map(c => (

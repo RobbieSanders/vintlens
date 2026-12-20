@@ -9,6 +9,7 @@ import type { CameraView } from '../../../shared/types'
 
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
+  alertKind?: string; isSpotlightMain?: boolean; canSpotlight?: boolean; onSpotlight?: () => void;
   onToggleAudio: () => void; onSnapshot: (source: HTMLVideoElement | HTMLCanvasElement | null) => void;
   onPopout: () => void; onOpen: (fullscreen: boolean) => void;
   onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void
@@ -32,7 +33,7 @@ function Tile(props: {
   useEffect(() => () => { if (clickTimer.current) window.clearTimeout(clickTimer.current) }, [])
   const stop = (e: React.MouseEvent): void => { e.stopPropagation() }
   return (
-    <div className={`tile glass${props.selected ? ' selected' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera`}
+    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera`}
       title="Click to open · double-click for full screen · right-click for more"
       onClick={click} onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
@@ -45,7 +46,11 @@ function Tile(props: {
             props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))
           }} />
         {caption.visible && caption.text && <div className="caption">{caption.text}</div>}
+        {props.alertKind && <div className="tile-alert-pill">● {props.alertKind}</div>}
         <div className="tile-actions" onClick={stop} onDoubleClick={stop}>
+          {props.canSpotlight && !props.isSpotlightMain && (
+            <button type="button" className="tile-btn" title="Move to Spotlight" onClick={props.onSpotlight}>⤢</button>
+          )}
           <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}>{props.audioOn ? '🔊' : '🔇'}</button>
           <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}>📷</button>
           <button type="button" className="tile-btn" title="Pop out (always on top)" onClick={props.onPopout}>⧉</button>
@@ -98,21 +103,53 @@ export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Elemen
 export function Grid(): React.JSX.Element {
   const app = useApp()
   const { cameras, overview } = app
+  const layoutMode = num(app.prefs.layout, 'layout', 0)
+  const isSpotlight = layoutMode === 5 && cameras.length >= 2 && !bool(app.prefs.alerts, 'lowMemory', false)
   const capacity = app.capacity()
   const pages = Math.max(1, Math.ceil(cameras.length / capacity))
   const page = Math.max(0, Math.min(app.gridPage, pages - 1))
   const [options, setOptions] = useState<{ camera: CameraView; source: HTMLVideoElement | HTMLCanvasElement | null } | null>(null)
+  const [quickOpen, setQuickOpen] = useState(false)
+  const [savedPopouts, setSavedPopouts] = useState(0)
   const [audioKey, setAudioKey] = useState<string>('')
+  const [patrolPaused, setPatrolPaused] = useState(false)
   const openedAt = useRef(performance.now())
   const timings = useRef(new Map<string, string>())
   const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
   const snoozed = snoozeUntil > Date.now()
+  const dnd = bool(app.prefs.alerts, 'dnd', false)
+  const patrolSec = num(app.prefs.layout, 'patrolSeconds', 0)
+  const savedSpot = typeof app.prefs.layout.spotlightCamera === 'string' ? app.prefs.layout.spotlightCamera : ''
 
   useEffect(() => { if (page !== app.gridPage) app.setGridPage(page) }, [page, app])
   useEffect(() => {
     void api.putDiagnostic('gridTiming', 'Connecting dashboard cameras')
     void app.loadOverview(false)
+    void api.savedPopoutCount().then(setSavedPopouts, () => {})
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-promote alerting camera to Spotlight when a real alert arrives on the open dashboard.
+  const alertMatchKey = app.recentAlert
+    ? (cameras.find(c => (app.recentAlert!.cameraKey && c.key === app.recentAlert!.cameraKey) || c.name.toLowerCase() === app.recentAlert!.camera.toLowerCase())?.key ?? '')
+    : ''
+  const spotlightKey = isSpotlight
+    ? (alertMatchKey || (cameras.some(c => c.key === savedSpot) ? savedSpot : cameras[0]?.key ?? ''))
+    : ''
+
+  // Camera Patrol / Auto-Cycle mode (pages or Spotlight rotation).
+  useEffect(() => {
+    if (!patrolSec || patrolPaused || quickOpen || options || !app.windowVisible || cameras.length < 2) return
+    const timer = window.setInterval(() => {
+      if (isSpotlight && pages === 1) {
+        const idx = Math.max(0, cameras.findIndex(c => c.key === spotlightKey))
+        const next = cameras[(idx + 1) % cameras.length]
+        if (next) void app.setPref('layout', 'spotlightCamera', next.key)
+      } else if (pages > 1) {
+        app.setGridPage((page + 1) % pages)
+      }
+    }, patrolSec * 1000)
+    return () => window.clearInterval(timer)
+  }, [patrolSec, patrolPaused, quickOpen, options, app.windowVisible, cameras, isSpotlight, spotlightKey, pages, page, app])
 
   const report = (camera: CameraView, text: string): void => {
     timings.current.set(camera.name, text)
@@ -120,9 +157,33 @@ export function Grid(): React.JSX.Element {
   }
   // Dashboard tiles stream SD, so opening a camera in SD reuses the warm connection instantly.
   const open = (camera: CameraView, fullscreen: boolean): void => { app.setSelected(camera.key); app.showSingle(camera, app.preferredHd(camera), 'grid', fullscreen) }
-  const visible = cameras.slice(page * capacity, page * capacity + capacity)
-  const gridClass = visible.length <= 1 ? 'focus' : visible.length === 2 ? 'two' : visible.length <= 4 ? 'quad' : visible.length <= 6 ? 'six' : 'nine'
-  const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 ? `  ·  Page ${page + 1} of ${pages}` : ''}`
+  let visible = cameras.slice(page * capacity, page * capacity + capacity)
+  if (isSpotlight && spotlightKey) {
+    const spotCam = cameras.find(c => c.key === spotlightKey)
+    if (spotCam) {
+      const rest = cameras.filter(c => c.key !== spotlightKey).slice(0, 3)
+      visible = [spotCam, ...rest]
+    }
+  }
+  const gridClass = isSpotlight ? 'spotlight' : visible.length <= 1 ? 'focus' : visible.length === 2 ? 'two' : visible.length <= 4 ? 'quad' : visible.length <= 6 ? 'six' : 'nine'
+  const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 && !isSpotlight ? `  ·  Page ${page + 1} of ${pages}` : ''}${dnd ? '  ·  Do Not Disturb' : ''}`
+
+  const quickSnooze = (mins: number): void => {
+    void api.snoozeAlerts(mins).then(() => api.prefs()).then(p => {
+      app.setPrefs(p)
+      app.toast(mins > 0 ? `Alerts snoozed for ${mins >= 60 ? `${mins / 60}h` : `${mins}m`}.` : 'Alerts resumed.')
+    })
+  }
+  const quickDnd = (): void => {
+    void api.setDnd(!dnd).then(p => {
+      app.setPrefs(p)
+      app.toast(!dnd ? 'Do Not Disturb turned on.' : 'Do Not Disturb turned off.')
+    })
+  }
+  const quickLayout = (value: number): void => {
+    void app.setPref('layout', 'layout', value)
+    app.setGridPage(0)
+  }
 
   return (
     <div className="page">
@@ -131,23 +192,65 @@ export function Grid(): React.JSX.Element {
       {snoozed && (
         <div className="banner info" role="status">
           <span>Alerts are snoozed until {new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.</span>
-          <Button onClick={() => { void api.snoozeAlerts(0).then(() => api.prefs().then(app.setPrefs)) }}>Resume alerts</Button>
+          <Button onClick={() => quickSnooze(0)}>Resume alerts</Button>
         </div>
       )}
       <div className="toolbar">
         <Button onClick={() => app.go({ name: 'list' })}>All cameras</Button>
         <Button onClick={() => app.go({ name: 'activity' })}>Activity</Button>
+        <Button onClick={() => { setQuickOpen(v => !v); void api.savedPopoutCount().then(setSavedPopouts, () => {}) }} primary={quickOpen} title="Quick controls without leaving live cameras">⚡ Quick</Button>
         <Button onClick={() => app.openSettings()}>Settings</Button>
         <Button onClick={() => app.lock('Camera access locked.')}>Lock</Button>
+        {patrolSec > 0 && (
+          <Button onClick={() => setPatrolPaused(p => !p)} title="Click to pause or resume Camera Patrol">
+            {patrolPaused ? `⏸ Patrol (${patrolSec}s)` : `⟳ Patrol (${patrolSec}s)`}
+          </Button>
+        )}
         {audioKey && <Button onClick={() => setAudioKey('')} title="Mute dashboard audio">🔇 Mute audio</Button>}
-        {pages > 1 && <Button disabled={page === 0} onClick={() => app.setGridPage(page - 1)}>‹ Previous</Button>}
-        {pages > 1 && <Button disabled={page + 1 >= pages} onClick={() => app.setGridPage(page + 1)}>Next ›</Button>}
+        {pages > 1 && !isSpotlight && <Button disabled={page === 0} onClick={() => app.setGridPage(page - 1)}>‹ Previous</Button>}
+        {pages > 1 && !isSpotlight && <Button disabled={page + 1 >= pages} onClick={() => app.setGridPage(page + 1)}>Next ›</Button>}
       </div>
+      {quickOpen && (
+        <div className="quick-panel glass" role="region" aria-label="Quick controls">
+          <div className="quick-group">
+            <span className="quick-label">Alerts</span>
+            {snoozed ? (
+              <Button className="small primary" onClick={() => quickSnooze(0)}>Resume alerts</Button>
+            ) : <>
+              <Button className="small" onClick={() => quickSnooze(30)}>Snooze 30m</Button>
+              <Button className="small" onClick={() => quickSnooze(60)}>Snooze 1h</Button>
+              <Button className="small" onClick={() => quickSnooze(120)}>Snooze 2h</Button>
+            </>}
+            <Button className={`small${dnd ? ' primary' : ''}`} onClick={quickDnd}>{dnd ? 'DND: On' : 'DND: Off'}</Button>
+          </div>
+          <div className="quick-group">
+            <span className="quick-label">Layout</span>
+            {([['Auto', 0], ['Spotlight', 5], ['1', 1], ['4', 4], ['6', 6], ['9', 9]] as const).map(([label, val]) => (
+              <Button key={val} className={`small${layoutMode === val ? ' primary' : ''}`} onClick={() => quickLayout(val)}>{label}</Button>
+            ))}
+          </div>
+          <div className="quick-group">
+            <span className="quick-label">Patrol</span>
+            {([['Off', 0], ['10s', 10], ['20s', 20], ['30s', 30]] as const).map(([label, sec]) => (
+              <Button key={sec} className={`small${patrolSec === sec ? ' primary' : ''}`} onClick={() => { setPatrolPaused(false); void app.setPref('layout', 'patrolSeconds', sec) }}>{label}</Button>
+            ))}
+            {savedPopouts > 0 && (
+              <Button className="small" onClick={() => {
+                void api.restorePopouts().then(n => app.toast(n > 0 ? `Restored ${n} pop-out window${n === 1 ? '' : 's'}.` : 'Saved pop-out windows are already open.'))
+              }}>⧉ Restore pop-outs ({savedPopouts})</Button>
+            )}
+          </div>
+        </div>
+      )}
       {visible.length > 0 && (
         <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
           {visible.map((camera, local) => (
             <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
               audioOn={audioKey === camera.key}
+              alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
+              isSpotlightMain={isSpotlight && local === 0}
+              canSpotlight={isSpotlight}
+              onSpotlight={() => void app.setPref('layout', 'spotlightCamera', camera.key)}
               onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
               onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
               onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
@@ -179,7 +282,7 @@ export function List(): React.JSX.Element {
   const app = useApp()
   return (
     <div className="page">
-      <Heading title="All cameras" status={app.status || `${app.allCameras.length} cameras · Select a camera to view live`} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }) }} />
+      <Heading title="All cameras" status={app.status || `${app.allCameras.length} cameras · Select a camera to view live`} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }), onMouseEnter: app.prewarmDashboard }} />
       <div className="toolbar">
         <Button onClick={() => app.go({ name: 'refresh' })}>Refresh</Button>
         <Button onClick={() => app.openSettings()}>Settings</Button>
@@ -208,7 +311,18 @@ export function List(): React.JSX.Element {
   )
 }
 
-export function LayoutCard(props: { count: 0 | 1 | 4 | 6 | 9; activeCount?: number; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
+export function LayoutCard(props: { count: 0 | 1 | 4 | 5 | 6 | 9; activeCount?: number; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
+  if (props.count === 5) {
+    return (
+      <button type="button" className={`layout-card${props.selected ? ' selected' : ''}`} onClick={props.onClick}>
+        <span className="mini-grid spotlight-mini" aria-hidden="true">
+          <span className="mini-main" /><span /><span /><span />
+        </span>
+        <span className="layout-title">{props.title}</span>
+        <span className="layout-desc">{props.desc}</span>
+      </button>
+    )
+  }
   const effective = props.count === 0 ? Math.min(9, Math.max(1, props.activeCount ?? 4)) : props.count
   const cols = effective === 1 ? 1 : effective <= 4 ? 2 : 3
   return (
@@ -298,6 +412,7 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
           <Section>Dashboard grid</Section>
           <div className="layout-cards">
             <LayoutCard count={0} activeCount={shownCount} title="Auto (recommended)" desc={shownCount <= 1 ? 'Fits 1 camera' : `Fits all ${Math.min(9, shownCount)} cleanly`} selected={current === 0} onClick={() => setLayout(0)} />
+            <LayoutCard count={5} title="Spotlight (1+3)" desc="1 large + side strip" selected={current === 5} onClick={() => setLayout(5)} />
             <LayoutCard count={1} title="Focus (1)" desc="1 large camera / page" selected={current === 1} onClick={() => setLayout(1)} />
             <LayoutCard count={4} title="Quad (up to 4)" desc="2×2 grid per page" selected={current === 4} onClick={() => setLayout(4)} />
             <LayoutCard count={6} title="Six (up to 6)" desc="3×2 grid per page" selected={current === 6} onClick={() => setLayout(6)} />

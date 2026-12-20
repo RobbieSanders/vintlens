@@ -18,6 +18,7 @@ import { EventStats, selectStream } from '../src/main/core/vivint'
 import { cameraView } from '../src/main/access'
 import { setHdStatus } from '../src/main/media/ffmpeg'
 import { LocalEventStore } from '../src/main/motion/localEvents'
+import { buildWebhookRequest, validWebhookUrl } from '../src/main/webhooks'
 import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
 import { clampPan, clampZoom } from '../src/shared/zoom'
 import { sanitize } from '../src/shared/reports'
@@ -347,5 +348,28 @@ describe('LocalEventStore', () => {
     })
     reloaded.clear()
     expect(new LocalEventStore(dir).list()).toHaveLength(0)
+  })
+})
+
+describe('webhooks', () => {
+  it('validates http/https URLs and builds JSON, Discord and ntfy payloads safely', () => {
+    expect(validWebhookUrl('https://ntfy.sh/test')?.hostname).toBe('ntfy.sh')
+    expect(validWebhookUrl('http://192.168.1.50:8123/api/webhook/vintlens')?.port).toBe('8123')
+    expect(validWebhookUrl('file:///etc/passwd')).toBeNull()
+    expect(validWebhookUrl('not a url')).toBeNull()
+
+    const ev = { kind: 'Person lingering', camera: 'Driveway', cameraKey: '1:11', arm: 'Armed Stay', time: 1700000000000, source: 'VintLens live detection', confidence: 92, snapshotDataUrl: 'data:image/jpeg;base64,AAA' }
+    const jsonReq = buildWebhookRequest({ enabled: true, url: 'http://ha.local/hook', format: 'json', secret: 's3cr3t', includeSnapshot: true }, ev)
+    expect(jsonReq.headers['X-VintLens-Secret']).toBe('s3cr3t')
+    const parsed = JSON.parse(jsonReq.body)
+    expect(parsed.event).toBe('Person lingering')
+    expect(parsed.snapshot).toBe('data:image/jpeg;base64,AAA')
+
+    const discordReq = buildWebhookRequest({ enabled: true, url: 'https://discord.com/api/webhooks/1/2', format: 'discord', secret: '', includeSnapshot: false }, ev)
+    expect(JSON.parse(discordReq.body).embeds[0].title).toBe('Person lingering')
+
+    const ntfyReq = buildWebhookRequest({ enabled: true, url: 'https://ntfy.sh/home', format: 'ntfy', secret: '', includeSnapshot: false }, ev)
+    expect(ntfyReq.headers.Priority).toBe('high')
+    expect(ntfyReq.body).toContain('Driveway')
   })
 })

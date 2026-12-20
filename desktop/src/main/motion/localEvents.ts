@@ -10,13 +10,27 @@ import { FfmpegProcess } from '../media/ffmpeg'
 const MAX_ITEMS = 250
 
 export class LocalEventStore {
-  private readonly dir: string
-  private readonly indexFile: string
+  private dir: string
+  private indexFile: string
+  private readonly defaultDir: string
   private events: LocalAiEvent[] = []
 
-  constructor(rootDir: string) {
-    this.dir = join(rootDir, 'local-events')
+  constructor(rootDir: string, customDir = '') {
+    this.defaultDir = join(rootDir, 'local-events')
+    this.dir = customDir ? customDir : this.defaultDir
     this.indexFile = join(this.dir, 'index.json')
+    this.load()
+  }
+
+  directory(): string { return this.dir }
+  isCustomDirectory(): boolean { return this.dir !== this.defaultDir }
+
+  setDirectory(customDir: string): void {
+    const next = customDir.trim() ? customDir.trim() : this.defaultDir
+    if (next === this.dir) return
+    this.dir = next
+    this.indexFile = join(this.dir, 'index.json')
+    this.events = []
     this.load()
   }
 

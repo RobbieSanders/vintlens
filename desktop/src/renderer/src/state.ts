@@ -38,6 +38,8 @@ export interface AppContext {
   setPref(scope: PrefScope, key: string, value: PrefValue): Promise<void>
   setPrefsMany(scope: PrefScope, values: Record<string, PrefValue>): Promise<void>
   windowVisible: boolean
+  recentAlert: { camera: string; cameraKey: string; kind: string; time: number } | null
+  prewarmDashboard(): void
   notificationOnly: boolean
   overview: OverviewView | null
   overviewAt: number

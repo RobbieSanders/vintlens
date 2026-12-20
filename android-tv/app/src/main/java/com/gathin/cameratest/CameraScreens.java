@@ -79,6 +79,7 @@ abstract class CameraScreens extends AuthScreens {
         if(sessionUntil<=System.currentTimeMillis()||viewUntil<=System.currentTimeMillis()||!vault.exists()){expireView();return false;}
         if(notificationOnly&&!"single".equals(name)){finish();return false;}
         releaseAll();screen=name;busy=false;page(title,description,scroll);
+        if(patrolTick!=null){ui.removeCallbacks(patrolTick);patrolTick=null;}
         if(!"activity".equals(name))ui.removeCallbacks(activityRefresh);
         if(!"settings".equals(name)&&!"manage".equals(name)&&!"changePin".equals(name))ui.removeCallbacks(settingsExpiry);
         if(securityPrefs().getBoolean("keepAwake",true)&&("grid".equals(name)||"single".equals(name)||"recorded".equals(name)))getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -87,6 +88,31 @@ abstract class CameraScreens extends AuthScreens {
         return true;
     }
     int pages(){return Math.max(1,(cameras.size()+capacity()-1)/capacity());}
+    void showQuickControls(){
+        if(!"grid".equals(screen)||notificationOnly)return;
+        boolean snoozed=alerts.snoozedNow();
+        boolean dnd=alerts.get("dnd",false);
+        int patrolSec=cameraPrefs().getInt("patrolSeconds",0);
+        ArrayList<String> items=new ArrayList<>();
+        if(snoozed)items.add("Resume alerts now");
+        else{items.add("Snooze alerts · 30 min");items.add("Snooze alerts · 1 hour");items.add("Snooze alerts · 2 hours");}
+        items.add(dnd?"Turn Do Not Disturb OFF":"Turn Do Not Disturb ON");
+        items.add(capacity()==1?"Switch layout to Quad (4)":"Switch layout to Focus (1)");
+        items.add(patrolSec>0?"Turn Camera Patrol OFF (currently "+patrolSec+"s)":"Turn Camera Patrol ON (15s)");
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Quick controls")
+            .setItems(items.toArray(new String[0]),(d,which)->{
+                String choice=items.get(which);
+                if(choice.startsWith("Resume")){alerts.setSnoozeUntil(0L);status.setText("Alerts resumed.");showGrid();}
+                else if(choice.contains("30 min")){alerts.setSnoozeUntil(System.currentTimeMillis()+30L*60000L);showGrid();}
+                else if(choice.contains("1 hour")){alerts.setSnoozeUntil(System.currentTimeMillis()+60L*60000L);showGrid();}
+                else if(choice.contains("2 hours")){alerts.setSnoozeUntil(System.currentTimeMillis()+120L*60000L);showGrid();}
+                else if(choice.contains("Do Not Disturb")){alerts.put("dnd",!dnd);status.setText(!dnd?"Do Not Disturb turned on.":"Do Not Disturb turned off.");}
+                else if(choice.contains("Quad")){cameraPrefs().edit().putInt("layout",4).apply();gridPage=0;showGrid();}
+                else if(choice.contains("Focus")){cameraPrefs().edit().putInt("layout",1).apply();gridPage=0;showGrid();}
+                else if(choice.contains("Patrol OFF")){cameraPrefs().edit().putInt("patrolSeconds",0).apply();showGrid();}
+                else if(choice.contains("Patrol ON")){cameraPrefs().edit().putInt("patrolSeconds",15).apply();showGrid();}
+            }).setNegativeButton("Close",null).show();
+    }
     void changePage(int delta){
         int next=gridPage+delta;if(next<0||next>=pages())return;
         gridPage=next;selectedIndex=gridPage*capacity();showGrid();
@@ -99,11 +125,20 @@ abstract class CameraScreens extends AuthScreens {
         LinearLayout bar=toolbar();
         Button list=tool(bar,"All cameras",this::showList);
         tool(bar,"Activity",this::showActivity);
+        tool(bar,"⚡ Quick",this::showQuickControls);
         tool(bar,"Settings",this::showSettings);
         tool(bar,"Lock",()->lock("Camera access locked."));
         if(pages()>1){
             Button previous=tool(bar,"‹ Previous",()->changePage(-1));previous.setEnabled(gridPage>0);previous.setFocusable(gridPage>0);
             Button next=tool(bar,"Next ›",()->changePage(1));next.setEnabled(gridPage+1<pages());next.setFocusable(gridPage+1<pages());
+        }
+        int patrolSec=cameraPrefs().getInt("patrolSeconds",0);
+        if(patrolSec>0&&pages()>1){
+            patrolTick=()->{
+                if(!"grid".equals(screen)||protectedDialog!=null&&protectedDialog.isShowing())return;
+                gridPage=(gridPage+1)%pages();selectedIndex=gridPage*capacity();showGrid();
+            };
+            ui.postDelayed(patrolTick,patrolSec*1000L);
         }
         int renewDays=SecurityPolicy.renewDaysLeft(sessionUntil,System.currentTimeMillis());
         if(renewDays>0&&!notificationOnly){

@@ -40,23 +40,34 @@ export class LocalMotionDetector {
 
 export class PersonPresence {
   private present = false
+  private presentSince = -1
+  private lingerFired = false
   private absentSince = -1
   private absentFrames = 0
   observe(person: boolean, now: number): boolean {
     if (person) {
       const entered = !this.present
+      if (entered) { this.presentSince = now; this.lingerFired = false }
       this.present = true; this.absentSince = -1; this.absentFrames = 0
       return entered
     }
     if (!this.present) return false
     if (this.absentSince < 0) this.absentSince = now
     this.absentFrames++
-    if (this.absentFrames >= 3 && now - this.absentSince >= 8000) { this.present = false; this.absentSince = -1; this.absentFrames = 0 }
+    if (this.absentFrames >= 3 && now - this.absentSince >= 8000) {
+      this.present = false; this.presentSince = -1; this.lingerFired = false; this.absentSince = -1; this.absentFrames = 0
+    }
+    return false
+  }
+  /** Fires once per presence episode when someone remains continuously present for >= lingerMs. */
+  checkLingering(now: number, lingerMs: number): boolean {
+    if (!this.present || this.lingerFired || lingerMs <= 0 || this.presentSince < 0) return false
+    if (now - this.presentSince >= lingerMs) { this.lingerFired = true; return true }
     return false
   }
   isPresent(): boolean { return this.present }
   pause(): void { this.absentSince = -1; this.absentFrames = 0 }
-  reset(): void { this.present = false; this.pause() }
+  reset(): void { this.present = false; this.presentSince = -1; this.lingerFired = false; this.pause() }
 }
 
 export interface Box { left: number; top: number; right: number; bottom: number; confidence: number; label?: 'person' | 'vehicle' | 'animal' }

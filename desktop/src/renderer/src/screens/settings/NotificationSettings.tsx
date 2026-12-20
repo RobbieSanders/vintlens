@@ -14,6 +14,9 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [editCams, setEditCams] = useState(false)
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [advanced, setAdvanced] = useState(false)
+  const [webhookUrlDraft, setWebhookUrlDraft] = useState(() => str(a, 'webhookUrl', ''))
+  const [webhookSecretDraft, setWebhookSecretDraft] = useState(() => str(a, 'webhookSecret', ''))
+  const [testingWebhook, setTestingWebhook] = useState(false)
   const enabled = bool(a, 'enabled', false), setupDone = bool(a, 'notificationSetupDone', false)
   const snoozeUntil = num(a, 'snoozeUntil', 0)
   const snoozed = snoozeUntil > Date.now()
@@ -111,6 +114,40 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         <div className="action-row">
           <Button onClick={() => app.setSettingsCategory('AI camera settings')}>Open AI camera settings</Button>
         </div>
+      </SettingsCard>
+      <SettingsCard>
+        <Section>Webhooks (Home Assistant, Discord, ntfy)</Section>
+        {kit.toggle('Send alerts to a webhook URL', 'webhookEnabled', false)}
+        <Hint>Sends event metadata (camera name, event type, alarm mode, timestamp — never passwords or RTSP links) to Home Assistant, Discord, ntfy, or any HTTP endpoint.</Hint>
+        {bool(a, 'webhookEnabled', false) && <>
+          <SettingRow title="Payload format" value={str(a, 'webhookFormat', 'json') === 'discord' ? 'Discord' : str(a, 'webhookFormat', 'json') === 'ntfy' ? 'ntfy' : 'JSON (Home Assistant / Generic)'}
+            onClick={() => kit.ask({ title: 'Webhook payload format', options: ['JSON (Home Assistant / Generic)', 'Discord', 'ntfy'],
+              selected: str(a, 'webhookFormat', 'json') === 'discord' ? 'Discord' : str(a, 'webhookFormat', 'json') === 'ntfy' ? 'ntfy' : 'JSON (Home Assistant / Generic)',
+              apply: (_v, i) => kit.set('alerts', 'webhookFormat', ['json', 'discord', 'ntfy'][i]) })} />
+          <input className="field" type="url" placeholder="https://ntfy.sh/my-topic or http://homeassistant.local:8123/api/webhook/..."
+            value={webhookUrlDraft}
+            onChange={e => setWebhookUrlDraft(e.target.value)}
+            onBlur={() => kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())} />
+          <input className="field" type="password" placeholder="Optional X-VintLens-Secret header"
+            value={webhookSecretDraft}
+            onChange={e => setWebhookSecretDraft(e.target.value)}
+            onBlur={() => kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())} />
+          {str(a, 'webhookFormat', 'json') === 'json' && kit.toggle('Include Local AI snapshot in JSON payload', 'webhookSnapshot', false)}
+          <div className="action-row">
+            <Button className="small" onClick={() => {
+              kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())
+              kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())
+              app.setStatus('Webhook settings saved.')
+            }}>Save webhook</Button>
+            <Button className="small primary" disabled={testingWebhook} onClick={() => {
+              setTestingWebhook(true)
+              void api.setPrefs('alerts', { webhookUrl: webhookUrlDraft.trim(), webhookSecret: webhookSecretDraft.trim() })
+                .then(p => { app.setPrefs(p); return api.testWebhook() })
+                .then(res => app.setStatus(res), e => app.setStatus(message(e)))
+                .finally(() => setTestingWebhook(false))
+            }}>{testingWebhook ? 'Testing…' : 'Test webhook'}</Button>
+          </div>
+        </>}
       </SettingsCard>
       <SettingsCard>
         <Section>Manage alerts</Section>

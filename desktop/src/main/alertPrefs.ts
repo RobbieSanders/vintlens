@@ -78,11 +78,44 @@ export class AlertPreferences {
     if (cameraKey && this.prefs.has(base + ':' + cameraKey)) return this.prefs.str(base + ':' + cameraKey, fallback)
     return this.prefs.str(base, fallback)
   }
+  /** Per-camera AI numeric setting (`<base>:<cameraKey>`), falling back to the global `<base>` default. */
+  camNum(base: string, cameraKey: string, fallback: number): number {
+    if (cameraKey && this.prefs.has(base + ':' + cameraKey)) return this.prefs.num(base + ':' + cameraKey, fallback)
+    return this.prefs.num(base, fallback)
+  }
   localDetectionModeFor(cameraKey: string): string {
     return this.camText('localDetectionMode', cameraKey, 'AI person') === 'Basic motion' ? 'Basic motion' : 'AI person'
   }
   localAlwaysAlertFor(cameraKey: string): boolean {
     return this.camBool('localAlwaysAlert', cameraKey, false)
+  }
+  /** Per-camera alert cooldown in seconds (0 = disabled, default 0 for AI person / 60 for Basic motion). */
+  cameraCooldownSeconds(cameraKey: string, personMode: boolean): number {
+    const def = personMode ? 0 : 60
+    const v = this.camNum('aiCooldownSeconds', cameraKey, def)
+    return [0, 15, 30, 60, 120, 300].includes(v) ? v : def
+  }
+  /** Per-camera loitering threshold in seconds (0 = off). */
+  cameraLingerSeconds(cameraKey: string): number {
+    const v = this.camNum('aiLingerSeconds', cameraKey, 0)
+    return [0, 15, 30, 60].includes(v) ? v : 0
+  }
+  /** True when a camera has an active schedule configured and the current time is OUTSIDE it. */
+  cameraOutsideSchedule(cameraKey: string): boolean {
+    if (!this.camBool('aiScheduleEnabled', cameraKey, false)) return false
+    const start = this.camNum('aiScheduleStart', cameraKey, 22 * 60)
+    const end = this.camNum('aiScheduleEnd', cameraKey, 6 * 60)
+    return !AlertLogic.quiet(minuteOfDay(), start, end)
+  }
+  webhookConfig(): { enabled: boolean; url: string; format: 'json' | 'discord' | 'ntfy'; secret: string; includeSnapshot: boolean } {
+    const fmt = this.prefs.str('webhookFormat', 'json')
+    return {
+      enabled: this.get('webhookEnabled', false),
+      url: this.prefs.str('webhookUrl', ''),
+      format: fmt === 'discord' || fmt === 'ntfy' ? fmt : 'json',
+      secret: this.prefs.str('webhookSecret', ''),
+      includeSnapshot: this.get('webhookSnapshot', false)
+    }
   }
   cameraZone(key: string): string { return this.prefs.str('aiZone:' + key, '') || this.prefs.str('aiZone', 'Full frame') }
   static isLocalMotion(a: Alert | null): boolean { return !!a && a.key.includes(':local-motion:') }

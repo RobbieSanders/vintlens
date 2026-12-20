@@ -7,16 +7,16 @@ const INVOKE = new Set([
   'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',
   'media:remote-status', 'media:release', 'recordings:list', 'recordings:open-folder', 'recordings:play',
   'prefs:get', 'prefs:set', 'prefs:set-many', 'prefs:profile', 'prefs:preview-mode', 'prefs:duration', 'prefs:local-camera', 'prefs:local-camera-get', 'prefs:local-cameras-get', 'prefs:local-cameras-set', 'prefs:alert-cameras', 'prefs:set-alert-cameras',
-  'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'alerts:snooze', 'motion:test', 'motion:sample', 'motion:grab-frame', 'motion:statuses',
-  'local-events:list', 'local-events:snapshot', 'local-events:play', 'local-events:save-clip', 'local-events:delete', 'local-events:clear',
+  'alerts:test', 'alerts:test-result', 'alerts:dismiss', 'alerts:snooze', 'alerts:dnd', 'alerts:test-webhook', 'motion:test', 'motion:sample', 'motion:grab-frame', 'motion:statuses',
+  'local-events:list', 'local-events:dir', 'local-events:choose-dir', 'local-events:reset-dir', 'local-events:snapshot', 'local-events:play', 'local-events:save-clip', 'local-events:delete', 'local-events:clear',
   'diag:snapshot', 'diag:alert-history', 'diag:report', 'diag:licenses', 'diag:put',
-  'stream:prewarm', 'stream:timing', 'stream:is-open', 'stream:needs-conversion', 'stream:hd-unavailable', 'stream:clear-fixes', 'media:save-snapshot', 'dvr:save-clip', 'app:fullscreen', 'popout:open', 'popout:on-top', 'popout:camera',
+  'stream:prewarm', 'stream:timing', 'stream:is-open', 'stream:needs-conversion', 'stream:hd-unavailable', 'stream:clear-fixes', 'media:save-snapshot', 'dvr:save-clip', 'app:fullscreen', 'popout:open', 'popout:restore', 'popout:saved-count', 'popout:on-top', 'popout:camera',
   'access:renew-login', 'access:renew-verify', 'diag:safe-report', 'update:status', 'update:check', 'update:download', 'update:install',
   'popup:live', 'popup:stream-failed', 'popup:recorded', 'popup:remote-status', 'popup:snapshot', 'popup:action', 'popup:diag'
 ])
 const SEND = new Set(['access:screen', 'access:touch', 'popup:height'])
 const EVENTS = new Set([
-  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'toast', 'clip:status', 'cameras:updated', 'update:status',
+  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'update:status',
   'popup:payload', 'popup:stop-preview', 'popup:local-clip', 'popup:status'
 ])
 

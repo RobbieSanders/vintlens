@@ -265,6 +265,7 @@ export class LocalMotionMonitor {
     const eligibleArm = effectiveArm !== undefined && (alwaysAlert || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
       && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, alwaysAlert || this.options.get('stay', true), alwaysAlert || this.options.get('away', true), alwaysAlert || this.options.get('disarmed', false), false, false, true, true)
     const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.snoozedNow() ? 'Alerts snoozed' : this.options.quietNow() ? 'Quiet hours'
+      : this.options.cameraOutsideSchedule(key) ? 'Outside camera active schedule'
       : !eligibleArm ? (arm === undefined ? 'Alarm mode not yet available' : 'Notifications disabled or stale for ' + arm) : ''
     if (!test && suppression) { this.pause('Paused · ' + suppression); return null }
     if (this.camera && (key !== this.camera.key || marker !== this.session)) this.pause('Camera selection changed')
@@ -395,7 +396,8 @@ export class LocalMotionMonitor {
       : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
     const prefix = personMode ? 'ai51' : 'basic51'
     let triggerFrame: Uint8Array | null = null, triggerResult: DetectionResult | null = null
-    let detected = false, peak = 0, people = 0, unique = 0, repeated = 0, inference = 0
+    let detected = false, lingering = false, peak = 0, people = 0, unique = 0, repeated = 0, inference = 0
+    const lingerMs = personMode ? this.options.cameraLingerSeconds(key) * 1000 : 0
     let display = frames[frames.length - 1]
     let best: DetectionResult | null = null
     try {
@@ -427,10 +429,14 @@ export class LocalMotionMonitor {
           this.lastInferenceMs = inference
           best = result; display = frame; people = result.boxes.length
           peak = Math.max(peak, result.confidence)
-          const entered = this.presence.observe(confirmed || (this.presence.isPresent() && candidates.length > 0), performance.now())
-          if (entered && !triggerFrame) { triggerFrame = frame; triggerResult = result }
-          detected ||= entered
-          if (entered && !test) break
+          const nowMs = performance.now()
+          const entered = this.presence.observe(confirmed || (this.presence.isPresent() && candidates.length > 0), nowMs)
+          const hasPerson = candidates.some(b => (b.label ?? 'person') === 'person')
+          const lingered = !entered && lingerMs > 0 && hasPerson && this.presence.checkLingering(nowMs, lingerMs)
+          if ((entered || lingered) && !triggerFrame) { triggerFrame = frame; triggerResult = result }
+          if (lingered) lingering = true
+          detected ||= entered || lingered
+          if ((entered || lingered) && !test) break
         } else {
           const moved = this.detector.update(luminance(frame), threshold)
           if (moved && !triggerFrame) triggerFrame = frame
@@ -467,12 +473,16 @@ export class LocalMotionMonitor {
       return null
     }
     if (!detected) return null
-    if (!personMode && this.lastAlert !== 0 && now - this.lastAlert < 60000) { this.decision('Movement detected · 60-second cooldown'); return null }
+    const cooldownSec = this.options.cameraCooldownSeconds(key, personMode)
+    if (!lingering && cooldownSec > 0 && this.lastAlert !== 0 && now - this.lastAlert < cooldownSec * 1000) {
+      this.decision(`Detection suppressed · ${cooldownSec}-second camera cooldown`)
+      return null
+    }
     const eventWall = usingLive && liveFrame ? liveFrame.wallTime : wall
     if (usingLive && liveFrame) this.d.set('liveSampleToConfirm54', Math.round(Math.max(0, performance.now() - liveFrame.receivedAt)))
     const topBox = triggerResult?.boxes.slice().sort((a, b) => b.confidence - a.confidence)[0]
-    const aiKind = topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
-    const aiLabel = topBox?.label === 'vehicle' ? 'Vehicle detected' : topBox?.label === 'animal' ? 'Animal detected' : 'Person detected'
+    const aiKind = lingering ? 'Person lingering' : topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
+    const aiLabel = lingering ? 'Person lingering' : topBox?.label === 'vehicle' ? 'Vehicle detected' : topBox?.label === 'animal' ? 'Animal detected' : 'Person detected'
     const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: effectiveArm!, time: eventWall, history: null }
     if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
     if (triggerFrame && (this.options.localPreviewMode() !== 'Text only' || this.options.saveLocalEvents()) && !this.options.get('lowMemory', false) && this.current(marker, key)) {

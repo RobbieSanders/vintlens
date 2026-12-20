@@ -52,12 +52,14 @@ export interface IpcDeps {
   windowShown: () => boolean
   popoutIds: () => number[]
   openPopout: (cameraKey: string, hd: boolean) => void
+  restorePopouts: () => number
+  savedPopoutCount: () => number
   popoutCamera: (webContentsId: number) => { key: string; hd: boolean } | null
   updates: Updates
   installUpdate: () => void
 }
 
-const VIEW_LAYOUT_KEYS = /^(lastCamera)$/
+const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds)$/
 const VIEW_APP_KEYS = /^(singleHD:[0-9]+:[A-Za-z0-9_-]+|transcodeVideo)$/
 
 export { selectStream }
@@ -222,6 +224,15 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const key = str(cameraKey, 64)
     if (!session.camera(key)) throw new SafeError('Camera unavailable.')
     deps.openPopout(key, !!hd)
+  })
+  handle('popout:restore', () => {
+    access.requireView()
+    if (access.notificationOnly) throw new SafeError('Unlock to pop out cameras.')
+    return deps.restorePopouts()
+  })
+  handle('popout:saved-count', () => {
+    access.requireView()
+    return deps.savedPopoutCount()
   })
   handle('popout:on-top', (event, on: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -556,10 +567,41 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     alerts.snooze(Number.isFinite(mins) && mins > 0 ? Math.min(480, Math.round(mins)) : 0)
     return { until: options.snoozeUntil() }
   })
+  handle('alerts:dnd', (_e, on: unknown) => {
+    access.requireView()
+    stores.alerts.set('dnd', !!on)
+    return snapshot()
+  })
+  handle('alerts:test-webhook', () => {
+    access.requireSettings()
+    const cam = session.cameras[0]
+    return alerts.testWebhook(cam?.name ?? 'Front Door', cam?.key ?? '0:0')
+  })
   handle('motion:statuses', () => { access.requireSettings(); return alerts.aiStatuses() })
   handle('local-events:list', () => {
     access.requireView()
     return { items: deps.localEvents.list(), bytes: deps.localEvents.storageBytes() }
+  })
+  handle('local-events:dir', () => {
+    access.requireSettings()
+    return { dir: deps.localEvents.directory(), custom: deps.localEvents.isCustomDirectory() }
+  })
+  handle('local-events:choose-dir', async event => {
+    access.requireSettings()
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const opts: Electron.OpenDialogOptions = { title: 'Choose Local AI archive folder', defaultPath: deps.localEvents.directory(), properties: ['openDirectory', 'createDirectory'] }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || !res.filePaths.length) return null
+    const chosen = res.filePaths[0]
+    stores.app.set('localEventsDir', chosen)
+    deps.localEvents.setDirectory(chosen)
+    return { dir: deps.localEvents.directory(), custom: deps.localEvents.isCustomDirectory() }
+  })
+  handle('local-events:reset-dir', () => {
+    access.requireSettings()
+    stores.app.set('localEventsDir', '')
+    deps.localEvents.setDirectory('')
+    return { dir: deps.localEvents.directory(), custom: deps.localEvents.isCustomDirectory() }
   })
   handle('local-events:snapshot', (_e, id: unknown) => {
     access.requireView()

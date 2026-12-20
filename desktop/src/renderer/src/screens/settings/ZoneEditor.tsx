@@ -1,4 +1,4 @@
-// Interactive draw-a-box detection zone editor (Active zone / Masked zone) on a real camera frame.
+// Interactive draw/move/resize detection zone editor (Active zone / Masked zone) on a real camera frame.
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { api, message } from '../../api'
 import { Button, Dialog, Hint, Spinner } from '../../components/ui'
@@ -13,6 +13,17 @@ interface Props {
   onClose(): void
 }
 
+type Handle = 'move' | 'nw' | 'ne' | 'sw' | 'se'
+interface DragState {
+  kind: 'draw' | Handle
+  index: number
+  startX: number
+  startY: number
+  origin: ZoneRect
+}
+
+const clip = (x: number): number => Math.max(0, Math.min(1, x))
+
 export function ZoneEditor(props: Props): React.JSX.Element {
   const [zone, setZone] = useState<CameraZone>(() => parseZone(props.initialRaw))
   const [frame, setFrame] = useState<{ width: number; height: number; pixels: Uint8Array } | null>(null)
@@ -21,7 +32,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const [draft, setDraft] = useState<ZoneRect | null>(null)
   const bgCanvas = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
-  const startPt = useRef<{ x: number; y: number } | null>(null)
+  const dragRef = useRef<DragState | null>(null)
 
   const grab = useCallback(() => {
     setLoading(true); setError('')
@@ -63,34 +74,66 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const pointOf = (e: MouseEvent): { x: number; y: number } | null => {
     const r = stageRef.current?.getBoundingClientRect()
     if (!r || r.width <= 0 || r.height <= 0) return null
-    return {
-      x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
-      y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
-    }
+    return { x: clip((e.clientX - r.left) / r.width), y: clip((e.clientY - r.top) / r.height) }
+  }
+
+  const startModify = (e: MouseEvent, index: number, kind: Handle): void => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    const p = pointOf(e)
+    const origin = zone.rects[index]
+    if (!p || !origin) return
+    dragRef.current = { kind, index, startX: p.x, startY: p.y, origin: { ...origin } }
   }
 
   const onDown = (e: MouseEvent): void => {
     if (e.button !== 0 || zone.mode === 'full' || zone.rects.length >= 6) return
     const p = pointOf(e)
     if (!p) return
-    startPt.current = p
+    dragRef.current = { kind: 'draw', index: -1, startX: p.x, startY: p.y, origin: { left: p.x, top: p.y, right: p.x, bottom: p.y } }
     setDraft({ left: p.x, top: p.y, right: p.x, bottom: p.y })
   }
+
   const onMove = (e: MouseEvent): void => {
-    if (!startPt.current) return
+    const drag = dragRef.current
+    if (!drag) return
     const p = pointOf(e)
     if (!p) return
-    setDraft({
-      left: Math.min(startPt.current.x, p.x),
-      top: Math.min(startPt.current.y, p.y),
-      right: Math.max(startPt.current.x, p.x),
-      bottom: Math.max(startPt.current.y, p.y)
-    })
+    if (drag.kind === 'draw') {
+      setDraft({
+        left: Math.min(drag.startX, p.x),
+        top: Math.min(drag.startY, p.y),
+        right: Math.max(drag.startX, p.x),
+        bottom: Math.max(drag.startY, p.y)
+      })
+      return
+    }
+    const dx = p.x - drag.startX
+    const dy = p.y - drag.startY
+    const o = drag.origin
+    let next: ZoneRect = { ...o }
+    if (drag.kind === 'move') {
+      const w = o.right - o.left, h = o.bottom - o.top
+      const left = Math.max(0, Math.min(1 - w, o.left + dx))
+      const top = Math.max(0, Math.min(1 - h, o.top + dy))
+      next = { left, top, right: left + w, bottom: top + h }
+    } else {
+      if (drag.kind === 'nw' || drag.kind === 'sw') next.left = Math.min(o.right - 0.04, clip(o.left + dx))
+      if (drag.kind === 'ne' || drag.kind === 'se') next.right = Math.max(o.left + 0.04, clip(o.right + dx))
+      if (drag.kind === 'nw' || drag.kind === 'ne') next.top = Math.min(o.bottom - 0.04, clip(o.top + dy))
+      if (drag.kind === 'sw' || drag.kind === 'se') next.bottom = Math.max(o.top + 0.04, clip(o.bottom + dy))
+    }
+    const clean = normalizeRect(next)
+    if (clean) {
+      setZone(z => ({ ...z, rects: z.rects.map((r, i) => (i === drag.index ? clean : r)) }))
+    }
   }
+
   const onUp = (): void => {
-    if (!startPt.current) return
-    startPt.current = null
-    if (draft) {
+    const drag = dragRef.current
+    if (!drag) return
+    dragRef.current = null
+    if (drag.kind === 'draw' && draft) {
       const clean = normalizeRect(draft)
       if (clean) setZone(z => ({ ...z, rects: [...z.rects, clean].slice(0, 6) }))
     }
@@ -113,24 +156,32 @@ export function ZoneEditor(props: Props): React.JSX.Element {
         onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp}>
         <canvas ref={bgCanvas} width={640} height={360} />
         {loading && <div className="zone-loading"><Spinner /></div>}
-        {zone.mode !== 'full' && allRects.map((r, i) => (
-          <div key={i} className={`zone-box ${zone.mode}`}
-            style={{ left: `${r.left * 100}%`, top: `${r.top * 100}%`, width: `${(r.right - r.left) * 100}%`, height: `${(r.bottom - r.top) * 100}%` }}>
-            {i < zone.rects.length && (
-              <button type="button" className="zone-del" title="Remove box"
-                onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); setZone(z => ({ ...z, rects: z.rects.filter((_, j) => j !== i) })) }}>×</button>
-            )}
-          </div>
-        ))}
+        {zone.mode !== 'full' && allRects.map((r, i) => {
+          const editable = i < zone.rects.length
+          return (
+            <div key={i} className={`zone-box ${zone.mode}${editable ? ' editable' : ''}`}
+              style={{ left: `${r.left * 100}%`, top: `${r.top * 100}%`, width: `${(r.right - r.left) * 100}%`, height: `${(r.bottom - r.top) * 100}%` }}
+              onMouseDown={editable ? e => startModify(e, i, 'move') : undefined}>
+              {editable && <>
+                <button type="button" className="zone-del" title="Remove box"
+                  onMouseDown={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); setZone(z => ({ ...z, rects: z.rects.filter((_, j) => j !== i) })) }}>×</button>
+                <span className="zone-handle nw" onMouseDown={e => startModify(e, i, 'nw')} />
+                <span className="zone-handle ne" onMouseDown={e => startModify(e, i, 'ne')} />
+                <span className="zone-handle sw" onMouseDown={e => startModify(e, i, 'sw')} />
+                <span className="zone-handle se" onMouseDown={e => startModify(e, i, 'se')} />
+              </>}
+            </div>
+          )
+        })}
       </div>
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
       <Hint>
         {zone.mode === 'full'
           ? 'Full frame monitors the entire camera view. Choose Active zone to alert only inside boxes you draw, or Masked zone to ignore areas like the street or trees.'
           : zone.mode === 'include'
-            ? 'Click and drag on the picture to draw up to 6 active boxes (green). YOLOX-s will only alert when a person, vehicle or animal is inside a box.'
-            : 'Click and drag on the picture to draw up to 6 masked boxes (red). YOLOX-s will ignore anything inside those boxes.'}
+            ? 'Drag on the picture to draw up to 6 active boxes (green). Drag a box to move it or pull any corner handle to resize.'
+            : 'Drag on the picture to draw up to 6 masked boxes (red). Drag a box to move it or pull any corner handle to resize.'}
       </Hint>
       <div className="action-row" style={{ justifyContent: 'space-between' }}>
         <div className="action-row">

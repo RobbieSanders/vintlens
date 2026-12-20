@@ -91,6 +91,22 @@ final class AlertPreferences {
     void setCamText(String base,String cameraKey,String value){
         prefs.edit().putString(cameraKey!=null&&!cameraKey.isEmpty()?base+":"+cameraKey:base,value).apply();
     }
+    int camInt(String base,String cameraKey,int fallback){
+        if(cameraKey!=null&&!cameraKey.isEmpty()&&prefs.contains(base+":"+cameraKey))return prefs.getInt(base+":"+cameraKey,fallback);
+        return prefs.getInt(base,fallback);
+    }
+    void setCamInt(String base,String cameraKey,int value){
+        prefs.edit().putInt(cameraKey!=null&&!cameraKey.isEmpty()?base+":"+cameraKey:base,value).apply();
+    }
+    int cameraCooldownSeconds(String cameraKey,boolean personMode){
+        int def=personMode?0:60;
+        int v=camInt("aiCooldownSeconds",cameraKey,def);
+        return v==0||v==15||v==30||v==60||v==120||v==300?v:def;
+    }
+    int cameraLingerSeconds(String cameraKey){
+        int v=camInt("aiLingerSeconds",cameraKey,0);
+        return v==0||v==15||v==30||v==60?v:0;
+    }
     String localDetectionModeFor(String cameraKey){
         return "AI person".equals(camText("localDetectionMode",cameraKey,"Basic motion"))?"AI person":"Basic motion";
     }

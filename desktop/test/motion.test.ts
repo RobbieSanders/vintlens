@@ -51,6 +51,17 @@ describe('PersonPresence', () => {
     p.pause()
     expect(p.observe(true, 60000)).toBe(false)
   })
+  it('fires loitering once per continuous presence episode and rearms after absence', () => {
+    const p = new PersonPresence()
+    expect(p.observe(true, 0)).toBe(true)
+    expect(p.checkLingering(10000, 15000)).toBe(false)
+    expect(p.checkLingering(15000, 15000)).toBe(true)
+    expect(p.checkLingering(20000, 15000)).toBe(false)
+    p.observe(false, 21000); p.observe(false, 25000); p.observe(false, 30000)
+    expect(p.isPresent()).toBe(false)
+    expect(p.observe(true, 31000)).toBe(true)
+    expect(p.checkLingering(46000, 15000)).toBe(true)
+  })
 })
 
 describe('PersonValidation', () => {

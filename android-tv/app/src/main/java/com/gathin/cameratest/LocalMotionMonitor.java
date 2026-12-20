@@ -238,7 +238,8 @@ final class LocalMotionMonitor implements AutoCloseable {
         int threshold=personMode?("Very high".equals(sensitivity)?25:"High".equals(sensitivity)?40:"Low".equals(sensitivity)?70:55):("Very high".equals(sensitivity)?2:"High".equals(sensitivity)?4:"Low".equals(sensitivity)?15:8);
         String prefix=personMode?"ai51":"basic51";
         int[] triggerFrame=null;PersonDetector.Result triggerResult=null;
-        boolean detected=false;int peak=0,people=0,unique=0,repeated=0;long inference=0;
+        boolean detected=false,lingering=false;int peak=0,people=0,unique=0,repeated=0;long inference=0;
+        long lingerMs=personMode?options.cameraLingerSeconds(key)*1000L:0L;
         int[] display=frames.get(frames.size()-1);PersonDetector.Result best=null;
         try{
             for(int[] frame:frames){
@@ -266,10 +267,15 @@ final class LocalMotionMonitor implements AutoCloseable {
                     inference=result.elapsedMs;
                     best=result;display=frame;people=result.boxes.size();
                     peak=Math.max(peak,result.confidence);
-                    boolean entered=presence.observe(confirmed||presence.isPresent()&&!candidates.isEmpty(),SystemClock.elapsedRealtime());
-                    if(entered&&triggerFrame==null){triggerFrame=frame;triggerResult=result;}
-                    detected|=entered;
-                    if(entered&&!test)break;
+                    long nowMs=SystemClock.elapsedRealtime();
+                    boolean entered=presence.observe(confirmed||presence.isPresent()&&!candidates.isEmpty(),nowMs);
+                    boolean hasPerson=false;
+                    for(PersonDetector.Box bx:result.boxes)if("person".equals(bx.label)){hasPerson=true;break;}
+                    boolean lingered=!entered&&lingerMs>0&&hasPerson&&presence.checkLingering(nowMs,lingerMs);
+                    if((entered||lingered)&&triggerFrame==null){triggerFrame=frame;triggerResult=result;}
+                    if(lingered)lingering=true;
+                    detected|=entered||lingered;
+                    if((entered||lingered)&&!test)break;
                 }else{
                     byte[] luminance=new byte[frame.length];for(int i=0;i<frame.length;i++){int p=frame[i];luminance[i]=(byte)((77*((p>>16)&255)+150*((p>>8)&255)+29*(p&255))>>8);}
                     boolean moved=detector.update(luminance,threshold);if(moved&&triggerFrame==null)triggerFrame=frame;
@@ -298,12 +304,13 @@ final class LocalMotionMonitor implements AutoCloseable {
             return null;
         }
         if(!detected)return null;
-        if(!personMode&&lastAlert!=0&&now-lastAlert<60000L){decision("Movement detected · 60-second cooldown");return null;}
+        int cooldownSec=options.cameraCooldownSeconds(key,personMode);
+        if(!lingering&&cooldownSec>0&&lastAlert!=0&&now-lastAlert<cooldownSec*1000L){decision("Detection suppressed · "+cooldownSec+"-second cooldown");return null;}
         long eventWall=usingLive&&liveFrame!=null?liveFrame.wallTime:wall;
         if(usingLive&&liveFrame!=null)diagnostics.edit().putLong("liveSampleToConfirm54",Math.max(0,SystemClock.elapsedRealtime()-liveFrame.receivedAt)).apply();
-        String aiKind="Person seen";
-        String aiWord="Person";
-        if(triggerResult!=null&&!triggerResult.boxes.isEmpty()){
+        String aiKind=lingering?"Person lingering":"Person seen";
+        String aiWord=lingering?"Person lingering":"Person";
+        if(!lingering&&triggerResult!=null&&!triggerResult.boxes.isEmpty()){
             PersonDetector.Box top=triggerResult.boxes.get(0);
             for(PersonDetector.Box b:triggerResult.boxes)if(b.confidence>top.confidence)top=b;
             if("vehicle".equals(top.label)){aiKind="Vehicle seen";aiWord="Vehicle";}

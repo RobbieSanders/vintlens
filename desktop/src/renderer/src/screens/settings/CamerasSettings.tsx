@@ -14,6 +14,7 @@ export function CamerasSettings({ kit }: { kit: Kit }): React.JSX.Element {
       <Section>Dashboard grid</Section>
       <div className="layout-cards">
         <LayoutCard count={0} activeCount={shownCount} title="Auto" desc={shownCount <= 1 ? 'Fits 1 camera' : `Fits all ${Math.min(9, shownCount)}`} selected={layout === 0} onClick={() => setLayout(0)} />
+        <LayoutCard count={5} title="Spotlight" desc="1 big + side strip" selected={layout === 5} onClick={() => setLayout(5)} />
         <LayoutCard count={1} title="Focus (1)" desc="1 per page" selected={layout === 1} onClick={() => setLayout(1)} />
         <LayoutCard count={4} title="Quad (4)" desc="2×2 grid" selected={layout === 4} onClick={() => setLayout(4)} />
         <LayoutCard count={6} title="Six (6)" desc="3×2 grid" selected={layout === 6} onClick={() => setLayout(6)} />

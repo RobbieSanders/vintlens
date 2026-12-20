@@ -96,6 +96,14 @@ abstract class SettingsScreen extends ActivityScreens {
                 toggleSecurity("Keep screen awake on live cameras","keepAwake",true);
                 toggleSecurity("Float controls over video","floatingControls",false);
                 toggle("Low-memory mode (single camera dashboard)","lowMemory",false,()->{gridPage=0;});
+                int pSec=cameraPrefs().getInt("patrolSeconds",0);
+                button("Camera Patrol (auto-cycle pages): "+(pSec>0?"Every "+pSec+" seconds":"Off"),()->{
+                    int[] vals={0,10,15,20,30,60};String[] labels={"Off","Every 10 seconds","Every 15 seconds","Every 20 seconds","Every 30 seconds","Every 60 seconds"};
+                    int sel=0;for(int i=0;i<vals.length;i++)if(vals[i]==pSec)sel=i;
+                    protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera Patrol interval").setSingleChoiceItems(labels,sel,(d,i)->{
+                        cameraPrefs().edit().putInt("patrolSeconds",vals[i]).apply();d.dismiss();showSettings();
+                    }).setNegativeButton("Cancel",null).show();
+                });
                 root.addView(text("Float controls places controls over the video instead of below it.",14,MUTED));
                 button("Check HD on all cameras again",()->{resetHdChecks();status.setText("HD is offered again on every camera that has it. Cameras where HD doesn't play hide it after one try.");});
                 root.addView(text("Cameras whose HD stream doesn't play, or plays choppily, hide the HD option for 30 days. Use this after a camera firmware update or Wi-Fi change.",13,MUTED));
@@ -209,8 +217,24 @@ abstract class SettingsScreen extends ActivityScreens {
                         camToggle("Automatic night vision enhancement","aiNight",camKey,false,null);
                         button("AI confirmation: "+alerts.camText("aiConfirmMode",camKey,"Balanced"),()->chooseCamAlertText(camLabel+" · AI confirmation","aiConfirmMode",camKey,new String[]{"Responsive","Balanced","Strict"},"Balanced"));
                         button("AI framing: "+alerts.camText("aiFraming",camKey,"Full view"),()->chooseCamAlertText(camLabel+" · AI framing","aiFraming",camKey,new String[]{"Full view","Center zoom"},"Full view"));
+                        int lingerSec=alerts.cameraLingerSeconds(camKey);
+                        button("Loitering / lingering alert: "+(lingerSec>0?lingerSec+" seconds":"Off"),()->{
+                            int[] vals={0,15,30,60};String[] labels={"Off","15 seconds","30 seconds","60 seconds"};
+                            int sel=0;for(int i=0;i<vals.length;i++)if(vals[i]==lingerSec)sel=i;
+                            protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(camLabel+" · Loitering threshold").setSingleChoiceItems(labels,sel,(d,i)->{
+                                alerts.setCamInt("aiLingerSeconds",camKey,vals[i]);d.dismiss();showSettings();
+                            }).setNegativeButton("Cancel",null).show();
+                        });
                         root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. SD is recommended for older TVs.",13,MUTED));
                     }
+                    int coolSec=alerts.cameraCooldownSeconds(camKey,"AI person".equals(camMode));
+                    button("Alert cooldown: "+(coolSec<=0?"Off (presence-based)":coolSec<60?coolSec+" seconds":coolSec==60?"1 minute":(coolSec/60)+" minutes"),()->{
+                        int[] vals={0,15,30,60,120,300};String[] labels={"Off (presence-based)","15 seconds","30 seconds","1 minute","2 minutes","5 minutes"};
+                        int sel=0;for(int i=0;i<vals.length;i++)if(vals[i]==coolSec)sel=i;
+                        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(camLabel+" · Alert cooldown").setSingleChoiceItems(labels,sel,(d,i)->{
+                            alerts.setCamInt("aiCooldownSeconds",camKey,vals[i]);d.dismiss();showSettings();
+                        }).setNegativeButton("Cancel",null).show();
+                    });
                     camToggle("Alert always (even when Disarmed)","localAlwaysAlert",camKey,false,null);
                     button("Live detection test",this::showLocalMotionTest);
                     section("Shared preview, schedule & capture engine");
@@ -390,7 +414,7 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     void renderAbout(){
         String ver=appVersion();
-        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.58.1":ver),22,WHITE));
+        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.59.0":ver),22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));

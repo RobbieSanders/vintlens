@@ -1,0 +1,110 @@
+// Opt-in local/external webhook notifications (Home Assistant, Discord, ntfy, Pushover, custom).
+// Sends only event metadata (never credentials, tokens, or RTSP addresses) with a bounded timeout.
+
+export type WebhookFormat = 'json' | 'discord' | 'ntfy'
+
+export interface WebhookConfig {
+  enabled: boolean
+  url: string
+  format: WebhookFormat
+  secret: string
+  includeSnapshot: boolean
+}
+
+export interface WebhookEvent {
+  kind: string
+  camera: string
+  cameraKey: string
+  arm: string
+  time: number
+  source: string
+  confidence?: number
+  snapshotDataUrl?: string | null
+}
+
+export function validWebhookUrl(raw: string): URL | null {
+  if (!raw || raw.length > 2048) return null
+  try {
+    const u = new URL(raw.trim())
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    if (!u.hostname) return null
+    return u
+  } catch {
+    return null
+  }
+}
+
+export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent): { headers: Record<string, string>; body: string } {
+  const headers: Record<string, string> = { 'User-Agent': 'VintLens-Desktop' }
+  if (config.secret.trim()) headers['X-VintLens-Secret'] = config.secret.trim()
+  const iso = new Date(event.time).toISOString()
+
+  if (config.format === 'discord') {
+    headers['Content-Type'] = 'application/json'
+    const color = event.kind === 'Doorbell pressed' ? 0xef4444
+      : event.kind === 'Person lingering' ? 0xf97316
+      : event.kind === 'Person seen' ? 0x38bdf8
+      : event.kind === 'Vehicle seen' ? 0xfacc15
+      : event.kind === 'Animal seen' ? 0x4ade80 : 0x94a3b8
+    const fields = [
+      { name: 'Camera', value: event.camera, inline: true },
+      { name: 'Alarm mode', value: event.arm, inline: true },
+      { name: 'Source', value: event.source, inline: true }
+    ]
+    if (event.confidence && event.confidence > 0) fields.push({ name: 'Confidence', value: `${event.confidence}%`, inline: true })
+    return {
+      headers,
+      body: JSON.stringify({
+        username: 'VintLens',
+        embeds: [{ title: event.kind, color, timestamp: iso, fields }]
+      })
+    }
+  }
+
+  if (config.format === 'ntfy') {
+    headers['Content-Type'] = 'text/plain; charset=utf-8'
+    headers['Title'] = `VintLens: ${event.kind}`
+    headers['Priority'] = event.kind === 'Doorbell pressed' || event.kind === 'Person lingering' ? 'high' : 'default'
+    headers['Tags'] = event.kind === 'Doorbell pressed' ? 'bell' : event.kind.includes('Person') ? 'bust_in_silhouette' : event.kind.includes('Vehicle') ? 'car' : 'camera'
+    const extra = event.confidence && event.confidence > 0 ? ` (${event.confidence}%)` : ''
+    return {
+      headers,
+      body: `${event.kind} at ${event.camera}${extra} · ${event.arm} · ${event.source}`
+    }
+  }
+
+  headers['Content-Type'] = 'application/json'
+  const payload: Record<string, unknown> = {
+    app: 'VintLens',
+    event: event.kind,
+    camera: event.camera,
+    cameraKey: event.cameraKey,
+    arm: event.arm,
+    time: event.time,
+    timestamp: iso,
+    source: event.source
+  }
+  if (event.confidence && event.confidence > 0) payload.confidence = event.confidence
+  if (config.includeSnapshot && event.snapshotDataUrl) payload.snapshot = event.snapshotDataUrl
+  return { headers, body: JSON.stringify(payload) }
+}
+
+export async function sendWebhook(config: WebhookConfig, event: WebhookEvent): Promise<{ ok: boolean; status: number; detail: string }> {
+  const url = validWebhookUrl(config.url)
+  if (!url) return { ok: false, status: 0, detail: 'Invalid webhook URL (must start with http:// or https://).' }
+  const { headers, body } = buildWebhookRequest(config, event)
+  try {
+    const res = await fetch(url.toString(), {
+      method: 'POST',
+      headers,
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000)
+    })
+    await res.body?.cancel().catch(() => {})
+    if (res.ok) return { ok: true, status: res.status, detail: `Webhook delivered (HTTP ${res.status}).` }
+    return { ok: false, status: res.status, detail: `Webhook server returned HTTP ${res.status}.` }
+  } catch (e) {
+    return { ok: false, status: 0, detail: `Webhook failed (${e instanceof Error ? e.name : 'Network error'}).` }
+  }
+}

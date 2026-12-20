@@ -608,7 +608,7 @@ abstract class AlertPopup extends Service {
             LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
             TextView heading=new TextView(this);heading.setText("VintLens");heading.setTextColor(0xff9edcff);heading.setTextSize(13);header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
             popupCountdown=new TextView(this);popupCountdown.setTextColor(0xffa8bdd0);popupCountdown.setTextSize(11);header.addView(popupCountdown);box.addView(header);
-            String localLabel="Person seen".equals(a.kind)?"Local person detected":"Vehicle seen".equals(a.kind)?"Local vehicle detected":"Animal seen".equals(a.kind)?"Local animal detected":"Local motion detected";
+            String localLabel="Person lingering".equals(a.kind)?"Local person lingering":"Person seen".equals(a.kind)?"Local person detected":"Vehicle seen".equals(a.kind)?"Local vehicle detected":"Animal seen".equals(a.kind)?"Local animal detected":"Local motion detected";
             TextView detail=new TextView(this);detail.setText((AlertPreferences.isLocalMotion(a)?localLabel:a.kind)+"\n"+a.camera+" · "+a.arm);detail.setTextColor(Color.WHITE);detail.setTextSize(14);detail.setMaxLines(3);box.addView(detail);
             boolean interactive=!options.get("passivePopup",false)||(isTest(a)&&MainActivity.visible);
             org.videolan.libvlc.util.VLCVideoLayout preview=null;

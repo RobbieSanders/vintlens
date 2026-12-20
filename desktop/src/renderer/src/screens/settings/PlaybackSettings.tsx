@@ -21,6 +21,13 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
         <Toggle label="Also keep warm in background for instant alert popups" checked={bool(app.prefs.app, 'keepConnectedBackground', false)}
           onChange={v => kit.set('app', 'keepConnectedBackground', v)} />
       )}
+      <Toggle label="Reopen saved pop-out windows when VintLens opens" checked={bool(app.prefs.app, 'reopenPopouts', false)}
+        onChange={v => kit.set('app', 'reopenPopouts', v)} />
+      <SettingRow title="Camera Patrol (auto-cycle)" subtitle="Automatically rotates dashboard pages or Spotlight cameras."
+        value={num(app.prefs.layout, 'patrolSeconds', 0) > 0 ? `Every ${num(app.prefs.layout, 'patrolSeconds', 0)}s` : 'Off'}
+        onClick={() => kit.ask({ title: 'Camera Patrol interval', options: ['Off', 'Every 10 seconds', 'Every 20 seconds', 'Every 30 seconds', 'Every 60 seconds'],
+          selected: num(app.prefs.layout, 'patrolSeconds', 0) > 0 ? `Every ${num(app.prefs.layout, 'patrolSeconds', 0)} seconds` : 'Off',
+          apply: (_v, i) => kit.set('layout', 'patrolSeconds', [0, 10, 20, 30, 60][i]) })} />
     </SettingsCard>
     <SettingsCard>
       <Section>Local DVR</Section>

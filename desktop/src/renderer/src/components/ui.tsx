@@ -29,11 +29,11 @@ export function Hint(props: { children: ReactNode }): React.JSX.Element {
   return <div className="hint">{props.children}</div>
 }
 
-export function Heading(props: { title: string; status?: string; back?: { label: string; onClick: () => void }; actions?: ReactNode }): React.JSX.Element {
+export function Heading(props: { title: string; status?: string; back?: { label: string; onClick: () => void; onMouseEnter?: () => void }; actions?: ReactNode }): React.JSX.Element {
   return (
     <>
       <div className="heading-row">
-        {props.back && <Button className="back" onClick={props.back.onClick} title={props.back.label}>‹ {props.back.label}</Button>}
+        {props.back && <Button className="back" onClick={props.back.onClick} onMouseEnter={props.back.onMouseEnter} title={props.back.label}>‹ {props.back.label}</Button>}
         <img src={markIcon} alt="" />
         <h1>{props.title}</h1>
         {props.actions}

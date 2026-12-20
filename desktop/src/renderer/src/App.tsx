@@ -22,6 +22,9 @@ export function App(): React.JSX.Element {
   const prefsLoadedRef = useRef(false)
   prefsRef.current = prefs
   const [windowVisible, setWindowVisible] = useState(true)
+  const [recentAlert, setRecentAlert] = useState<{ camera: string; cameraKey: string; kind: string; time: number } | null>(null)
+  const alertClearTimer = useRef<number | null>(null)
+  const popoutsRestoredRef = useRef(false)
   const [notificationOnly, setNotificationOnly] = useState(false)
   const [overview, setOverview] = useState<OverviewView | null>(null)
   const [overviewAt, setOverviewAt] = useState(0)
@@ -66,6 +69,7 @@ export function App(): React.JSX.Element {
   const capacity = useCallback(() => {
     const layout = num(prefs.layout, 'layout', 0)
     if (bool(prefs.alerts, 'lowMemory', false) || layout === 1) return 1
+    if (layout === 5) return 4 // Spotlight: 1 big + up to 3 side strip
     if (layout === 4 || layout === 6 || layout === 9) return layout
     // Auto (0): fit all visible cameras cleanly up to 9 per page without empty placeholder tiles.
     return Math.min(9, Math.max(1, cameras.length))
@@ -126,6 +130,13 @@ export function App(): React.JSX.Element {
       api.on('access:suspended', () => { generation.current++; clearStills(); setNotificationOnly(false); setWindowVisible(true); go({ name: 'blank' }) }),
       api.on('access:resume', () => { setWindowVisible(true); if (screenRef.current.name === 'blank') entry('') }),
       api.on('window:visibility', visible => setWindowVisible(Boolean(visible))),
+      api.on('alert:camera', payload => {
+        const p = payload as { camera: string; cameraKey: string; kind: string; time: number }
+        if (!p || typeof p.camera !== 'string') return
+        setRecentAlert(p)
+        if (alertClearTimer.current) window.clearTimeout(alertClearTimer.current)
+        alertClearTimer.current = window.setTimeout(() => { alertClearTimer.current = null; setRecentAlert(null) }, 25000)
+      }),
       api.on('access:notification-entry', () => entry('')),
       api.on('access:renew-prompt', () => { if (!['blank', 'loading', 'login', 'pin', 'mfa', 'enroll'].includes(screenRef.current.name)) go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' }) }),
       api.on('access:settings-expired', () => {
@@ -191,9 +202,26 @@ export function App(): React.JSX.Element {
   const setPrefsMany = useCallback(async (scope: PrefScope, values: Record<string, PrefValue>) => {
     try { setPrefs(await api.setPrefs(scope, values)) } catch (e) { setStatus(message(e)) }
   }, [])
+  const prewarmDashboard = useCallback(() => {
+    if (notificationOnly || !cameras.length) return
+    const cap = capacity()
+    const pages = Math.max(1, Math.ceil(cameras.length / cap))
+    const page = Math.max(0, Math.min(gridPage, pages - 1))
+    const visible = cameras.slice(page * cap, page * cap + cap).slice(0, 4)
+    const transcode = bool(prefsRef.current.app, 'transcodeVideo', false)
+    for (const c of visible) void api.prewarm(c.key, false, transcode).catch(() => {})
+  }, [cameras, capacity, gridPage, notificationOnly])
+
+  useEffect(() => {
+    if (screen.name !== 'grid' || notificationOnly || popoutsRestoredRef.current) return
+    if (bool(prefs.app, 'reopenPopouts', false) && allCameras.length) {
+      popoutsRestoredRef.current = true
+      void api.restorePopouts().catch(() => {})
+    }
+  }, [screen.name, notificationOnly, prefs.app, allCameras.length])
 
   const context: AppContext = {
-    screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, setPrefsMany, windowVisible, notificationOnly, overview, overviewAt, loadOverview,
+    screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, setPrefsMany, windowVisible, recentAlert, prewarmDashboard, notificationOnly, overview, overviewAt, loadOverview,
     toast: showToast,
     status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, capacity,
     openSettings: category => {

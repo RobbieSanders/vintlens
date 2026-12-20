@@ -230,9 +230,27 @@ export function Activity(): React.JSX.Element {
     : overview ? `${overview.arm} · History as of ${hourMinute(app.overviewAt)} · Auto refresh: 60s` : 'Loading activity…'
   const target = (event: HistoryView) => app.allCameras.find(c => c.key === `${event.panel}:${event.device}`)
 
+  // Daily summary filter chips for Today's events.
+  const todayStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() })()
+  const todaySource = filters.tab === 'vivint' ? (overview?.events ?? []) : localItems
+  const todayCounts = {
+    doorbell: todaySource.filter(e => e.time >= todayStart && e.kind === 'Doorbell pressed').length,
+    person: todaySource.filter(e => e.time >= todayStart && (e.kind === 'Person seen' || e.kind === 'Person lingering')).length,
+    vehicle: todaySource.filter(e => e.time >= todayStart && e.kind === 'Vehicle seen').length,
+    animal: todaySource.filter(e => e.time >= todayStart && e.kind === 'Animal seen').length,
+    motion: todaySource.filter(e => e.time >= todayStart && e.kind === 'Motion detected').length
+  }
+  const todayTotal = todayCounts.doorbell + todayCounts.person + todayCounts.vehicle + todayCounts.animal + todayCounts.motion
+  const toggleChip = (type: string): void => {
+    if (filters.date === 'Today' && filters.type === type) { filters.date = 'All recent'; filters.type = 'All events' }
+    else { filters.date = 'Today'; filters.type = type }
+    setFocusIdx(-1)
+    setFilterTick(t => t + 1)
+  }
+
   return (
     <div className="page scroll" ref={pageRef}>
-      <Heading title="Recent activity" status={error || app.status || summary} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }) }} />
+      <Heading title="Recent activity" status={error || app.status || summary} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }), onMouseEnter: app.prewarmDashboard }} />
       <div className="cam-tabs" role="tablist" aria-label="Activity source">
         <button type="button" role="tab" aria-selected={filters.tab === 'vivint'}
           className={`cam-tab${filters.tab === 'vivint' ? ' active' : ''}`}
@@ -245,6 +263,36 @@ export function Activity(): React.JSX.Element {
           Local AI archive ({localItems.length})
         </button>
       </div>
+      {todayTotal > 0 && (
+        <div className="summary-chips" aria-label="Today's event summary">
+          <span className="chip-heading">Today:</span>
+          {todayCounts.doorbell > 0 && (
+            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Doorbell pressed' ? ' active' : ''}`} onClick={() => toggleChip('Doorbell pressed')}>
+              🔔 {todayCounts.doorbell} Doorbell
+            </button>
+          )}
+          {todayCounts.person > 0 && (
+            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Person seen' ? ' active' : ''}`} onClick={() => toggleChip('Person seen')}>
+              👤 {todayCounts.person} {todayCounts.person === 1 ? 'Person' : 'People'}
+            </button>
+          )}
+          {todayCounts.vehicle > 0 && (
+            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Vehicle seen' ? ' active' : ''}`} onClick={() => toggleChip('Vehicle seen')}>
+              🚗 {todayCounts.vehicle} {todayCounts.vehicle === 1 ? 'Vehicle' : 'Vehicles'}
+            </button>
+          )}
+          {todayCounts.animal > 0 && (
+            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Animal seen' ? ' active' : ''}`} onClick={() => toggleChip('Animal seen')}>
+              🐾 {todayCounts.animal} {todayCounts.animal === 1 ? 'Animal' : 'Animals'}
+            </button>
+          )}
+          {todayCounts.motion > 0 && (
+            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Motion detected' ? ' active' : ''}`} onClick={() => toggleChip('Motion detected')}>
+              ⚡ {todayCounts.motion} Motion
+            </button>
+          )}
+        </div>
+      )}
       <div className="toolbar">
         <Button onClick={() => setDialog('type')}>{filters.type}</Button>
         <Button onClick={() => setDialog('camera')}>{filters.camera}</Button>
@@ -257,7 +305,7 @@ export function Activity(): React.JSX.Element {
           void app.loadOverview(true).then(v => setError(v ? '' : 'Recent activity could not be loaded. Try refresh.'))
           loadLocal()
         }}>Refresh</Button>
-        <Button onClick={() => app.go({ name: 'grid' })}>Back to cameras</Button>
+        <Button onClick={() => app.go({ name: 'grid' })} onMouseEnter={app.prewarmDashboard}>Back to cameras</Button>
       </div>
 
       {filters.tab === 'vivint' ? <>
