@@ -62,8 +62,11 @@ final class AlertPreferences {
     }
     boolean liveDetectionEngine(){return "Live".equals(prefs.getString("detectionEngine","Buffered"));}
     String localPreviewMode(){
-        String p=prefs.getString("localPreview","Snapshot + Live video");
-        return "Snapshot + Live video".equals(p)||"Snapshot".equals(p)||"Recorded video".equals(p)||"Text only".equals(p)?p:"Snapshot + Live video";
+        String mode=previewMode();
+        if(AlertTiming.RECORDING.equals(mode))return "Recorded video";
+        if(AlertTiming.SNAPSHOT.equals(mode))return "Snapshot";
+        if(AlertTiming.TEXT.equals(mode))return "Text only";
+        return "Snapshot + Live video";
     }
     String aiZoneFor(String cameraKey){
         if(cameraKey!=null&&!cameraKey.isEmpty()){

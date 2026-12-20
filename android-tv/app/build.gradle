@@ -6,8 +6,8 @@ android {
         applicationId 'com.gathin.cameratest'
         minSdk 26
         targetSdk 34
-        versionCode 73
-        versionName '0.59.1'
+        versionCode 74
+        versionName '0.59.2'
     }
     signingConfigs {
         release {

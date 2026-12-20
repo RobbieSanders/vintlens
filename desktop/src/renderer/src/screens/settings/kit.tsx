@@ -8,7 +8,7 @@ export const LIVE = 'Live camera'
 export const RECORDING = 'Prefer recording (snapshot/live fallback)'
 export const SNAPSHOT = 'Event snapshot'
 export const TEXT = 'Text only'
-export const previewLabel = (v: string): string => (v === RECORDING ? 'Recorded video (preferred)' : v === SNAPSHOT ? 'Event photo' : v === LIVE ? 'Live video' : 'Text only')
+export const previewLabel = (v: string): string => (v === RECORDING ? 'Recorded clip' : v === SNAPSHOT ? 'Snapshot photo' : v === LIVE ? 'Live video' : 'Text only')
 export const previewMode = (alerts: Record<string, PrefValue>): string => {
   const saved = str(alerts, 'previewMode', '')
   if (saved === 'Prefer recording (live fallback)') return RECORDING

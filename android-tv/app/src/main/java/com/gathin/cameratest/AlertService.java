@@ -44,7 +44,7 @@ public final class AlertService extends AlertPopup {
         else registerReceiver(screenReceiver,filter);
         preferenceListener=(prefs,key)->ui.post(()->{
             if(activeAlert!=null&&!isTest(activeAlert)&&(!options.enabled()||!options.matches(activeAlert)))closePopup("Notification preferences changed");
-            if(AlertPreferences.isLocalMotion(activeAlert)){if("localPreview".equals(key)||!options.localMotionMatches(activeAlert,vault.sessionMarker()))closePopup("Local alert preferences changed");}
+            if(AlertPreferences.isLocalMotion(activeAlert)){if("previewMode".equals(key)||"localPreview".equals(key)||!options.localMotionMatches(activeAlert,vault.sessionMarker()))closePopup("Local alert preferences changed");}
             else if(!options.previewEnabled()||"previewMode".equals(key))stopPreview();
             if(("dnd".equals(key)||"snoozeUntil".equals(key))&&running)updateRunningStatus();
             refreshRealtime();

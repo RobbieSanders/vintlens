@@ -24,10 +24,10 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
     <SettingsCard>
       <Section>Appearance & preview</Section>
       {kit.toggle('Show popup over other apps', 'overlay', false)}
-      <SettingRow title="Alert preview" subtitle="Video or photo shown inside the popup when a Vivint alert arrives." value={previewLabel(mode)}
+      <SettingRow title="Popup preview" subtitle="Applies to both Local AI alerts (including indoor cameras) and Vivint alerts. Recorded clip uses a local 5–10s PC buffer for Local AI; Live video shows the AI snapshot then live stream." value={previewLabel(mode)}
         onClick={() => {
-          const modes = [RECORDING, LIVE, SNAPSHOT, TEXT]
-          kit.ask({ title: 'Notification preview', options: modes.map(previewLabel), selected: previewLabel(mode), apply: (_v, i) => { void api.setPreviewMode(modes[i]).then(app.setPrefs) } })
+          const modes = [LIVE, RECORDING, SNAPSHOT, TEXT]
+          kit.ask({ title: 'Popup preview (Local AI & Vivint)', options: modes.map(previewLabel), selected: previewLabel(mode), apply: (_v, i) => { void api.setPreviewMode(modes[i]).then(app.setPrefs) } })
         }} />
       {kit.toggle('Hands-free popup (click-through)', 'passivePopup', false)}
       <Hint>Off: shows Dismiss and View live buttons. On: closes automatically and clicks pass through to the app underneath.</Hint>

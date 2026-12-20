@@ -4,7 +4,7 @@ import { Button, ConfirmDialog, Hint, Section, Toggle } from '../../components/u
 import { bool, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneSummary } from '../../../../shared/zones'
 import type { CameraAiStatus, PrefValue } from '../../../../shared/types'
-import { SettingRow, SettingsCard, type Kit } from './kit'
+import { SettingRow, SettingsCard, previewLabel, previewMode, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
 
@@ -245,9 +245,10 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && (
       <SettingsCard>
-        <Section>Shared popup preview, archive & engine</Section>
-        {kit.pick('Popup preview', 'localPreview', ['Snapshot + Live video', 'Snapshot', 'Recorded video', 'Text only'], 'Snapshot + Live video',
-          'Snapshot + Live video shows the AI box immediately, then switches to live video.')}
+        <Section>Shared archive, schedule & capture engine</Section>
+        <SettingRow title="Popup preview" subtitle="Shared with Vivint alerts — change under Settings › Popups."
+          value={previewLabel(previewMode(a))}
+          onClick={() => app.setSettingsCategory('Popups')} />
         {kit.pick('Capture engine', 'detectionEngine', ['Live', 'Buffered'], 'Live', 'Live analyzes frames in real time; Buffered is the compatibility fallback.')}
         {kit.toggle('GPU acceleration for YOLOX-s AI (DirectML)', 'aiGpu', false)}
         <Hint>Uses your Windows GPU when supported by DirectML (falls back to CPU automatically).</Hint>

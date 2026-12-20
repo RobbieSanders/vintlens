@@ -12,12 +12,12 @@ const MAX_CLIP = 12 * 1024 * 1024
 export class LocalEventPreview {
   clip: string | null
   private constructor(readonly key: string, readonly session: string, readonly pixels: Uint8Array, readonly boxes: Box[], clip: string | null,
-    readonly status: string, readonly clipDurationMs = 0, readonly clipBytes = 0, readonly clipSegments = 0) {
+    readonly status: string, readonly clipDurationMs = 0, readonly clipBytes = 0, readonly clipSegments = 0, readonly deferredClip = false) {
     this.clip = clip
   }
 
-  static snapshot(key: string, session: string, pixels: Uint8Array, boxes: Box[], status: string): LocalEventPreview {
-    return new LocalEventPreview(key, session, pixels.slice(), boxes, null, status)
+  static snapshot(key: string, session: string, pixels: Uint8Array, boxes: Box[], status: string, deferredClip = false): LocalEventPreview {
+    return new LocalEventPreview(key, session, pixels.slice(), boxes, null, status, 0, 0, 0, deferredClip)
   }
 
   static capture(cacheRoot: string, key: string, session: string, pixels: Uint8Array, boxes: Box[], segment: string | null, playlist: string | null, video: boolean, budgetMs = 250): LocalEventPreview {

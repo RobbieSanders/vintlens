@@ -63,8 +63,11 @@ export class AlertPreferences {
   localQuietNow(): boolean { return this.get('localQuietEnabled', false) && AlertLogic.quiet(minuteOfDay(), this.localQuietStart(), this.localQuietEnd()) }
   liveDetectionEngine(): boolean { return this.prefs.str('detectionEngine', 'Live') === 'Live' }
   localPreviewMode(): string {
-    const p = this.prefs.str('localPreview', 'Snapshot + Live video')
-    return p === 'Recorded video' || p === 'Text only' || p === 'Snapshot' ? p : 'Snapshot + Live video'
+    const mode = this.previewMode()
+    if (mode === AlertLogic.RECORDING) return 'Recorded video'
+    if (mode === AlertLogic.SNAPSHOT) return 'Snapshot'
+    if (mode === AlertLogic.TEXT) return 'Text only'
+    return 'Snapshot + Live video'
   }
   localDetectionMode(): string { return this.prefs.str('localDetectionMode', 'AI person') === 'Basic motion' ? 'Basic motion' : 'AI person' }
   localAlwaysAlert(): boolean { return this.get('localAlwaysAlert', false) }

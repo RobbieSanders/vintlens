@@ -308,6 +308,18 @@ describe('alert snooze', () => {
     expect(opts.snoozedNow()).toBe(false)
     expect(opts.matches(alert)).toBe(true)
   })
+  it('unifies Local AI preview mode with the single Popups preview setting', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-preview-'))
+    const opts = new AlertPreferences(new Store(join(dir, 'alerts.json')))
+    opts.setPreviewMode('Live camera')
+    expect(opts.localPreviewMode()).toBe('Snapshot + Live video')
+    opts.setPreviewMode('Prefer recording (snapshot/live fallback)')
+    expect(opts.localPreviewMode()).toBe('Recorded video')
+    opts.setPreviewMode('Event snapshot')
+    expect(opts.localPreviewMode()).toBe('Snapshot')
+    opts.setPreviewMode('Text only')
+    expect(opts.localPreviewMode()).toBe('Text only')
+  })
 })
 
 describe('MediaRegistry malformed URLs', () => {

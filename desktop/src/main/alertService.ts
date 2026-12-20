@@ -163,7 +163,7 @@ export class AlertService {
     const active = this.activeAlert
     if (active && !active.key.startsWith('test') && (!this.options.enabled() || !this.options.matches(active))) this.closePopup('Notification preferences changed')
     if (AlertPreferences.isLocalMotion(this.activeAlert)) {
-      if (key === 'localPreview' || !this.options.localMotionMatches(this.activeAlert!, this.deps.vault.sessionMarker())) this.closePopup('Local alert preferences changed')
+      if (key === 'previewMode' || key === 'localPreview' || !this.options.localMotionMatches(this.activeAlert!, this.deps.vault.sessionMarker())) this.closePopup('Local alert preferences changed')
     } else if (this.activeAlert && (!this.options.previewEnabled() || key === 'previewMode')) this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance')
     if (key === 'enabled') { if (this.options.enabled()) this.start(); else this.stop() }
     if (key === 'dnd' || key === 'snoozeUntil') { this.scheduleSnoozeRefresh(); this.refreshTrayStatus() }
@@ -663,7 +663,7 @@ export class AlertService {
     const wantRecordedPopup = this.options.localPreviewMode() === 'Recorded video'
     const wantArchiveClip = this.options.saveLocalEvents()
     if (local && captured && captured.key === a.key && this.localImageAllowed(a, captured.session)) {
-      const deferred = captured.status.startsWith('Preparing recent recording')
+      const deferred = captured.deferredClip || captured.status.startsWith('Preparing recent recording')
       let clipUrl: string | null = null
       if (wantRecordedPopup && captured.clip) clipUrl = this.adoptLocalClip(captured.detachClip())
       localPreview = { pixels: captured.pixels, width: FRAME_WIDTH, height: FRAME_HEIGHT, boxes: captured.boxes, status: captured.status, clipUrl, deferred: deferred && wantRecordedPopup }
@@ -679,7 +679,7 @@ export class AlertService {
         }
       }
       this.d.setMany({ localPreview53Status: localPreview.status, previewState: localPreview.status })
-    } else if (local && captured && captured.key === a.key && wantArchiveClip && captured.status.startsWith('Preparing recent recording')) {
+    } else if (local && captured && captured.key === a.key && wantArchiveClip && (captured.deferredClip || captured.status.startsWith('Preparing recent recording'))) {
       if (this.handoff.request(a.key)) {
         this.localTimeout = setTimeout(() => this.failDeferredLocalClip(a.key, 'Recording preparation timed out'), 10000)
       }
@@ -715,6 +715,7 @@ export class AlertService {
     const event = this.activeAlert
     if (!event || event.key !== key || !this.handoff.complete(key)) return
     if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
+    if (this.options.localPreviewMode() !== 'Recorded video') return
     if (!this.localImageAllowed(event, this.deps.vault.sessionMarker())) { this.deps.popups.send('popup:stop-preview', 'Preview hidden for privacy or performance'); return }
     this.d.setMany({ localPreview53Status: reason, previewState: reason, liveClipStage55: reason })
     this.deps.popups.send('popup:local-clip', { url: null, status: reason })

@@ -237,8 +237,8 @@ abstract class SettingsScreen extends ActivityScreens {
                     });
                     camToggle("Alert always (even when Disarmed)","localAlwaysAlert",camKey,false,null);
                     button("Live detection test",this::showLocalMotionTest);
-                    section("Shared preview, schedule & capture engine");
-                    button("Popup preview: "+alerts.localPreviewMode(),()->chooseAlertText("Local alert preview","localPreview",new String[]{"Snapshot + Live video","Snapshot","Recorded video","Text only"}));
+                    section("Shared schedule & capture engine");
+                    button("Popup preview: "+previewLabel(alerts.previewMode())+" (Popups ›)",()->{settingsCategory="Popups";showSettings();});
                     button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine",new String[]{"Live","Buffered"}));
                     Switch lq=new Switch(this);lq.setText("Pause Local AI on a schedule");lq.setTextSize(16);lq.setTextColor(WHITE);lq.setPadding(dp(10),dp(4),dp(10),dp(4));lq.setBackground(focusBackground());lq.setChecked(alerts.get("localQuietEnabled",false));lq.setFocusable(true);
                     LinearLayout.LayoutParams lqp=new LinearLayout.LayoutParams(-1,dp(46));lqp.topMargin=dp(6);root.addView(lq,lqp);
@@ -256,8 +256,8 @@ abstract class SettingsScreen extends ActivityScreens {
             case "Popups":
                 section("Appearance & controls");
                 toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
-                button("Alert preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
-                root.addView(text("Recorded video shows what happened; live video shows what is happening now. If a recording is unavailable, a snapshot or live video may be shown.",13,MUTED));
+                button("Popup preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
+                root.addView(text("Applies to both Local AI alerts (including indoor cameras) and Vivint alerts. Recorded clip uses a local 5–10s TV buffer for Local AI; Live video shows the AI snapshot then live stream.",13,MUTED));
                 toggle("Hands-free popup","passivePopup",false,null);
                 root.addView(text("Off: Dismiss and View live buttons. On: closes automatically without taking remote focus.",13,MUTED));
                 section("Placement & timing");
@@ -414,7 +414,7 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     void renderAbout(){
         String ver=appVersion();
-        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.59.1":ver),22,WHITE));
+        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.59.2":ver),22,WHITE));
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
@@ -468,17 +468,17 @@ abstract class SettingsScreen extends ActivityScreens {
         }).setNegativeButton("Cancel",null).show();
     }
     String previewLabel(String value){
-        if(AlertTiming.RECORDING.equals(value))return "Recorded video (preferred)";
-        if(AlertTiming.SNAPSHOT.equals(value))return "Event photo";
+        if(AlertTiming.RECORDING.equals(value))return "Recorded clip";
+        if(AlertTiming.SNAPSHOT.equals(value))return "Snapshot photo";
         if(AlertTiming.LIVE.equals(value))return "Live video";
         return "Text only";
     }
     void choosePreviewMode(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
-        String[] modes={AlertTiming.RECORDING,AlertTiming.LIVE,AlertTiming.SNAPSHOT,AlertTiming.TEXT};
+        String[] modes={AlertTiming.LIVE,AlertTiming.RECORDING,AlertTiming.SNAPSHOT,AlertTiming.TEXT};
         String[] labels=new String[modes.length];for(int i=0;i<modes.length;i++)labels[i]=previewLabel(modes[i]);
         int selected=Arrays.asList(modes).indexOf(alerts.previewMode());
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Notification preview").setSingleChoiceItems(labels,selected,(d,i)->{
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Popup preview (Local AI & Vivint)").setSingleChoiceItems(labels,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.previewMode(modes[i]);d.dismiss();showSettings();}else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
     }

@@ -493,9 +493,10 @@ export class LocalMotionMonitor {
         if (usingLive) {
           const deferred = wantClip && this.recorder.recordingEnabled()
           this.eventPreview = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes,
-            deferred && video ? 'Preparing recent recording · Snapshot shown' : video ? 'Live recording unavailable · Snapshot shown' : 'Detection snapshot')
+            deferred && video ? 'Preparing recent recording · Snapshot shown' : video ? 'Live recording unavailable · Snapshot shown' : 'Detection snapshot',
+            deferred)
           if (deferred) {
-            this.pendingLiveClip = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes, 'Preparing recent recording')
+            this.pendingLiveClip = LocalEventPreview.snapshot(event.key, marker, triggerFrame, boxes, 'Preparing recent recording', true)
             this.pendingClipDeadline = performance.now() + 6000
             this.pendingClipWall = eventWall
             if (video) this.d.setMany({ liveClipStage55: 'Awaiting popup handoff', liveClipWait55: 0, liveClipPrepare55: 0, liveClipBytes55: 0, liveClipDuration55: 0, liveClipSegments55: 0, liveClipFirstFrame55: 0 })
