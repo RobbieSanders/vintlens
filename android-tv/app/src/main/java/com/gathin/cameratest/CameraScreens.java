@@ -111,6 +111,14 @@ abstract class CameraScreens extends AuthScreens {
             renew.setTextColor(0xff102031);renew.setBackground(primaryBackground());
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,dp(38));rp.topMargin=dp(6);root.addView(renew,rp);
         }
+        updateBanner=makeButton(availableUpdate!=null?"VintLens for TV "+availableUpdate+" is available  ·  How to update ›":"",this::showUpdateDialog);
+        StateListDrawable ubBg=new StateListDrawable();
+        GradientDrawable ubFocus=shape(0xff26435e,0xffffffff);ubFocus.setStroke(dp(2),0xffffffff);
+        ubBg.addState(new int[]{android.R.attr.state_focused},ubFocus);
+        ubBg.addState(new int[]{},shape(0xff192d42,ACCENT));
+        updateBanner.setBackground(ubBg);
+        updateBanner.setVisibility(availableUpdate!=null&&!updateDismissed&&!notificationOnly?View.VISIBLE:View.GONE);
+        LinearLayout.LayoutParams up=new LinearLayout.LayoutParams(-1,dp(38));up.topMargin=dp(6);root.addView(updateBanner,up);
         LinearLayout grid=new LinearLayout(this);grid.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,0,1);gp.topMargin=dp(9);root.addView(grid,gp);
         tileButtons.clear();
@@ -165,6 +173,7 @@ abstract class CameraScreens extends AuthScreens {
             int focus=Math.max(0,Math.min(selectedIndex-gridPage*capacity(),tileButtons.size()-1));tileButtons.get(focus).requestFocus();
         }else list.requestFocus();
         loadOverview(false);
+        if(!notificationOnly)checkForUpdates(false);
     }
     void cameraOptions(VivintClient.Camera camera,int index){
         final boolean hd=hdAvailable(camera);
@@ -285,8 +294,8 @@ abstract class CameraScreens extends AuthScreens {
             // HD that fails every attempt does not work on this camera: stop offering it, show SD.
             if(single&&hd&&alternate){
                 markHdUnavailable(camera);liveHistory(camera.name+" · HD hidden for this camera (did not play)");
-                Toast.makeText(this,"HD isn't available on this camera. Showing SD.",Toast.LENGTH_LONG).show();
-                showSingle(camera,false,audio,false);return;
+                showSingle(camera,false,audio,false);
+                showNotice("HD isn't available on this camera. Showing SD.");return;
             }
             label.setText(single?"Video unavailable · Try again later":"Unavailable · Open camera to retry");label.setVisibility(View.VISIBLE);return;
         }
@@ -384,8 +393,8 @@ abstract class CameraScreens extends AuthScreens {
                                 if(maxGap>1000||fps<8){
                                     liveHistory(camera.name+" · HD too choppy ("+String.format(java.util.Locale.US,"%.1f",fps)+" pictures/s); HD hidden for this camera");
                                     markHdUnavailable(camera);
-                                    Toast.makeText(CameraScreens.this,"HD is too choppy on this camera. Showing SD.",Toast.LENGTH_LONG).show();
-                                    showSingle(camera,false,audio,false);return;
+                                    showSingle(camera,false,audio,false);
+                                    showNotice("HD is too choppy on this camera. Showing SD.");return;
                                 }
                             }
                         }

@@ -196,8 +196,8 @@ abstract class AuthScreens extends UiKit {
                         if(!current(g))return;
                         pending=null;busy=false;renewing=false;grantAfterPin(until);setCameras(found);
                         getSharedPreferences("renewal_notice",MODE_PRIVATE).edit().clear().apply();
-                        Toast.makeText(this,"Signed in again. Your 30-day session restarted.",Toast.LENGTH_LONG).show();
                         showGrid();
+                        showNotice("Signed in again. Your 30-day session restarted.");
                     });
                     return;
                 }

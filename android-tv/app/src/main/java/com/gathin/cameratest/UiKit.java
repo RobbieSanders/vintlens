@@ -41,7 +41,7 @@ abstract class UiKit extends Activity {
     static boolean foregroundAlert(String kind){
         MainActivity a=foreground.get();
         if(a==null||!foregroundAlertAllowed())return false;
-        Toast.makeText(a,"VintLens: "+kind,Toast.LENGTH_LONG).show();
+        a.showNotice("VintLens: "+kind);
         return true;
     }
     static final int BG=0xff0b1420, PANEL=0xff182635, WHITE=0xfff5f8fc, MUTED=0xffa8bdd0, ACCENT=0xffa3ddff;
@@ -142,6 +142,91 @@ abstract class UiKit extends Activity {
     VivintClient pending;
     LinearLayout root;
     TextView status;
+    TextView noticeView;
+    Button updateBanner;
+    String availableUpdate;
+    boolean updateDismissed,updateChecking;
+    long lastUpdateCheckAt;
+    String updateDetail="Checks GitHub Releases for newer Android TV versions.";
+    final Runnable hideNotice=()->{
+        if(noticeView!=null)noticeView.animate().alpha(0f).setDuration(350L).withEndAction(()->{if(noticeView!=null)noticeView.setVisibility(View.GONE);}).start();
+    };
+    void showNotice(String message){
+        if(message==null||message.isEmpty())return;
+        ui.post(()->{
+            if(noticeView==null||isFinishing()||isDestroyed())return;
+            ui.removeCallbacks(hideNotice);
+            noticeView.animate().cancel();
+            noticeView.setText(message);
+            noticeView.setAlpha(0f);
+            noticeView.setVisibility(View.VISIBLE);
+            noticeView.animate().alpha(1f).setDuration(180L).start();
+            ui.postDelayed(hideNotice,5600L);
+        });
+    }
+    String appVersion(){
+        try{
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+            return info.versionName!=null?info.versionName:"";
+        }catch(Exception e){return "";}
+    }
+    void checkForUpdates(boolean manual){
+        long now=SystemClock.elapsedRealtime();
+        if(updateChecking||(!manual&&lastUpdateCheckAt>0&&now-lastUpdateCheckAt<6L*3600L*1000L))return;
+        updateChecking=true;
+        if(manual){
+            updateDetail="Checking for updates…";
+            if("settings".equals(screen)&&"Account".equals(settingsCategory))showSettings();
+        }
+        final String current=appVersion();
+        Thread t=new Thread(()->{
+            UpdateChecker.Result result=UpdateChecker.check(current);
+            ui.post(()->{
+                updateChecking=false;
+                lastUpdateCheckAt=SystemClock.elapsedRealtime();
+                if(result.error!=null){
+                    updateDetail=result.error;
+                }else if(result.version!=null){
+                    if(!result.version.equals(availableUpdate))updateDismissed=false;
+                    availableUpdate=result.version;
+                    updateDetail="VintLens "+result.version+" is available on GitHub Releases.";
+                }else{
+                    availableUpdate=null;
+                    updateDetail=current.isEmpty()?"VintLens is up to date.":"VintLens "+current+" is up to date.";
+                }
+                if(isFinishing()||isDestroyed())return;
+                if("grid".equals(screen)&&updateBanner!=null){
+                    if(availableUpdate!=null&&!updateDismissed&&!notificationOnly){
+                        updateBanner.setText("VintLens for TV "+availableUpdate+" is available  ·  How to update ›");
+                        updateBanner.setVisibility(View.VISIBLE);
+                    }else updateBanner.setVisibility(View.GONE);
+                }else if("settings".equals(screen)&&"Account".equals(settingsCategory)){
+                    showSettings();
+                }
+            });
+        },"vintlens-update-check");
+        t.setDaemon(true);
+        t.start();
+    }
+    void showUpdateDialog(){
+        if(availableUpdate==null)return;
+        String version=availableUpdate;
+        String body="A newer Android TV build (VintLens "+version+") is available on GitHub Releases:\n\n"
+            +UpdateChecker.RELEASES_PAGE+"\n\n"
+            +"Look for the latest \"VintLens for Android TV\" release and download VintLens-v"+version+".apk using the Downloader app on your TV, a USB drive, or ADB:\n\n"
+            +"adb install -r VintLens-v"+version+".apk\n\n"
+            +"Install it directly over your existing app (do not uninstall first) to keep your PIN, Vivint session and settings.";
+        closeProtectedDialog();
+        protectedDialog=new android.app.AlertDialog.Builder(this)
+            .setTitle("Update available · VintLens "+version)
+            .setMessage(body)
+            .setPositiveButton("Close",null)
+            .setNegativeButton("Later",(d,w)->{
+                updateDismissed=true;
+                if(updateBanner!=null)updateBanner.setVisibility(View.GONE);
+            })
+            .show();
+    }
     volatile String screen="entry";
     String targetCamera;
     volatile boolean motionTestOpen;
@@ -186,12 +271,22 @@ abstract class UiKit extends Activity {
         return d;
     }
     void page(String title,String detail,boolean scroll){
+        ui.removeCallbacks(hideNotice);updateBanner=null;
         resetAuthFeedback();authForm=false;primaryAdded=false;numericFields.clear();numericTarget=null;numericKeys.clear();numericEntryLabel=null;keypadAdded=false;
+        FrameLayout host=new FrameLayout(this);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff142333,BG,0xff080e16}));
         root.setPadding(dp(22),dp(12),dp(22),dp(12));
-        if(scroll){ScrollView view=new ScrollView(this);view.setFillViewport(true);view.addView(root);setContentView(view);}
-        else setContentView(root);
+        if(scroll){ScrollView view=new ScrollView(this);view.setFillViewport(true);view.addView(root);host.addView(view,new FrameLayout.LayoutParams(-1,-1));}
+        else host.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        noticeView=text("",14,WHITE);noticeView.setGravity(Gravity.CENTER);noticeView.setFocusable(false);noticeView.setClickable(false);
+        noticeView.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+        noticeView.setPadding(dp(18),dp(10),dp(18),dp(10));
+        GradientDrawable nb=shape(0xf5142333,ACCENT);nb.setCornerRadius(dp(12));noticeView.setBackground(nb);noticeView.setElevation(dp(8));
+        noticeView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams np=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);np.topMargin=dp(56);np.leftMargin=dp(24);np.rightMargin=dp(24);
+        host.addView(noticeView,np);
+        setContentView(host);
         LinearLayout headingRow=new LinearLayout(this);headingRow.setGravity(Gravity.CENTER_VERTICAL);
         ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.ic_security);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setPadding(dp(3),dp(3),dp(3),dp(3));
         LinearLayout.LayoutParams markParams=new LinearLayout.LayoutParams(dp(30),dp(30));markParams.rightMargin=dp(14);headingRow.addView(mark,markParams);

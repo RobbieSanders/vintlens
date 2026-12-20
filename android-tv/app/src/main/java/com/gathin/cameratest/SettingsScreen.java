@@ -206,6 +206,11 @@ abstract class SettingsScreen extends ActivityScreens {
                 button("Renew Vivint sign-in now",this::showRenew);
                 root.addView(text("Signs in to Vivint again and restarts the 30 days. Your PIN, cameras and settings stay the same. A reminder appears on the dashboard and as a notification during the last three days.",13,MUTED));
                 button("Forget session / Sign out",this::confirmSignOut);
+                section("Updates");
+                root.addView(text(updateDetail,13,MUTED));
+                Button checkUpdates=button(updateChecking?"Checking for updates…":"Check for updates",()->checkForUpdates(true));
+                checkUpdates.setEnabled(!updateChecking);
+                if(availableUpdate!=null)button("How to install VintLens "+availableUpdate,this::showUpdateDialog);
                 section("About");renderAbout();break;
             default:renderAbout();
 

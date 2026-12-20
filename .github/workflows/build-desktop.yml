@@ -99,11 +99,30 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
-      - name: Build and publish installer
+      - name: Build installer
         env:
           # Code signing is automatic when these secrets exist (base64 .pfx and its password).
           CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           VINTLENS_UPDATE_REPO: ${{ vars.VINTLENS_UPDATE_REPO || github.repository }}
+        run: npm run dist
+      - name: Publish GitHub release (with auto-update metadata)
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        shell: pwsh
+        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run ${{ (github.event_name == 'push' || inputs.publish) && 'release' || 'dist' }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $files = @("dist/VintLens-Setup-$version.exe", "dist/VintLens-Setup-$version.exe.blockmap", "dist/latest.yml") | Where-Object { Test-Path $_ }
+          if (-not ($files -contains "dist/VintLens-Setup-$version.exe") -or -not ($files -contains "dist/latest.yml")) {
+            throw "Expected installer and latest.yml in dist/, found: $($files -join ', ')"
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "VintLens for Windows $version" --notes "VintLens for Windows $version (built from $env:GITHUB_SHA)" --target $env:GITHUB_SHA --latest
+          } else {
+            gh release edit $tag --title "VintLens for Windows $version" --draft=false --prerelease=false --latest
+          }
+          gh release upload $tag @files --clobber
