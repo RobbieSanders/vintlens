@@ -24,7 +24,7 @@ final class SessionVault {
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final Object STORAGE=new Object();
     private static final Object NETWORK=new Object();
-    private static final long CAMERA_CACHE_MS=60000L;
+    private static final long CAMERA_CACHE_MS=300000L;
     private static CameraInventory inventory;
     private static final class CameraInventory {
         final String session;

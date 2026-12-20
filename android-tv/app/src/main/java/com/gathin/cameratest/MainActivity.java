@@ -96,6 +96,11 @@ public final class MainActivity extends DiagnosticsDialogs {
     @Override public void onUserInteraction(){
         super.onUserInteraction();
         if(unlockedScreen())resetIdle();
+        if(settingsUntil>SystemClock.elapsedRealtime()&&("settings".equals(screen)||"manage".equals(screen)||"changePin".equals(screen))){
+            settingsUntil=SystemClock.elapsedRealtime()+300000L;
+            ui.removeCallbacks(settingsExpiry);
+            ui.postDelayed(settingsExpiry,300000L);
+        }
     }
     boolean unlockedScreen(){
         return sessionUntil>0&&("settingsPin".equals(screen)||"grid".equals(screen)||"single".equals(screen)||"list".equals(screen)||"settings".equals(screen)||"changePin".equals(screen)||"refresh".equals(screen)||"activity".equals(screen)||"manage".equals(screen)||"recordings".equals(screen)||"recorded".equals(screen)||"event".equals(screen));

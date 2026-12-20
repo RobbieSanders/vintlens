@@ -157,7 +157,8 @@ abstract class AlertPopup extends Service {
                     diagnostics().edit().putString("previewLookup",(cacheHit?"Memory cache hit":"Camera lookup (cache miss or queued refresh)")+" · "+previewLookupMs+" ms").apply();
                     if(stream==null){finishPreviewLoading();state.setText("Preview unavailable");diagnostics().edit().putString("previewState","No unique compatible stream").apply();return;}
                     try{
-                        ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching="+(options.fastPreviewBuffer()?500:1000),"--no-video-title-show"));
+                        int cacheMs=options.fastPreviewBuffer()?350:500;
+                        ArrayList<String> args=new ArrayList<>(Arrays.asList("--quiet","--network-caching="+cacheMs,"--no-video-title-show"));
                         previewVlc=new org.videolan.libvlc.LibVLC(this,args);
                         previewPlayer=new org.videolan.libvlc.MediaPlayer(previewVlc);
                         previewPlayer.attachViews(layout,null,false,true);
@@ -177,7 +178,7 @@ abstract class AlertPopup extends Service {
                         });
                         previewOutput=false;previewReadySince=0;lastPreviewFrames=0;lastPreviewFrameAt=0;autoOpenRequested=false;previewFallbackReported=false;
                         previewPlayerAt=SystemClock.elapsedRealtime();
-                        diagnostics().edit().putString("previewState","Connecting using TextureView · "+(options.softwarePreview()?"software":"hardware")+" decoder · "+(options.fastPreviewBuffer()?500:1000)+" ms buffer").apply();
+                        diagnostics().edit().putString("previewState","Connecting using TextureView · "+(options.softwarePreview()?"software":"hardware")+" decoder · "+cacheMs+" ms buffer").apply();
                         previewPlayer.play();
                         previewTimeout=()->{
                             if(generation==previewGeneration&&!previewOutput){

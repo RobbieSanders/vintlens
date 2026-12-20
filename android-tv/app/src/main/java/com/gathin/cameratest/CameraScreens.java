@@ -123,20 +123,25 @@ abstract class CameraScreens extends AuthScreens {
         LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,0,1);gp.topMargin=dp(9);root.addView(grid,gp);
         tileButtons.clear();
         final int id=videoGeneration;
-        int columns=capacity()==1?1:2;
-        int rows=capacity()==1?1:2;
-        for(int row=0;row<rows;row++){
+        int visibleCount=Math.max(0,Math.min(capacity(),cameras.size()-gridPage*capacity()));
+        int columns=visibleCount<=1?1:2;
+        int rows=visibleCount<=2?1:2;
+        if(visibleCount==0){
+            TextView empty=text("No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.",15,MUTED);
+            empty.setGravity(Gravity.CENTER);
+            grid.addView(empty,new LinearLayout.LayoutParams(-1,-1));
+        }else for(int row=0;row<rows;row++){
             LinearLayout line=new LinearLayout(this);line.setOrientation(LinearLayout.HORIZONTAL);
             grid.addView(line,new LinearLayout.LayoutParams(-1,0,1));
             for(int col=0;col<columns;col++){
                 int local=row*columns+col,index=gridPage*capacity()+local;
+                LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(0,-1,1);tp.setMargins(dp(4),dp(4),dp(4),dp(4));
+                if(index>=cameras.size()){
+                    View spacer=new View(this);line.addView(spacer,tp);continue;
+                }
                 LinearLayout tile=new LinearLayout(this);tile.setOrientation(LinearLayout.VERTICAL);tile.setPadding(dp(6),dp(5),dp(6),dp(6));
                 tile.setBackground(glass());
-                LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(0,-1,1);tp.setMargins(dp(4),dp(4),dp(4),dp(4));line.addView(tile,tp);
-                if(index>=cameras.size()){
-                    TextView empty=text("No additional camera",14,MUTED);empty.setGravity(Gravity.CENTER);
-                    tile.addView(empty,new LinearLayout.LayoutParams(-1,-1));continue;
-                }
+                line.addView(tile,tp);
                 VivintClient.Camera camera=cameras.get(index);
                 FrameLayout frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);
                 tile.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
