@@ -98,9 +98,18 @@ export class MediaRegistry {
     const range = request.headers.get('range')
     if (range && /^bytes=\d*-\d*$/.test(range)) headers.Range = range
     let response: globalThis.Response
+    // Timeout applies to receiving headers only; clearing it once connected prevents long
+    // recordings from being cut off mid-playback at 45 seconds.
+    const connect = new AbortController()
+    const timer = setTimeout(() => connect.abort(), 45000)
+    const onAbort = (): void => connect.abort()
+    request.signal.addEventListener('abort', onAbort, { once: true })
     try {
-      response = await fetch(entry.url, { headers, redirect: 'manual', signal: AbortSignal.any([AbortSignal.timeout(45000), request.signal]) })
+      response = await fetch(entry.url, { headers, redirect: 'manual', signal: connect.signal })
+      clearTimeout(timer)
     } catch (e) {
+      clearTimeout(timer)
+      request.signal.removeEventListener('abort', onAbort)
       entry.lastStatus = -1
       entry.blocked = /certificate|ssl|tls/i.test(String((e as { cause?: { code?: string } }).cause?.code ?? ''))
       return status(502)

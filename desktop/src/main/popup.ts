@@ -10,10 +10,16 @@ export class PopupManager {
   private layout: PopupLayout | null = null
   private area: WorkArea | null = null
   private height = 140
+  private protectedContent = true
   onClosed: ((owner: number) => void) | null = null
   onVisibility: ((state: string) => void) | null = null
 
   constructor(private readonly preload: string, private readonly load: (win: BrowserWindow, page: 'popup') => void) {}
+
+  setContentProtection(on: boolean): void {
+    this.protectedContent = on
+    if (this.window && !this.window.isDestroyed()) this.window.setContentProtection(on)
+  }
 
   get active(): boolean { return !!this.window && !this.window.isDestroyed() }
   get webContentsId(): number { return this.window && !this.window.isDestroyed() ? this.window.webContents.id : -1 }
@@ -52,7 +58,7 @@ export class PopupManager {
         webPreferences: { preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false }
       })
       win.setAlwaysOnTop(true, 'screen-saver')
-      win.setContentProtection(true)
+      win.setContentProtection(this.protectedContent)
       win.setVisibleOnAllWorkspaces(true)
       if (!layout.interactive) win.setIgnoreMouseEvents(true)
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

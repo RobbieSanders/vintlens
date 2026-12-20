@@ -3,7 +3,7 @@ import { api, message, type UpdateStatus } from './api'
 import { Ctx, bool, num, orderCameras, type AppContext, type Screen } from './state'
 import type { CameraView, EntryResult, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
 import { Enroll, Login, Mfa, PinScreen, SettingsPin, ChangePin } from './screens/Auth'
-import { Grid, List, Manage, Refresh } from './screens/Cameras'
+import { Grid, List, Manage, Refresh, UpdateBanner } from './screens/Cameras'
 import { Single } from './screens/Single'
 import { Activity, EventLoading, Recorded, Recordings } from './screens/Activity'
 import { Settings } from './screens/settings/Settings'
@@ -196,6 +196,7 @@ export function App(): React.JSX.Element {
   return (
     <Ctx.Provider value={context}>
       <div className="app">
+        {screen.name !== 'blank' && <UpdateBanner global />}
         <ScreenView screen={screen} />
         {toastText && <div key={toastText} className="toast" role="status">{toastText}</div>}
       </div>

@@ -70,6 +70,7 @@ app.whenReady().then(async () => {
   const icon = nativeImage.createFromPath(join(resources(), 'icon.png'))
   const preload = join(__dirname, '../preload/index.js')
   const popups = new PopupManager(preload, load)
+  popups.setContentProtection(stores.security.bool('contentProtection', true))
   const updates = new Updates()
 
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
@@ -83,6 +84,13 @@ app.whenReady().then(async () => {
 
   let alerts!: AlertService
   let releaseMainMedia = (): void => {}
+  const contentProtection = (): boolean => stores.security.bool('contentProtection', true)
+  const applyContentProtection = (): void => {
+    const on = contentProtection()
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setContentProtection(on)
+    for (const { win } of popouts.values()) if (!win.isDestroyed()) win.setContentProtection(on)
+    popups.setContentProtection(on)
+  }
   const applyLoginItem = (): void => {
     if (!app.isPackaged) return
     const enabled = vault.exists() && options.enabled() && options.get('startWithWindows', true)
@@ -116,7 +124,7 @@ app.whenReady().then(async () => {
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })
     win.setAlwaysOnTop(true, 'floating')
-    win.setContentProtection(true)
+    win.setContentProtection(contentProtection())
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', event => event.preventDefault())
     const id = win.webContents.id
@@ -133,6 +141,7 @@ app.whenReady().then(async () => {
   }
 
   const showMain = (): void => {
+    updates.checkIfStale()
     if (!mainWindow || mainWindow.isDestroyed()) createMain(false)
     else {
       if (mainWindow.isMinimized()) mainWindow.restore()
@@ -167,6 +176,7 @@ app.whenReady().then(async () => {
     popupId: () => popups.webContentsId,
     hideMainWindow: () => hideMain(),
     applyLoginItem,
+    applyContentProtection,
     windowShown: () => windowShown() || (!!mainWindow && !mainWindow.isDestroyed() && !startHidden && !mainWindow.isMinimized()),
     onScreen: name => keepAwake(stores.security.bool('keepAwake', true) && ['grid', 'single', 'recorded'].includes(name)),
     popoutIds: () => [...popouts.keys()],
@@ -176,8 +186,17 @@ app.whenReady().then(async () => {
     installUpdate: () => { quitting = true; updates.install() }
   }))
 
+  let updateNotifiedVersion = ''
   updates.onChange = status => {
-    if (status.state === 'ready') updateTray(trayText)
+    if (status.state === 'ready') {
+      updateTray(trayText)
+      if (status.version && status.version !== updateNotifiedVersion && Notification.isSupported() && !windowShown()) {
+        updateNotifiedVersion = status.version
+        const n = new Notification({ title: `VintLens ${status.version} is ready`, body: 'Click to open VintLens and restart to install the update.', icon })
+        n.on('click', () => showMain())
+        n.show()
+      }
+    }
     send('update:status', status)
   }
   updates.start()
@@ -232,7 +251,7 @@ app.whenReady().then(async () => {
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })
     mainWindow = win
-    win.setContentProtection(true)
+    win.setContentProtection(contentProtection())
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(process.env.ELECTRON_RENDERER_URL ?? 'file://')) event.preventDefault() })
     let pendingMaximize = !!saved.maximized

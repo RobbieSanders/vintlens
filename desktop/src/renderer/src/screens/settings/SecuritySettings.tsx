@@ -25,6 +25,7 @@ export function SecuritySettings({ kit }: { kit: Kit }): React.JSX.Element {
       {kit.toggleSecurity('View camera alerts without entering PIN', 'notification', true)}
       {kit.toggleSecurity('Ask for PIN after Windows locks or sleeps', 'sleep', false)}
       {kit.toggle('Ask for PIN after 5 minutes of inactivity', 'idleLock', false)}
+      {kit.toggleSecurity('Block screenshots and screen sharing', 'contentProtection', true)}
       <Hint>Your PIN is always required to open protected settings.</Hint>
     </SettingsCard>
     <SettingsCard>

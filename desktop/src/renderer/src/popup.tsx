@@ -50,7 +50,11 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
   const stop = (): void => { generation.current++; cleanup.current?.(); cleanup.current = null }
 
   useLayoutEffect(() => {
-    const report = (): void => api.popupHeight(Math.ceil(root.current?.getBoundingClientRect().height ?? 120) + 2)
+    let last = 0
+    const report = (): void => {
+      const h = Math.ceil(root.current?.getBoundingClientRect().height ?? 120)
+      if (h > 0 && h !== last) { last = h; api.popupHeight(h) }
+    }
     report()
     const observer = new ResizeObserver(report)
     if (root.current) observer.observe(root.current)

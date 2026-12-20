@@ -1,7 +1,7 @@
 // Settings shell: category navigation plus a clear way back to the cameras.
 import { useEffect } from 'react'
 import { api } from '../../api'
-import { Button, Heading, Section } from '../../components/ui'
+import { Button, Heading } from '../../components/ui'
 import { useApp } from '../../state'
 import { AccountSettings } from './AccountSettings'
 import { CamerasSettings } from './CamerasSettings'
@@ -13,12 +13,22 @@ import { PlaybackSettings } from './PlaybackSettings'
 import { PopupSettings } from './PopupSettings'
 import { SecuritySettings } from './SecuritySettings'
 
-const CATEGORIES = ['Cameras', 'Playback', 'Security', 'Notifications', 'Local detection', 'Popups', 'Diagnostics', 'Account'] as const
+const CATEGORIES = [
+  { id: 'Cameras', icon: '📷', subtitle: 'Dashboard grid, favorites, camera discovery and Activity thumbnails' },
+  { id: 'Playback', icon: '▶', subtitle: 'Live streaming, local DVR rewind buffer and video compatibility' },
+  { id: 'Security', icon: '🔒', subtitle: 'PIN prompt schedule, idle lock and wake protection' },
+  { id: 'Notifications', icon: '🔔', subtitle: 'Which cameras and Vivint events alert you, and quiet hours' },
+  { id: 'Local detection', icon: '👁', subtitle: 'Offline on-device motion and AI person detection while in the tray' },
+  { id: 'Popups', icon: '🪟', subtitle: 'Always-on-top alert window position, monitor, preview and tests' },
+  { id: 'Diagnostics', icon: '🛠', subtitle: 'Safe bug reports, live status and advanced troubleshooting' },
+  { id: 'Account', icon: '👤', subtitle: 'Vivint session renewal, automatic updates and license notices' }
+] as const
 
 export function Settings(): React.JSX.Element {
   const app = useApp()
   const { kit, dialogs } = useKit()
   const category = app.settingsCategory
+  const active = CATEGORIES.find(c => c.id === category) ?? CATEGORIES[0]
   const close = (): void => app.go({ name: 'grid' })
 
   useEffect(() => {
@@ -49,11 +59,22 @@ export function Settings(): React.JSX.Element {
         actions={<div className="actions"><Button primary onClick={close}>Done</Button></div>} />
       <div className="settings">
         <nav aria-label="Settings categories">
-          {CATEGORIES.map(c => <Button key={c} className={category === c ? 'current' : ''} onClick={() => { app.setStatus(''); app.setSettingsCategory(c) }}>{category === c ? '●  ' : ''}{c}</Button>)}
+          {CATEGORIES.map(c => (
+            <button key={c.id} type="button" className={`nav-item${category === c.id ? ' current' : ''}`}
+              onClick={() => { app.setStatus(''); app.setSettingsCategory(c.id) }}>
+              <span className="nav-icon" aria-hidden="true">{c.icon}</span>
+              <span>{c.id}</span>
+            </button>
+          ))}
         </nav>
         <div className="content glass">
-          <Section>{category}</Section>
-          {content()}
+          <div className="settings-inner">
+            <div className="settings-head">
+              <h2>{active.id}</h2>
+              <p>{active.subtitle}</p>
+            </div>
+            {content()}
+          </div>
         </div>
       </div>
       {dialogs}

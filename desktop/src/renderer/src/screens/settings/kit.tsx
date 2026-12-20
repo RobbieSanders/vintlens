@@ -58,7 +58,7 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
     a, s, set,
     toggle: (label, key, def) => <Toggle label={label} checked={bool(a, key, def)} onChange={v => set('alerts', key, v)} />,
     toggleSecurity: (label, key, def) =>
-      <Toggle label={label} checked={bool(s, key, def)} disabled={strict && key !== 'keepAwake' && key !== 'floatingControls'} onChange={v => set('security', key, v)} />,
+      <Toggle label={label} checked={bool(s, key, def)} disabled={strict && key !== 'keepAwake' && key !== 'floatingControls' && key !== 'contentProtection'} onChange={v => set('security', key, v)} />,
     pick: (title, key, values, fallback, subtitle) => (
       <SettingRow title={title} subtitle={subtitle} value={str(a, key, fallback)}
         onClick={() => setChoice({ title, options: values, selected: str(a, key, fallback), apply: v => set('alerts', key, v) })} />

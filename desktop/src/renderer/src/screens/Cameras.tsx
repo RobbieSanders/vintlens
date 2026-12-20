@@ -52,23 +52,27 @@ export function RenewBanner(): React.JSX.Element | null {
   )
 }
 
-export function UpdateBanner(): React.JSX.Element | null {
+export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Element | null {
   const app = useApp()
   if (app.notificationOnly || app.updateDismissed) return null
   if (app.update?.state === 'downloading') {
     return (
-      <div className="banner info" role="status">
-        <span>Downloading VintLens {app.update.version} in the background…</span>
+      <div className={props.global ? 'app-update-bar' : undefined}>
+        <div className="banner info" role="status">
+          <span>Downloading VintLens {app.update.version} in the background…</span>
+        </div>
       </div>
     )
   }
   if (app.update?.state !== 'ready') return null
   return (
-    <div className="banner info" role="status">
-      <span>VintLens {app.update.version} is ready to install.</span>
-      <div className="banner-actions">
-        <Button primary onClick={() => void api.installUpdate()}>Restart to update</Button>
-        <Button onClick={app.dismissUpdate}>Later</Button>
+    <div className={props.global ? 'app-update-bar' : undefined}>
+      <div className="banner info" role="status">
+        <span>VintLens {app.update.version} is ready to install.</span>
+        <div className="banner-actions">
+          <Button primary onClick={() => void api.installUpdate()}>Restart to update</Button>
+          <Button onClick={app.dismissUpdate}>Later</Button>
+        </div>
       </div>
     </div>
   )
@@ -103,7 +107,6 @@ export function Grid(): React.JSX.Element {
     <div className="page">
       <Heading title="VintLens" status={app.status || status} />
       <RenewBanner />
-      <UpdateBanner />
       <div className="toolbar">
         <Button onClick={() => app.go({ name: 'list' })}>All cameras</Button>
         <Button onClick={() => app.go({ name: 'activity' })}>Activity</Button>
@@ -173,49 +176,100 @@ export function List(): React.JSX.Element {
   )
 }
 
+function LayoutCard(props: { count: 1 | 4 | 9; title: string; desc: string; selected: boolean; onClick: () => void }): React.JSX.Element {
+  const cols = props.count === 1 ? 1 : props.count === 4 ? 2 : 3
+  return (
+    <button type="button" className={`layout-card${props.selected ? ' selected' : ''}`} onClick={props.onClick}>
+      <span className="mini-grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }} aria-hidden="true">
+        {Array.from({ length: props.count }, (_, i) => <span key={i} />)}
+      </span>
+      <span className="layout-title">{props.title}</span>
+      <span className="layout-desc">{props.desc}</span>
+    </button>
+  )
+}
+
 export function Manage(props: { from?: 'settings' }): React.JSX.Element {
   const app = useApp()
   const layout = app.prefs.layout
   const ordered = orderCameras(app.allCameras, layout)
   const current = num(layout, 'layout', 4)
+  const [dragKey, setDragKey] = useState<string | null>(null)
   const done = (): void => app.go(props.from === 'settings' ? { name: 'settings' } : { name: 'grid' })
-  const move = async (index: number, delta: number): Promise<void> => {
+  const isFav = (c: CameraView): boolean => bool(layout, 'favorite:' + c.key, false)
+  const favorites = ordered.filter(isFav)
+  const others = ordered.filter(c => !isFav(c))
+
+  const saveGroupOrder = async (group: CameraView[], isFavoritesGroup: boolean): Promise<void> => {
+    const merged = isFavoritesGroup ? [...group, ...others] : [...favorites, ...group]
+    for (let i = 0; i < merged.length; i++) await app.setPref('layout', 'order:' + merged[i].key, i)
+  }
+  const moveInGroup = async (group: CameraView[], isFavoritesGroup: boolean, index: number, delta: number): Promise<void> => {
     const other = index + delta
-    if (other < 0 || other >= ordered.length) return
-    const fav = (c: CameraView): boolean => bool(layout, 'favorite:' + c.key, false)
-    if (fav(ordered[index]) !== fav(ordered[other])) { app.setStatus('Reorder within the same favorite group.'); return }
-    const next = [...ordered]
+    if (other < 0 || other >= group.length) return
+    const next = [...group]
     ;[next[index], next[other]] = [next[other], next[index]]
-    for (let i = 0; i < next.length; i++) await app.setPref('layout', 'order:' + next[i].key, i)
+    await saveGroupOrder(next, isFavoritesGroup)
+  }
+  const dropInGroup = async (group: CameraView[], isFavoritesGroup: boolean, targetKey: string): Promise<void> => {
+    if (!dragKey || dragKey === targetKey) return
+    const from = group.findIndex(c => c.key === dragKey)
+    const to = group.findIndex(c => c.key === targetKey)
+    setDragKey(null)
+    if (from < 0 || to < 0) return
+    const next = [...group]
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    await saveGroupOrder(next, isFavoritesGroup)
   }
   const setLayout = (value: number): void => { void app.setPref('layout', 'layout', value); app.setGridPage(0) }
-  return (
-    <div className="page scroll">
-      <Heading title="Camera organization" status={app.status || 'Favorite cameras appear first. Hidden cameras remain available in All cameras.'}
-        back={{ label: props.from === 'settings' ? 'Settings' : 'Dashboard', onClick: done }} />
-      <Section>Dashboard layout</Section>
-      <div className="toolbar">
-        <Button onClick={() => setLayout(1)}>{current === 1 ? '● Focus (1)' : 'Focus (1)'}</Button>
-        <Button onClick={() => setLayout(4)}>{current === 4 ? '● Quad (4)' : 'Quad (4)'}</Button>
-        <Button onClick={() => setLayout(9)}>{current === 9 ? '● Large (9)' : 'Large (9)'}</Button>
-      </div>
-      <div className="hint">Large shows nine cameras per page, for big or high-resolution monitors. Low-memory mode always uses Focus.</div>
-      <Section>Your cameras</Section>
-      {ordered.map((camera, i) => {
-        const favorite = bool(layout, 'favorite:' + camera.key, false), hidden = bool(layout, 'hidden:' + camera.key, false)
+
+  const renderGroup = (title: string, group: CameraView[], isFavoritesGroup: boolean, offset: number): React.JSX.Element => (
+    <div className="settings-card">
+      <Section>{title}</Section>
+      {group.map((camera, i) => {
+        const favorite = isFav(camera), hidden = bool(layout, 'hidden:' + camera.key, false)
         return (
-          <div key={camera.key} className="stack" style={{ marginBottom: 6 }}>
-            <div style={{ fontSize: 17 }}>{camera.name}</div>
-            <div className="toolbar">
-              <Button onClick={() => void app.setPref('layout', 'favorite:' + camera.key, !favorite)}>{favorite ? '★ Favorite' : '☆ Favorite'}</Button>
-              <Button onClick={() => void app.setPref('layout', 'hidden:' + camera.key, !hidden)}>{hidden ? 'Show' : 'Hide'}</Button>
-              <Button disabled={i === 0} onClick={() => void move(i, -1)}>↑ Move</Button>
-              <Button disabled={i + 1 >= ordered.length} onClick={() => void move(i, 1)}>↓ Move</Button>
+          <div key={camera.key} className={`manage-row${hidden ? ' muted-row' : ''}${dragKey === camera.key ? ' dragging' : ''}`}
+            draggable onDragStart={() => setDragKey(camera.key)} onDragEnd={() => setDragKey(null)}
+            onDragOver={e => { if (dragKey && group.some(c => c.key === dragKey)) e.preventDefault() }}
+            onDrop={e => { e.preventDefault(); void dropInGroup(group, isFavoritesGroup, camera.key) }}>
+            <span className="manage-handle" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+            <span className="manage-num">{offset + i + 1}</span>
+            <div className="manage-info">
+              <div className="manage-name">{camera.name}</div>
+              <div className="manage-meta">{hidden ? 'Hidden from dashboard (still in All cameras)' : favorite ? 'Pinned to top of dashboard' : 'Shown on dashboard'}</div>
+            </div>
+            <div className="manage-actions">
+              <Button className="small" onClick={() => void app.setPref('layout', 'favorite:' + camera.key, !favorite)} title={favorite ? 'Remove from favorites' : 'Pin as favorite'}>{favorite ? '★ Favorite' : '☆ Favorite'}</Button>
+              <Button className="small" onClick={() => void app.setPref('layout', 'hidden:' + camera.key, !hidden)} title={hidden ? 'Show on dashboard' : 'Hide from dashboard'}>{hidden ? 'Show' : 'Hide'}</Button>
+              <Button className="small" disabled={i === 0} onClick={() => void moveInGroup(group, isFavoritesGroup, i, -1)} title="Move up">↑</Button>
+              <Button className="small" disabled={i + 1 >= group.length} onClick={() => void moveInGroup(group, isFavoritesGroup, i, 1)} title="Move down">↓</Button>
             </div>
           </div>
         )
       })}
-      <Button primary onClick={done}>Done</Button>
+    </div>
+  )
+
+  return (
+    <div className="page scroll">
+      <Heading title="Organize cameras & layout" status={app.status || 'Choose how many cameras appear per page, pin favorites, or drag rows to reorder.'}
+        back={{ label: props.from === 'settings' ? 'Settings' : 'Dashboard', onClick: done }}
+        actions={<div className="actions"><Button primary onClick={done}>Done</Button></div>} />
+      <div className="manage-shell">
+        <div className="settings-card">
+          <Section>Dashboard grid</Section>
+          <div className="layout-cards">
+            <LayoutCard count={1} title="Focus (1)" desc="One large camera per page" selected={current === 1} onClick={() => setLayout(1)} />
+            <LayoutCard count={4} title="Quad (4)" desc="2×2 grid (recommended)" selected={current === 4} onClick={() => setLayout(4)} />
+            <LayoutCard count={9} title="Large (9)" desc="3×3 grid for big monitors" selected={current === 9} onClick={() => setLayout(9)} />
+          </div>
+          <div className="hint">Low-memory mode in Playback settings always uses Focus (1).</div>
+        </div>
+        {favorites.length > 0 && renderGroup('Favorites (shown first)', favorites, true, 0)}
+        {others.length > 0 && renderGroup(favorites.length > 0 ? 'Other cameras' : 'Your cameras', others, false, favorites.length)}
+      </div>
     </div>
   )
 }

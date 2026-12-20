@@ -35,7 +35,7 @@ export class Updates {
 
   checkIfStale(): void {
     if (!this.configured || this.current.state === 'checking' || this.current.state === 'downloading' || this.current.state === 'ready') return
-    if (Date.now() - this.lastCheck >= 30 * 60 * 1000) void this.check()
+    if (Date.now() - this.lastCheck >= 2 * 60 * 1000) void this.check()
   }
 
   async check(): Promise<UpdateStatus> {

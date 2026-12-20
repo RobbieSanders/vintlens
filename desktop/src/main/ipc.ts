@@ -44,6 +44,7 @@ export interface IpcDeps {
   popupId: () => number
   hideMainWindow: (exit: boolean) => void
   applyLoginItem: () => void
+  applyContentProtection: () => void
   onScreen: (name: string) => void
   windowShown: () => boolean
   popoutIds: () => number[]
@@ -477,6 +478,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     stores[scope].set(k, value)
     if (scope === 'alerts' && (k === 'enabled' || k === 'startWithWindows')) deps.applyLoginItem()
     if (scope === 'security' && (k === 'mode' || k === 'hours')) access.regrant()
+    if (scope === 'security' && k === 'contentProtection') deps.applyContentProtection()
     return snapshot()
   })
   handle('prefs:profile', (_e, name: unknown) => { access.requireSettings(); options.applyProfile(str(name, 32)); return snapshot() })

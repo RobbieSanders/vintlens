@@ -306,7 +306,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   const controls = (
     <div className={fullscreen ? 'controls glass' : 'stack'}>
       <div className="status">{app.status || position}</div>
-      <input type="range" min={0} max={Math.max(1, Math.round(duration))} step={1000} value={Math.round(current)} disabled={!ready || duration <= 0}
+      <input type="range" min={0} max={Math.max(1, Math.round(duration))} step={100} value={Math.round(current)} disabled={!ready || duration <= 0}
         aria-label="Recording timeline" onChange={e => { if (v) v.currentTime = Number(e.target.value) / 1000 }} />
       <div className="toolbar">
         <Button onClick={back}>Back</Button>
