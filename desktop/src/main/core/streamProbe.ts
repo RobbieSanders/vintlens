@@ -5,7 +5,7 @@ import type { Stream, StreamTransport } from './provider'
 import { FfmpegProcess, rtspInput } from '../media/ffmpeg'
 import type { StreamProbeResult } from '../../shared/types'
 
-const ALLOWED_PROTOCOLS = new Set(['rtsp:', 'rtsps:', 'http:', 'https:'])
+const ALLOWED_PROTOCOLS = new Set(['rtsp:', 'rtsps:', 'http:', 'https:', 'webrtc:', 'webrtcs:'])
 
 export interface ValidatedStreamUrl {
   /** Sanitized URL with any embedded user:pass stripped out. */
@@ -26,7 +26,7 @@ export function validateStreamUrl(raw: string): ValidatedStreamUrl {
     throw new SafeError('Enter a valid stream URL (for example, rtsp://192.168.1.50:554/stream1).')
   }
   if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
-    throw new SafeError('Stream URL must start with rtsp://, rtsps://, http://, or https://.')
+    throw new SafeError('Stream URL must start with rtsp://, rtsps://, http://, https://, or webrtc://.')
   }
   if (!parsed.hostname) throw new SafeError('Stream URL must include a camera IP address or hostname.')
 
@@ -40,13 +40,16 @@ export function validateStreamUrl(raw: string): ValidatedStreamUrl {
   parsed.hash = ''
 
   const lowerPath = parsed.pathname.toLowerCase()
-  const transport: StreamTransport = parsed.protocol === 'rtsp:' || parsed.protocol === 'rtsps:'
-    ? 'rtsp'
-    : lowerPath.endsWith('.m3u8')
-      ? 'hls'
-      : lowerPath.includes('mjpg') || lowerPath.includes('mjpeg')
-        ? 'mjpeg'
-        : 'hls'
+  const transport: StreamTransport = parsed.protocol === 'webrtc:' || parsed.protocol === 'webrtcs:'
+    || lowerPath.endsWith('/whep') || lowerPath.includes('/api/webrtc')
+    ? 'webrtc'
+    : parsed.protocol === 'rtsp:' || parsed.protocol === 'rtsps:'
+      ? 'rtsp'
+      : lowerPath.endsWith('.m3u8')
+        ? 'hls'
+        : lowerPath.includes('mjpg') || lowerPath.includes('mjpeg') || lowerPath.includes('snapshot')
+          ? 'mjpeg'
+          : 'hls'
 
   return {
     address: parsed.toString(),

@@ -3,6 +3,7 @@ import { api } from '../api'
 import type { CameraView } from '../../../shared/types'
 import { MsePlayer } from './mse'
 import { RawPlayer } from './rawPlayer'
+import { WebRtcPlayer } from './webrtc'
 
 export interface LiveVideoProps {
   camera: CameraView
@@ -75,7 +76,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     const single = props.mode === 'single'
     const quality = props.hd ? 'HD' : 'SD'
     let disposed = false
-    let player: MsePlayer | RawPlayer | null = null
+    let player: MsePlayer | RawPlayer | WebRtcPlayer | null = null
     let streamId: string | null = null
     let mainShown = false
     // TV-style playback is tried once per opening; a failed switch never loops.
@@ -90,8 +91,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     const teardown = (): void => {
       clearTimers()
       cancelFrame?.(); cancelFrame = null
+      // WebRtcPlayer.stop() closes the peer connection and its signaling session in main.
       player?.stop(); player = null
-      if (streamId) void api.closeStream(streamId)
+      if (streamId && !streamId.startsWith('webrtc:')) void api.closeStream(streamId)
       streamId = null
     }
     // Per-attempt record for diagnostics and safe reports (camera page: the whole sequence).
@@ -190,6 +192,43 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       later(monitor, 1000)
     }
 
+    // WebRTC (WHEP / plugin signaling proxied through main): Chromium's native jitter buffer.
+    const startWebRtc = (attempt: number, attemptStarted: number): void => {
+      element.style.display = ''
+      if (canvas.current) canvas.current.style.display = 'none'
+      let frames = false
+      const fail = (reason: string): void => {
+        if (disposed || player !== rtc) return
+        record(`Attempt ${attempt + 1} (${quality}, WebRTC) ended: ${reason}`)
+        reconnect(attempt)
+      }
+      const rtc = new WebRtcPlayer(element, props.camera.key, props.hd, props.audio, {
+        ready: () => { if (!frames && !disposed) latest.current.onLabel('Waiting for video…', true) },
+        failed: fail,
+        ended: () => fail('connection closed')
+      })
+      player = rtc
+      element.muted = !props.audio
+      element.volume = props.audio ? 1 : 0
+      void rtc.start()
+      cancelFrame = onNextFrame(element, () => {
+        if (disposed || player !== rtc || frames) return
+        frames = true
+        mainShown = true
+        hideStill()
+        if (single) latest.current.onLabel('Live · WebRTC' + (props.audio ? (rtc.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
+        else latest.current.onLabel('', false)
+        const attemptMs = Math.round(performance.now() - attemptStarted)
+        latest.current.onFirstFrame?.({ hd: props.hd, attempt, confirmed: true, attemptMs, source: 'WebRTC' })
+      })
+      // No picture within 15 s: retry with the usual bounded attempts.
+      later(() => {
+        if (disposed || player !== rtc || frames) return
+        record(`Attempt ${attempt + 1} (${quality}, WebRTC): no picture after ${Math.round((performance.now() - attemptStarted) / 1000)} s`)
+        reconnect(attempt)
+      }, 15000)
+    }
+
     const start = async (attempt: number, transcode = latest.current.transcode): Promise<void> => {
       if (disposed) return
       const attemptStarted = performance.now()
@@ -212,6 +251,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       const id = handle.id
       streamId = id
       const canvasEl = canvas.current!
+      if (handle.transport === 'webrtc') { startWebRtc(attempt, attemptStarted); return }
       if (handle.decoded) { startDecoded(handle.url, id, attempt, attemptStarted); return }
       element.style.display = ''; canvasEl.style.display = 'none'
       let frames = false, output = false, outputAt = 0, previous = -1, lastFrame = performance.now()

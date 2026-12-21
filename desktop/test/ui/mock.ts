@@ -1,6 +1,6 @@
 // Development-only mock of the preload bridge so the real renderer can be screenshotted
 // without a Vivint account. Data is fake.
-import type { CameraCapabilities, CameraView, HistoryView, InstalledPluginInfo, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
+import type { BridgeAddInput, CameraCapabilities, CameraView, HistoryView, InstalledPluginInfo, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
 
 const VIVINT_CAPS: CameraCapabilities = { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: true, pushEvents: true }
 const BATTERY_CAPS: CameraCapabilities = { continuousStream: false, localAiSupported: false, dvrSupported: false, audio: true, cloudHistory: true, pushEvents: true }
@@ -196,6 +196,41 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
   'alerts:snooze': () => ({ until: 0 }),
   'history:overview': () => ({ arm: 'Armed Stay', dvr: false, historyAvailable: true, events, signature: 'x' }),
   'stream:open': () => { throw new Error('Unavailable') },
+  // Battery / on-demand stills: Backyard returns a picture; other battery cameras have none yet (placeholder).
+  'stream:snapshot': async (cameraKey, force) => {
+    await delay(force ? 600 : 250)
+    const cam = cameras.find(c => c.key === cameraKey)
+    if (!cam || cam.key.endsWith(':gate')) return { image: null, capturedAt: Date.now(), cached: false }
+    const stamp = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a6a7e"/><stop offset=".55" stop-color="#2c4434"/><stop offset="1" stop-color="#1a2a1e"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><rect x="60" y="150" width="190" height="120" fill="#5b4a3c"/><polygon points="50,150 155,90 260,150" fill="#3e3128"/><rect x="420" y="200" width="160" height="12" fill="#6b5a44"/><text x="16" y="28" fill="#fff" font-family="Segoe UI" font-size="16" opacity=".85">${cam.name.toUpperCase()}  ${stamp}</text></svg>`
+    return { image: `data:image/svg+xml;base64,${btoa(svg)}`, capturedAt: Date.now() - (force ? 0 : 20000), cached: !force }
+  },
+  'stream:webrtc-offer': async () => { await delay(400); throw new Error('WebRTC is not available in the UI preview.') },
+  'stream:webrtc-close': () => undefined,
+  'sources:bridge-inspect': async input => {
+    await delay(900)
+    const i = input as BridgeAddInput
+    if (/fail|bad/i.test(i.baseUrl)) throw new Error(`Couldn’t reach ${i.baseUrl} — check the address and that the server is running.`)
+    if (i.kind === 'homeassistant' && !i.token) throw new Error('Home Assistant rejected the access token.')
+    const names = i.kind === 'homeassistant' ? ['Front Doorbell', 'Back Patio', 'Nursery'] : i.kind === 'frigate' ? ['driveway', 'front_yard', 'garage', 'side_gate'] : ['porch', 'garage_cam']
+    return {
+      kind: i.kind, baseUrl: i.baseUrl, serverName: i.kind === 'homeassistant' ? 'Home Assistant 2026.12' : i.kind === 'frigate' ? 'Frigate 0.16' : 'go2rtc 1.9.9',
+      cameras: names.map(n => ({ id: n, name: n.replace(/_/g, ' ').replace(/\b\w/g, m => m.toUpperCase()), entityId: i.kind === 'homeassistant' ? `camera.${n.toLowerCase().replace(/ /g, '_')}` : undefined }))
+    }
+  },
+  'sources:bridge-add': async input => {
+    await delay(900)
+    const i = input as BridgeAddInput
+    const id = `bridge-${Date.now().toString(36)}`
+    const label = i.label || (i.kind === 'homeassistant' ? 'Home Assistant' : i.kind === 'frigate' ? 'Frigate NVR' : 'Home go2rtc')
+    const src = { sourceId: `bridge:${id}`, sourceName: label, providerId: 'bridge' }
+    const ha = i.kind === 'homeassistant'
+    cameras.push({ name: ha ? 'Front Doorbell' : 'Porch', key: `${src.sourceId}:a`, qualities: ['HD'], ...src, capabilities: ha ? BATTERY_CAPS : { ...RTSP_CAPS, localAiSupported: !i.preferWebRtc, dvrSupported: !i.preferWebRtc } })
+    cameras.push({ name: ha ? 'Back Patio' : 'Garage Cam', key: `${src.sourceId}:b`, qualities: ['SD', 'HD'], ...src, capabilities: ha ? BATTERY_CAPS : RTSP_CAPS })
+    const source: SourceSummary = { instanceId: id, providerId: 'bridge', label, enabled: true, status: 'connected', cameraCount: 2 }
+    sources.push(source)
+    return { source, cameras: [...cameras] }
+  },
   'app:version': () => '0.56.0',
   'update:status': () => ({ state: 'not-configured', version: '', detail: 'Automatic updates are not configured for this build.' })
 }

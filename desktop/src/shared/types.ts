@@ -153,6 +153,26 @@ export interface InstalledPluginInfo {
   error?: string
 }
 
+export type BridgeKind = 'go2rtc' | 'frigate' | 'homeassistant'
+
+export interface BridgeInspectResult {
+  kind: BridgeKind
+  baseUrl: string
+  serverName: string
+  cameras: Array<{ id: string; name: string; entityId?: string }>
+}
+
+export interface BridgeAddInput {
+  kind: BridgeKind
+  baseUrl: string
+  label?: string
+  username?: string
+  password?: string
+  token?: string
+  rtspPort?: number
+  preferWebRtc?: boolean
+}
+
 export interface AccessState {
   sessionUntil: number
   viewUntil: number
@@ -175,10 +195,23 @@ export interface StreamHandle {
   url: string
   quality: Quality
   label: string
+  /** Transport used by LiveVideo ('mse' fragmented MP4, 'raw' FFmpeg decoded canvas, or 'webrtc' RTCPeerConnection). */
+  transport?: 'mse' | 'raw' | 'webrtc'
   /** True when this camera stream is converted to standard H.264 (remembered compatibility fix). */
   converted?: boolean
   /** True when FFmpeg decodes this stream and sends raw pictures (TV-style fallback). */
   decoded?: boolean
+}
+
+export interface WebRtcOfferResponse {
+  sessionId: string
+  sdpAnswer: string
+}
+
+export interface CameraSnapshotResponse {
+  image: string | null
+  capturedAt: number
+  cached: boolean
 }
 
 export interface DvrStatus {

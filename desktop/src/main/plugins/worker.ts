@@ -129,6 +129,25 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         result = await plugin.listCameras(instanceId, secrets, label)
         break
       }
+      case 'offerWebRtc': {
+        if (!plugin) throw new Error('Plugin not initialized.')
+        if (!plugin.offerWebRtc) throw new Error('This plugin does not support WebRTC signaling.')
+        const instanceId = String(p.instanceId ?? '')
+        const cameraKey = String(p.cameraKey ?? '')
+        const sdpOffer = String(p.sdpOffer ?? '')
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        result = await plugin.offerWebRtc(instanceId, cameraKey, sdpOffer, secrets)
+        break
+      }
+      case 'fetchSnapshot': {
+        if (!plugin) throw new Error('Plugin not initialized.')
+        if (!plugin.fetchSnapshot) { result = null; break }
+        const instanceId = String(p.instanceId ?? '')
+        const cameraKey = String(p.cameraKey ?? '')
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        result = await plugin.fetchSnapshot(instanceId, cameraKey, secrets)
+        break
+      }
       case 'fetchHistory': {
         if (!plugin) throw new Error('Plugin not initialized.')
         if (!plugin.fetchHistory) { result = []; break }

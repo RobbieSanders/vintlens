@@ -16,8 +16,7 @@ await build({
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  outfile: join(outDir, 'index.cjs'),
-  external: ['@grpc/grpc-js']
+  outfile: join(outDir, 'index.cjs')
 })
 
 const manifest = {

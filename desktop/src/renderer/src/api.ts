@@ -1,6 +1,6 @@
 import type {
-  AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, InstalledPluginInfo, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
-  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, RtspCameraInput, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamProbeResult, StreamRequest
+  AccessState, AiHardwareProfile, BridgeAddInput, BridgeInspectResult, CameraAiStatus, CameraSnapshotResponse, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, InstalledPluginInfo, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
+  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, RtspCameraInput, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamProbeResult, StreamRequest, WebRtcOfferResponse
 } from '../../shared/types'
 
 const bridge = window.vintlens
@@ -36,6 +36,8 @@ export const api = {
   addOnvifCamera: (input: OnvifAddInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:onvif-add', input),
   connectPluginSource: (pluginId: string, config: Record<string, string>, label?: string) => call<SourceAuthResult>('sources:plugin-connect', pluginId, config, label ?? ''),
   verifyPluginSource: (pluginId: string, code: string) => call<SourceAuthResult>('sources:plugin-verify', pluginId, code),
+  inspectBridge: (input: BridgeAddInput) => call<BridgeInspectResult>('sources:bridge-inspect', input),
+  addBridge: (input: BridgeAddInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:bridge-add', input),
   plugins: () => call<InstalledPluginInfo[]>('plugins:list'),
   installPluginZip: () => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-zip'),
   installPluginFolder: () => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-folder'),
@@ -46,6 +48,9 @@ export const api = {
   openStream: (request: StreamRequest) => call<StreamHandle>('stream:open', request),
   closeStream: (id: string) => call<void>('stream:close', id),
   streamError: (id: string) => call<string>('stream:error', id),
+  webrtcOffer: (cameraKey: string, hd: boolean, sdpOffer: string) => call<WebRtcOfferResponse>('stream:webrtc-offer', cameraKey, hd, sdpOffer),
+  webrtcClose: (sessionId: string) => call<void>('stream:webrtc-close', sessionId),
+  cameraSnapshot: (cameraKey: string, force = false) => call<CameraSnapshotResponse>('stream:snapshot', cameraKey, force),
   dvrStart: (cameraKey: string, hd: boolean, transcode: boolean) => call<string>('dvr:start', cameraKey, hd, transcode),
   dvrStatus: (id: string) => call<DvrStatus>('dvr:status', id),
   dvrStop: (id: string) => call<void>('dvr:stop', id),

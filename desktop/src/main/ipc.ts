@@ -19,7 +19,9 @@ import type { LiveStreamHub } from './media/liveStreams'
 import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatus } from './media/ffmpeg'
 import { checkHdStream, type HdCheck } from './media/hdCheck'
 import type { MediaRegistry } from './media/registry'
+import type { SnapshotService } from './media/snapshot'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder } from './media/timeShift'
+import type { WebRtcSessionHub } from './media/webrtcSignaling'
 import type { LocalEventStore } from './motion/localEvents'
 import { clearTestSample, grabCameraFrame, testSample } from './motion/monitor'
 import * as Recordings from './recordings'
@@ -43,6 +45,8 @@ export interface IpcDeps {
   stores: Stores
   session: AppSession
   live: LiveStreamHub
+  webrtc: WebRtcSessionHub
+  snapshots: SnapshotService
   media: MediaRegistry
   cacheRoot: string
   recordingsDir: string
@@ -71,7 +75,7 @@ const VIEW_APP_KEYS = /^(singleHD:[A-Za-z0-9._:-]+|transcodeVideo)$/
 export { selectStream }
 
 export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
-  const { access, alerts, options, appLock, sources, plugins, vault, stores, session, live, media } = deps
+  const { access, alerts, options, appLock, sources, plugins, vault, stores, session, live, webrtc, snapshots, media } = deps
   const recorders = new Map<string, { recorder: TimeShiftRecorder; token: string; owner: number; camera: string }>()
   const files = new Map<string, { path: string; temporary: boolean }>()
   let clipRequest = 0
@@ -99,6 +103,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const owner = deps.mainWindowId()
     live.closeOwner(owner)
     live.dropIdle()
+    webrtc.closeOwner(owner)
     media.releaseOwner(owner)
     for (const [id, entry] of recorders) if (entry.owner === owner) { entry.recorder.close(); recorders.delete(id) }
     for (const [token, file] of files) { if (file.temporary) rmSync(file.path, { force: true }); files.delete(token) }
@@ -217,6 +222,36 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireSettings()
     return sources.verifyPluginSource(str(pluginId, 64).trim().toLowerCase(), str(code, 32).trim())
   })
+  const parseBridgeKind = (v: unknown): 'go2rtc' | 'frigate' | 'homeassistant' => {
+    if (v === 'go2rtc' || v === 'frigate' || v === 'homeassistant') return v
+    throw new SafeError('Unsupported bridge type.')
+  }
+  handle('sources:bridge-inspect', (_e, raw: unknown) => {
+    access.requireSettings()
+    if (!raw || typeof raw !== 'object') throw new SafeError('Invalid bridge settings.')
+    const obj = raw as Record<string, unknown>
+    return sources.inspectBridge(parseBridgeKind(obj.kind), str(obj.baseUrl, 512), {
+      username: typeof obj.username === 'string' ? str(obj.username, 256) : undefined,
+      password: typeof obj.password === 'string' ? str(obj.password, 512) : undefined,
+      token: typeof obj.token === 'string' ? str(obj.token, 1024) : undefined,
+      rtspPort: typeof obj.rtspPort === 'number' && Number.isFinite(obj.rtspPort) ? obj.rtspPort : undefined
+    })
+  })
+  handle('sources:bridge-add', (_e, raw: unknown) => {
+    access.requireSettings()
+    if (!raw || typeof raw !== 'object') throw new SafeError('Invalid bridge settings.')
+    const obj = raw as Record<string, unknown>
+    return sources.addBridge({
+      kind: parseBridgeKind(obj.kind),
+      baseUrl: str(obj.baseUrl, 512),
+      label: typeof obj.label === 'string' ? str(obj.label, 64) : undefined,
+      username: typeof obj.username === 'string' ? str(obj.username, 256) : undefined,
+      password: typeof obj.password === 'string' ? str(obj.password, 512) : undefined,
+      token: typeof obj.token === 'string' ? str(obj.token, 1024) : undefined,
+      rtspPort: typeof obj.rtspPort === 'number' && Number.isFinite(obj.rtspPort) ? obj.rtspPort : undefined,
+      preferWebRtc: typeof obj.preferWebRtc === 'boolean' ? obj.preferWebRtc : false
+    })
+  })
 
   // ---- External camera plugins ----
   handle('plugins:list', () => {
@@ -284,12 +319,54 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!camera) throw new SafeError('Camera unavailable.')
     const stream = selectStream(camera.streams, !!request.hd)
     if (!stream) throw new SafeError('Unavailable')
+    if (stream.transport === 'webrtc') {
+      const handleOut: StreamHandle = {
+        id: `webrtc:${camera.key}:${stream.label}`,
+        url: '',
+        quality: stream.label.startsWith('HD') ? 'HD' : 'SD',
+        label: stream.label,
+        transport: 'webrtc'
+      }
+      return handleOut
+    }
     // Streams this computer's player could not show are decoded TV-style (as VLC does).
     const decoded = needsConversion(stream)
     const converted = !decoded && !!request.transcode
     const id = live.open(stream, { audio: !decoded && !!request.audio && camera.capabilities.audio, transcode: converted, decode: decoded, lowLatency: !!request.lowLatency, deepProbe: !!request.deepProbe, hardware: true }, event.sender.id, camera.key)
-    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label, converted, decoded }
+    const handleOut: StreamHandle = { id, url: media.liveUrl(id), quality: stream.label.startsWith('HD') ? 'HD' : 'SD', label: stream.label, transport: decoded ? 'raw' : 'mse', converted, decoded }
     return handleOut
+  }, 'viewer')
+  handle('stream:webrtc-offer', async (event, cameraKey: unknown, hd: unknown, sdpOffer: unknown) => {
+    access.requireView()
+    const camera = session.camera(str(cameraKey, 128))
+    if (!camera) throw new SafeError('Camera unavailable.')
+    const stream = camera.streams.find(s => s.transport === 'webrtc' && s.label.startsWith(hd ? 'HD' : 'SD'))
+      ?? camera.streams.find(s => s.transport === 'webrtc')
+      ?? selectStream(camera.streams, !!hd)
+    if (!stream) throw new SafeError('WebRTC stream unavailable.')
+    const offer = str(sdpOffer, 64 * 1024)
+    const provider = sources.getProvider(camera.providerId)
+    const customOffer = provider?.offerWebRtc
+      ? async (sdp: string): Promise<string> => {
+          const ans = await sources.providerOfferWebRtc(camera, sdp)
+          if (!ans) throw new SafeError('Camera plugin returned an empty WebRTC answer.')
+          return ans
+        }
+      : undefined
+    return webrtc.offer(stream, offer, event.sender.id, customOffer)
+  }, 'viewer')
+  handle('stream:webrtc-close', (_e, sessionId: unknown) => {
+    webrtc.close(str(sessionId, 128))
+  }, 'viewer')
+  handle('stream:snapshot', (_e, cameraKey: unknown, force?: unknown) => {
+    access.requireView()
+    const camera = session.camera(str(cameraKey, 128))
+    if (!camera) throw new SafeError('Camera unavailable.')
+    const provider = sources.getProvider(camera.providerId)
+    return snapshots.getSnapshot(camera, {
+      force: !!force,
+      providerSnapshot: provider?.fetchSnapshot ? () => sources.providerFetchSnapshot(camera) : undefined
+    })
   }, 'viewer')
   handle('stream:prewarm', (event, cameraKey: unknown, hd: unknown, transcode: unknown, keep: unknown) => {
     if (!access.canView()) return

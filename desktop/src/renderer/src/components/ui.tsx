@@ -33,7 +33,7 @@ export function Hint(props: { children: ReactNode }): React.JSX.Element {
   return <div className="hint">{props.children}</div>
 }
 
-const PROVIDER_GLYPH: Record<string, string> = { vivint: '☁', rtsp: '⌁', onvif: '◎' }
+const PROVIDER_GLYPH: Record<string, string> = { vivint: '☁', rtsp: '⌁', onvif: '◎', bridge: '⇄' }
 
 /** Compact, low-key pill naming the camera source (shown only when more than one source exists). */
 export function SourceTag(props: { name: string; providerId?: string; className?: string }): React.JSX.Element | null {

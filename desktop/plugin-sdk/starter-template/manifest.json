@@ -1,0 +1,10 @@
+{
+  "id": "starter-example",
+  "name": "Starter Example",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "index.cjs",
+  "description": "Minimal reference plugin showing declarative setup, 2FA, WebRTC/RTSP streams, and battery camera snapshots.",
+  "author": "Community",
+  "capabilities": ["rtsp", "webrtc"]
+}

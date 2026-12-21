@@ -297,6 +297,28 @@ export class PluginHost implements CameraProvider {
     }
   }
 
+  async offerWebRtc(instanceId: string, cameraKey: string, sdpOffer: string, secrets: SecretStore): Promise<string> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      const answer = await this.rpc<string>('offerWebRtc', { instanceId, cameraKey, sdpOffer, secrets: secrets.getAll() })
+      return typeof answer === 'string' ? answer : ''
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async fetchSnapshot(instanceId: string, cameraKey: string, secrets: SecretStore): Promise<string | null> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      const data = await this.rpc<string | null>('fetchSnapshot', { instanceId, cameraKey, secrets: secrets.getAll() })
+      return typeof data === 'string' ? data : null
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
   async fetchHistory(instanceId: string, secrets: SecretStore): Promise<ProviderEvent[]> {
     await this.ensureRunning()
     this.activeSecretStores.set(instanceId, secrets)

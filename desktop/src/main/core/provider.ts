@@ -84,6 +84,10 @@ export interface CameraProvider {
   verify?(instanceId: string, code: string, secrets: SecretStore): Promise<ConnectResult>
   listCameras(instanceId: string, secrets: SecretStore, label?: string): Promise<ProviderCamera[]>
   resolveStream?(cameraKey: string, quality: 'SD' | 'HD'): Promise<ProviderStream>
+  /** Optional custom WebRTC SDP offer -> answer exchange for cloud camera plugins (Ring, Nest, etc.). */
+  offerWebRtc?(instanceId: string, cameraKey: string, sdpOffer: string, secrets: SecretStore): Promise<string>
+  /** Optional snapshot fetcher (`data:image/jpeg;base64,...`) for sleeping battery/cloud cameras. */
+  fetchSnapshot?(instanceId: string, cameraKey: string, secrets: SecretStore): Promise<string | null>
   fetchHistory?(instanceId: string, secrets: SecretStore): Promise<ProviderEvent[]>
   subscribeEvents?(instanceId: string, secrets: SecretStore, onEvent: (e: ProviderEvent) => void): () => void
   disconnect(instanceId: string): Promise<void>

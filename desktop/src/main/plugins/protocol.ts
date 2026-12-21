@@ -12,7 +12,7 @@ export const PLUGIN_API_VERSION = 1
 export type { PluginCapability }
 
 const VALID_CAPABILITIES = new Set<string>(['rtsp', 'hls', 'webrtc', 'mjpeg', 'history', 'pushEvents'])
-const RESERVED_IDS = new Set(['rtsp', 'onvif'])
+const RESERVED_IDS = new Set(['rtsp', 'onvif', 'bridge'])
 
 export interface PluginManifest {
   id: string
@@ -97,6 +97,8 @@ export type WorkerMethod =
   | 'connect'
   | 'verify'
   | 'listCameras'
+  | 'offerWebRtc'
+  | 'fetchSnapshot'
   | 'fetchHistory'
   | 'disconnect'
 
@@ -165,6 +167,22 @@ export interface PluginModuleExport {
     delete(key: string): Promise<void>
     clear(): Promise<void>
   }, label?: string): Promise<Camera[]>
+  offerWebRtc?(instanceId: string, cameraKey: string, sdpOffer: string, secrets: {
+    get(key: string): string | undefined
+    getAll(): Record<string, string>
+    set(key: string, value: string): Promise<void>
+    setMany(values: Record<string, string>): Promise<void>
+    delete(key: string): Promise<void>
+    clear(): Promise<void>
+  }): Promise<string>
+  fetchSnapshot?(instanceId: string, cameraKey: string, secrets: {
+    get(key: string): string | undefined
+    getAll(): Record<string, string>
+    set(key: string, value: string): Promise<void>
+    setMany(values: Record<string, string>): Promise<void>
+    delete(key: string): Promise<void>
+    clear(): Promise<void>
+  }): Promise<string | null>
   fetchHistory?(instanceId: string, secrets: {
     get(key: string): string | undefined
     getAll(): Record<string, string>

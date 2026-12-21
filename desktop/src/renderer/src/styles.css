@@ -170,6 +170,29 @@ button, input, select { font: inherit; }
 .tile-btn { width: 28px; height: 28px; border-radius: 8px; border: 1px solid rgba(163, 221, 255, 0.25); background: rgba(11, 20, 32, 0.82); color: var(--white); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; padding: 0; }
 .tile-btn:hover { background: #263b50; border-color: var(--accent); }
 .tile-btn.on { background: rgba(74, 166, 216, 0.35); border-color: var(--accent); }
+.tile-btn:disabled { opacity: .55; cursor: default; }
+.tile-btn.busy { animation: ondemand-spin 1s linear infinite; }
+@keyframes ondemand-spin { to { transform: rotate(360deg); } }
+/* On-demand (battery / cloud) tiles: snapshot while sleeping, short live sessions when woken */
+.ondemand-still { pointer-events: none; filter: saturate(.85) brightness(.82); transition: filter .2s; }
+.tile.sleeping:hover .ondemand-still, .tile.sleeping:focus-visible .ondemand-still { filter: saturate(.95) brightness(.68); }
+.ondemand-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: 12.5px;
+  background: radial-gradient(ellipse at center, #182635 0%, #0b1420 75%); }
+.ondemand-glyph { font-size: 26px; opacity: .55; filter: grayscale(1); }
+.ondemand-pill { position: absolute; left: 8px; bottom: 8px; z-index: 3; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--accent-strong);
+  background: rgba(11, 20, 32, .78); border: 1px solid rgba(163, 221, 255, .28); backdrop-filter: blur(6px); pointer-events: none; white-space: nowrap; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; }
+.ondemand-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 2; pointer-events: none; }
+.ondemand-wake { pointer-events: auto; font: inherit; font-size: 13px; font-weight: 650; color: var(--white); padding: 7px 16px; border-radius: 999px; cursor: pointer;
+  background: rgba(24, 38, 53, .78); border: 1px solid rgba(163, 221, 255, .45); backdrop-filter: blur(8px); box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  opacity: .9; transform: scale(.97); transition: opacity .15s, transform .15s, background .15s, border-color .15s; }
+.tile.sleeping:hover .ondemand-wake, .tile.sleeping:focus-visible .ondemand-wake, .ondemand-wake:focus-visible { opacity: 1; transform: scale(1); background: rgba(38, 59, 80, .92); border-color: var(--accent); }
+.ondemand-wake:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ondemand-awake { position: absolute; left: 8px; bottom: 8px; z-index: 4; display: flex; align-items: center; gap: 4px; padding: 2px 2px 2px 9px; border-radius: 999px;
+  background: rgba(11, 20, 32, .8); border: 1px solid rgba(94, 227, 138, .4); backdrop-filter: blur(6px); }
+.ondemand-timer { font-size: 11.5px; font-weight: 650; color: #c9f7d8; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ondemand-timer::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: #5ee38a; box-shadow: 0 0 6px rgba(94, 227, 138, .75); vertical-align: 1px; }
+.ondemand-sleep { font: inherit; font-size: 11.5px; font-weight: 600; color: var(--white); padding: 2px 9px; border-radius: 999px; cursor: pointer; background: rgba(163, 221, 255, .1); border: 1px solid rgba(163, 221, 255, .3); }
+.ondemand-sleep:hover, .ondemand-sleep:focus-visible { background: rgba(163, 221, 255, .22); border-color: var(--accent); outline: none; }
 .tile.empty { align-items: center; justify-content: center; color: var(--muted); cursor: default; }
 .live-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .live-still { pointer-events: none; }
@@ -449,7 +472,7 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .source-form .status { color: var(--accent-strong); font-size: 13.5px; }
 .source-chip { align-self: flex-start; display: inline-flex; gap: 6px; align-items: center; padding: 3px 10px; border-radius: 999px; background: rgba(163, 221, 255, .1); border: 1px solid #3c5670; color: var(--accent-strong); font-size: 12.5px; font-weight: 600; }
 /* Add-source provider picker */
-.provider-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.provider-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .provider-card { display: flex; align-items: flex-start; gap: 12px; padding: 12px 13px; border-radius: 12px; text-align: left; font: inherit; color: var(--white); cursor: pointer;
   background: rgba(20, 36, 53, .7); border: 1px solid var(--panel-edge); transition: border-color .15s, background .15s, box-shadow .15s; }
 .provider-card:hover { background: #1f3246; border-color: #4a6a88; }
@@ -470,6 +493,16 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .field.invalid { border-color: var(--danger); }
 .field-error { font-size: 12.5px; color: var(--danger); margin-top: -4px; }
 .source-form .toggle { border-radius: 12px; }
+.source-field-grid.three { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 110px; }
+@media (max-width: 640px) { .source-field-grid.three { grid-template-columns: 1fr; } }
+.field-hint { font-size: 12px; color: var(--muted); line-height: 1.35; }
+/* Stream Bridge type selector (segmented) */
+.bridge-kinds { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border-radius: 12px; background: rgba(11, 20, 32, .6); border: 1px solid var(--panel-edge); }
+.bridge-kind { font: inherit; font-size: 13.5px; font-weight: 600; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 6px 14px; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.bridge-kind:hover:not(:disabled) { color: var(--white); background: rgba(163, 221, 255, .07); }
+.bridge-kind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bridge-kind.on { color: var(--accent-strong); background: rgba(163, 221, 255, .16); border-color: rgba(163, 221, 255, .5); }
+.bridge-kind:disabled { cursor: default; opacity: .7; }
 
 /* Stream probe / ONVIF inspect result */
 .probe-banner { display: flex; gap: 12px; align-items: flex-start; padding: 11px 13px; border-radius: 12px; border: 1px solid; animation: source-in .2s ease-out; }

@@ -15,6 +15,7 @@ import {
 import * as SecurityPolicy from './core/securityPolicy'
 import { EventStats, VivintClient, type Alert, type AlertBatch, type History, type Overview } from './core/vivint'
 import { cameraView } from './access'
+import { BridgeProvider, inspectBridge, parseStoredBridgeCameras } from './providers/bridge'
 import {
   OnvifProvider,
   discoverOnvifDevices,
@@ -25,6 +26,9 @@ import {
 import { RtspProvider, parseStoredRtspCameras } from './providers/rtsp'
 import type { SessionVault, SourceRecord } from './vault'
 import type {
+  BridgeAddInput,
+  BridgeInspectResult,
+  BridgeKind,
   CameraView,
   OnvifAddInput,
   OnvifDiscoveredDevice,
@@ -89,6 +93,7 @@ export class SourceManager {
   private readonly providers = new Map<string, CameraProvider>()
   private readonly rtsp: RtspProvider
   private readonly onvif: OnvifProvider
+  private readonly bridge: BridgeProvider
   private readonly onvifInspectCache = new Map<string, { resolved: OnvifResolvedDevice; at: number }>()
   private readonly inventoryLock = new Mutex()
   private inventory: { session: string; version: string; until: number; cameras: Camera[] } | null = null
@@ -102,9 +107,11 @@ export class SourceManager {
   ) {
     this.rtsp = new RtspProvider(vault.sources)
     this.onvif = new OnvifProvider(vault.sources)
+    this.bridge = new BridgeProvider(vault.sources)
     this.registerProvider(new BuiltInVivintProvider(vault))
     this.registerProvider(this.rtsp)
     this.registerProvider(this.onvif)
+    this.registerProvider(this.bridge)
     this.vault.onSourceChanged = () => {
       this.inventory = null
       this.hooks.onSourcesChanged(this.listSummaries())
@@ -119,7 +126,7 @@ export class SourceManager {
   }
 
   unregisterProvider(providerId: string): void {
-    if (providerId === 'rtsp' || providerId === 'onvif') return
+    if (providerId === 'rtsp' || providerId === 'onvif' || providerId === 'bridge') return
     if (providerId === 'vivint') {
       // Fall back to the built-in Vivint adapter if an external Vivint plugin is uninstalled.
       this.providers.set('vivint', new BuiltInVivintProvider(this.vault))
@@ -189,7 +196,9 @@ export class SourceManager {
       ? parseStoredRtspCameras(record).length
       : record.providerId === 'onvif'
         ? parseStoredOnvifCameras(record).length
-        : undefined
+        : record.providerId === 'bridge'
+          ? parseStoredBridgeCameras(record).length
+          : undefined
     return {
       instanceId: record.instanceId,
       providerId: record.providerId,
@@ -655,6 +664,43 @@ export class SourceManager {
       source: this.summarize(saved),
       cameras: cameras.map(cameraView)
     }
+  }
+
+  // ---- Built-in go2rtc / Frigate / Home Assistant Stream Bridge provider ----
+
+  inspectBridge(
+    kind: BridgeKind,
+    baseUrl: string,
+    credentials: { username?: string; password?: string; token?: string; rtspPort?: number } = {}
+  ): Promise<BridgeInspectResult> {
+    return inspectBridge(kind, baseUrl, credentials)
+  }
+
+  async addBridge(input: BridgeAddInput): Promise<{ source: SourceSummary; cameras: CameraView[] }> {
+    const saved = await this.bridge.addBridge(input)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    this.hooks.onSourcesChanged(this.listSummaries())
+    if (this.hooks.alertsEnabled() && this.hasAnyEnabledSource()) this.hooks.startAlerts()
+    return {
+      source: this.summarize(saved),
+      cameras: cameras.map(cameraView)
+    }
+  }
+
+  /** Optional provider-level WebRTC SDP exchange (for cloud plugins like Ring / Nest). */
+  async providerOfferWebRtc(camera: Camera, sdpOffer: string): Promise<string | null> {
+    const provider = this.providers.get(camera.providerId)
+    if (!provider?.offerWebRtc) return null
+    return provider.offerWebRtc(camera.sourceId, camera.key, sdpOffer, this.vault.sources.secretStore(camera.sourceId))
+  }
+
+  /** Optional provider-level snapshot lookup (for sleeping battery / Home Assistant / bridge cameras). */
+  async providerFetchSnapshot(camera: Camera): Promise<string | null> {
+    const provider = this.providers.get(camera.providerId)
+    if (!provider?.fetchSnapshot) return null
+    return provider.fetchSnapshot(camera.sourceId, camera.key, this.vault.sources.secretStore(camera.sourceId))
   }
 
   async remove(instanceId: string): Promise<{ sources: SourceSummary[]; cameras: CameraView[] }> {

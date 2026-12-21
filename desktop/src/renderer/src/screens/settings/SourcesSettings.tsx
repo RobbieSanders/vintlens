@@ -3,14 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, Progress, Toggle } from '../../components/ui'
 import { useApp } from '../../state'
-import type { InstalledPluginInfo, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary, PluginCapability, PluginSetupField, RtspCameraInput, SourceAuthResult, SourceSummary, StreamProbeResult } from '../../../../shared/types'
+import type { BridgeAddInput, BridgeInspectResult, BridgeKind, InstalledPluginInfo, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary, PluginCapability, PluginSetupField, RtspCameraInput, SourceAuthResult, SourceSummary, StreamProbeResult } from '../../../../shared/types'
 import { SourceBadge } from '../Cameras'
 import { SettingsCard, Subhead } from './kit'
 
 const PROVIDERS: Record<string, { name: string; icon: string }> = {
   vivint: { name: 'Vivint', icon: '🏠' },
   rtsp: { name: 'RTSP / Stream URL', icon: '🔗' },
-  onvif: { name: 'ONVIF', icon: '🛰️' }
+  onvif: { name: 'ONVIF', icon: '🛰️' },
+  bridge: { name: 'Stream Bridge', icon: '🔀' }
 }
 const PLUGIN_ICON = '🧩'
 const provider = (id: string, plugins: InstalledPluginInfo[] = []): { name: string; icon: string } => {
@@ -99,15 +100,16 @@ export function SourcesSettings(): React.JSX.Element {
     <PluginsCard plugins={plugins} loaded={pluginsLoaded} onPlugins={setPlugins} />
 
     {removing && <ConfirmDialog title={`Remove ${removing.label}?`} confirm="Remove source"
-      message={`ArgusView will forget this source’s saved sign-in and stream details on this PC, and its cameras will disappear from your dashboard. ${removing.providerId === 'rtsp' || removing.providerId === 'onvif' ? 'The camera itself isn’t changed' : `Your ${provider(removing.providerId, plugins).name} account itself isn’t changed`} — you can add it again any time.`}
+      message={`ArgusView will forget this source’s saved sign-in and stream details on this PC, and its cameras will disappear from your dashboard. ${removing.providerId === 'rtsp' || removing.providerId === 'onvif' || removing.providerId === 'bridge' ? 'The camera itself isn’t changed' : `Your ${provider(removing.providerId, plugins).name} account itself isn’t changed`} — you can add it again any time.`}
       onClose={() => setRemoving(null)} onConfirm={() => remove(removing)} />}
   </>
 }
 
-type BuiltInKind = 'rtsp' | 'onvif' | 'vivint'
+type BuiltInKind = 'rtsp' | 'onvif' | 'bridge' | 'vivint'
 const PICKER: { id: BuiltInKind; icon: string; title: string; sub: string }[] = [
   { id: 'rtsp', icon: '🔗', title: 'RTSP / Stream URL', sub: 'Any IP camera, NVR or bridge by its stream address.' },
   { id: 'onvif', icon: '🛰️', title: 'ONVIF Auto-Discovery', sub: 'Find compatible cameras on your local network.' },
+  { id: 'bridge', icon: '🔀', title: 'Stream Bridge', sub: 'Import every camera from go2rtc, Frigate or Home Assistant.' },
   { id: 'vivint', icon: '🏠', title: 'Vivint', sub: 'Sign in with your Vivint email and password.' }
 ]
 const pluginKind = (id: string): string => `plugin:${id}`
@@ -142,6 +144,7 @@ function AddSource(props: { plugins: InstalledPluginInfo[] }): React.JSX.Element
       </div>
       {kind === 'rtsp' && <RtspForm key="rtsp" onDone={done} />}
       {kind === 'onvif' && <OnvifForm key="onvif" onDone={done} />}
+      {kind === 'bridge' && <BridgeForm key="bridge" onDone={done} />}
       {kind === 'vivint' && <VivintForm key="vivint" onDone={done} />}
       {activePlugin && <PluginForm key={activePlugin.id} plugin={activePlugin} onDone={done} />}
     </SettingsCard>
@@ -304,7 +307,7 @@ function PluginsCard(props: { plugins: InstalledPluginInfo[]; loaded: boolean; o
     <SettingsCard icon={PLUGIN_ICON} title="Connector plugins"
       description={count ? `${plural(count, 'plugin')} installed · ${props.plugins.filter(p => p.status === 'running').length} running` : 'Add support for more camera brands with community connectors.'}>
       {props.loaded && count === 0 && <div className="onvif-empty">
-        No external plugins installed. Built-in RTSP, ONVIF, and Vivint are ready above — install additional brand connectors via .zip, folder, or HTTPS release URL.
+        No external plugins installed. Built-in RTSP, ONVIF, Stream Bridge, and Vivint are ready above — install additional brand connectors via .zip, folder, or HTTPS release URL.
       </div>}
       {count > 0 && <div className="source-list">
         {props.plugins.map(p => {
@@ -603,6 +606,131 @@ function OnvifForm(props: { onDone: () => void }): React.JSX.Element {
       </div>}
       {!target && error && <div className="probe-banner fail" role="alert"><span className="probe-icon" aria-hidden="true">!</span><div className="probe-body"><div className="probe-detail">{error}</div></div></div>}
       <Hint>ONVIF works with most Reolink, Amcrest, Hikvision, Dahua, Axis and Tapo cameras. Turn on ONVIF in the camera’s own app first. Passwords are encrypted on this PC with Windows DPAPI.</Hint>
+    </div>
+  )
+}
+
+const BRIDGE_KINDS: { id: BridgeKind; label: string; url: string; name: string }[] = [
+  { id: 'go2rtc', label: 'go2rtc', url: 'http://192.168.1.20:1984', name: 'Home go2rtc' },
+  { id: 'frigate', label: 'Frigate NVR', url: 'http://192.168.1.20:5000', name: 'Frigate NVR' },
+  { id: 'homeassistant', label: 'Home Assistant', url: 'http://homeassistant.local:8123', name: 'Home Assistant' }
+]
+const HTTP_RE = /^https?:\/\/[^\s/]+\S*$/i
+
+function BridgeForm(props: { onDone: () => void }): React.JSX.Element {
+  const app = useApp()
+  const [kind, setKind] = useState<BridgeKind>('go2rtc')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [label, setLabel] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [token, setToken] = useState('')
+  const [rtspPort, setRtspPort] = useState('')
+  const [preferWebRtc, setPreferWebRtc] = useState(false)
+  const [found, setFound] = useState<BridgeInspectResult | null>(null)
+  const [busy, setBusy] = useState<'' | 'inspect' | 'add'>('')
+  const [error, setError] = useState('')
+  const meta = BRIDGE_KINDS.find(k => k.id === kind)!
+  const ha = kind === 'homeassistant'
+  const urlOk = HTTP_RE.test(baseUrl.trim())
+  const portText = rtspPort.trim()
+  const portOk = !portText || (/^\d{1,5}$/.test(portText) && Number(portText) >= 1 && Number(portText) <= 65535)
+  const ready = !busy && urlOk && portOk && (!ha || !!token.trim())
+  // Any change to the connection details invalidates the last discovery result.
+  const edit = (fn: (v: string) => void) => (v: string): void => { fn(v); setFound(null); setError('') }
+  const input = (): BridgeAddInput => ({
+    kind, baseUrl: baseUrl.trim(), label: label.trim() || undefined,
+    ...(ha ? { token: token.trim() } : {
+      username: username.trim() || undefined, password: password || undefined,
+      rtspPort: portText ? Number(portText) : undefined, preferWebRtc
+    })
+  })
+
+  const inspect = async (): Promise<void> => {
+    if (!ready) return
+    setBusy('inspect'); setError(''); setFound(null)
+    try { setFound(await api.inspectBridge(input())) } catch (e) { setError(message(e)) } finally { setBusy('') }
+  }
+  const add = async (): Promise<void> => {
+    if (!ready) return
+    setBusy('add'); setError('')
+    try {
+      const res = await api.addBridge(input())
+      setPassword(''); setToken('')
+      app.setAllCameras(res.cameras)
+      void app.refreshSources()
+      const added = res.cameras.filter(c => c.sourceId === res.source.instanceId || c.sourceId === `${res.source.providerId}:${res.source.instanceId}`).length
+      app.setStatus(`${res.source.label} connected${added ? ` · ${plural(added, 'camera')} available` : ''}.`)
+      app.toast(`✓ ${res.source.label} connected.`)
+      props.onDone()
+    } catch (e) { setPassword(''); setToken(''); setError(message(e)); setBusy('') }
+  }
+
+  return (
+    <div className="source-form wide" onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') void (found ? add() : inspect()); if (e.key === 'Escape') { e.stopPropagation(); props.onDone() } }}>
+      <div className="bridge-kinds" role="radiogroup" aria-label="Bridge type">
+        {BRIDGE_KINDS.map(k => (
+          <button key={k.id} type="button" role="radio" aria-checked={kind === k.id} disabled={!!busy}
+            className={`bridge-kind${kind === k.id ? ' on' : ''}`} onClick={() => { setKind(k.id); setFound(null); setError('') }}>{k.label}</button>
+        ))}
+      </div>
+      <div className="source-field-grid">
+        <label className="source-field">
+          <span>Server URL</span>
+          <input className={`field mono${baseUrl.trim() && !urlOk ? ' invalid' : ''}`} placeholder={meta.url} spellCheck={false} autoComplete="off" autoFocus
+            value={baseUrl} disabled={!!busy} onChange={e => edit(setBaseUrl)(e.target.value)} />
+        </label>
+        <label className="source-field">
+          <span>Source name <em>(optional)</em></span>
+          <input className="field" placeholder={meta.name} maxLength={40} spellCheck={false} value={label} disabled={!!busy} onChange={e => setLabel(e.target.value)} />
+        </label>
+      </div>
+      {baseUrl.trim() && !urlOk && <div className="field-error">Enter the full server address, like {meta.url}.</div>}
+      {ha ? (
+        <label className="source-field">
+          <span>Long-Lived Access Token</span>
+          <input className="field mono" type="password" placeholder="eyJhbGciOi…" autoComplete="off" spellCheck={false} value={token} disabled={!!busy}
+            onChange={e => edit(setToken)(e.target.value)} />
+          <span className="field-hint">Create one in Home Assistant under your Profile → Security → Long-lived access tokens.</span>
+        </label>
+      ) : <>
+        <div className="source-field-grid three">
+          <label className="source-field">
+            <span>Username <em>(optional)</em></span>
+            <input className="field" placeholder="admin" autoComplete="off" spellCheck={false} value={username} disabled={!!busy} onChange={e => edit(setUsername)(e.target.value)} />
+          </label>
+          <label className="source-field">
+            <span>Password <em>(optional)</em></span>
+            <input className="field" type="password" placeholder="Password" autoComplete="off" value={password} disabled={!!busy} onChange={e => edit(setPassword)(e.target.value)} />
+          </label>
+          <label className="source-field">
+            <span>RTSP port <em>(optional)</em></span>
+            <input className={`field mono${portOk ? '' : ' invalid'}`} inputMode="numeric" placeholder="8554" maxLength={5} value={rtspPort} disabled={!!busy}
+              onChange={e => edit(setRtspPort)(e.target.value.replace(/[^0-9]/g, ''))} />
+          </label>
+        </div>
+        <Toggle label="Prefer WebRTC (ultra-low latency)" checked={preferWebRtc} disabled={!!busy} onChange={v => { setPreferWebRtc(v); setFound(null) }}
+          description="Leave off to use RTSP, which keeps 24/7 Local AI detection and instant rewind working." />
+      </>}
+      {busy && <Progress />}
+      {found && <div className="probe-banner ok" role="status">
+        <span className="probe-icon" aria-hidden="true">✓</span>
+        <div className="probe-body">
+          <div className="probe-title">{found.serverName || meta.label} · {plural(found.cameras.length, 'camera')} found</div>
+          {found.cameras.length > 0 && <div className="probe-chips">
+            {found.cameras.slice(0, 24).map(c => <span key={c.id} className="probe-chip">{c.name}</span>)}
+            {found.cameras.length > 24 && <span className="probe-chip dim">+{found.cameras.length - 24} more</span>}
+          </div>}
+          {found.cameras.length === 0 && <div className="probe-detail">The server answered but reported no cameras yet.</div>}
+        </div>
+      </div>}
+      {error && <div className="probe-banner fail" role="alert"><span className="probe-icon" aria-hidden="true">!</span><div className="probe-body"><div className="probe-title">Couldn’t reach this bridge</div><div className="probe-detail">{error}</div></div></div>}
+      <div className="action-row">
+        <Button primary disabled={!ready} onClick={() => void add()}>{busy === 'add' ? 'Connecting…' : 'Connect bridge'}</Button>
+        <Button disabled={!ready} onClick={() => void inspect()}>{busy === 'inspect' ? 'Discovering…' : 'Discover cameras'}</Button>
+        <Button disabled={!!busy} onClick={props.onDone}>Cancel</Button>
+      </div>
+      <Hint>Every camera on the bridge is added in one step and stays in sync. {ha ? 'The access token' : 'Passwords'} are encrypted on this PC with Windows DPAPI and never leave it.</Hint>
     </div>
   )
 }

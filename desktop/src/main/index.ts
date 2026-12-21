@@ -8,8 +8,10 @@ import { closeChannel } from './core/historyClipApi'
 import { registerIpc } from './ipc'
 import { LiveStreamHub } from './media/liveStreams'
 import { MediaRegistry, SCHEME } from './media/registry'
+import { SnapshotService } from './media/snapshot'
 import { TimeShiftRecorder } from './media/timeShift'
 import { RtspRelay } from './media/rtspRelay'
+import { WebRtcSessionHub } from './media/webrtcSignaling'
 import { detectHardwareEncoder, setRelay, setStreamFixStore, type StreamFix } from './media/ffmpeg'
 import { LocalEventStore } from './motion/localEvents'
 import { detectAiHardware } from './motion/hardware'
@@ -82,6 +84,8 @@ app.whenReady().then(async () => {
   }
   void loadAiHardware().catch(() => null)
   const live = new LiveStreamHub()
+  const webrtc = new WebRtcSessionHub()
+  const snapshots = new SnapshotService()
   const media = new MediaRegistry(live)
   const icon = nativeImage.createFromPath(join(resources(), 'icon.png'))
   const preload = join(__dirname, '../preload/index.js')
@@ -214,6 +218,7 @@ app.whenReady().then(async () => {
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
       popouts.delete(id)
       live.closeOwner(id)
+      webrtc.closeOwner(id)
       media.releaseOwner(id)
       // The camera view ends with the last visible VintLens window.
       if (!popouts.size && !windowShown()) access.suspend('hidden')
@@ -266,7 +271,7 @@ app.whenReady().then(async () => {
   })
 
   ;({ releaseMainMedia } = registerIpc({
-    access, alerts, options, extras, localEvents, appLock, sources, plugins, vault, stores, session: appSession, live, media, cacheRoot,
+    access, alerts, options, extras, localEvents, appLock, sources, plugins, vault, stores, session: appSession, live, webrtc, snapshots, media, cacheRoot,
     recordingsDir: join(userData, 'recordings'), licensesDir: join(resources(), 'licenses'),
     mainWindowId: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : -1),
     popupId: () => popups.webContentsId,
@@ -497,6 +502,8 @@ app.whenReady().then(async () => {
     alerts.dispose()
     plugins.disposeAll()
     live.closeAll()
+    webrtc.closeAll()
+    snapshots.clear()
     releaseMainMedia()
     closeChannel()
     relay.stop()

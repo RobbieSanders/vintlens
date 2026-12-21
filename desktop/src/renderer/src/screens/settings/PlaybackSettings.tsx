@@ -30,6 +30,13 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
           checked={bool(app.prefs.app, 'keepConnectedBackground', false)} onChange={v => kit.set('app', 'keepConnectedBackground', v)} />
       )}
     </SettingsCard>
+    <SettingsCard icon="🔋" title="Battery & on-demand cameras" description="Battery doorbells and cloud cameras show a fresh snapshot on the dashboard and stream only when you wake them.">
+      <SegmentRow title="Go back to sleep after" subtitle="Live video stops on its own after this long. Motion and doorbell alerts wake the camera automatically."
+        value={Math.max(30, num(app.prefs.app, 'onDemandSleepSeconds', 120))}
+        options={[{ value: 60, label: '1 minute' }, { value: 120, label: '2 minutes (Recommended)' }, { value: 300, label: '5 minutes' }, { value: 600, label: '10 minutes' }]}
+        onChange={v => kit.set('app', 'onDemandSleepSeconds', v)} />
+      <Hint>Short live sessions preserve camera battery life and avoid cloud rate limits. Snapshots refresh about once a minute while ArgusView is visible.</Hint>
+    </SettingsCard>
     <SettingsCard icon="⏪" title="Instant rewind" description="Turn on rewind from any single-camera view to scroll back through recent video.">
       <SegmentRow title="How far back" value={retention}
         options={[5, 10, 15, 30, 60].map(m => ({ value: m, label: `${m} min` }))}

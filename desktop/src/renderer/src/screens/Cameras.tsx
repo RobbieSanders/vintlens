@@ -32,20 +32,74 @@ function Tile(props: {
   }
   useEffect(() => () => { if (clickTimer.current) window.clearTimeout(clickTimer.current) }, [])
   const stop = (e: React.MouseEvent): void => { e.stopPropagation() }
+
+  // On-demand (battery / cloud) cameras sleep on the grid and show throttled stills instead of streaming 24/7.
+  const onDemand = !props.camera.capabilities.continuousStream
+  const sleepSeconds = Math.max(30, num(app.prefs.app, 'onDemandSleepSeconds', 120))
+  const [awake, setAwake] = useState(!onDemand)
+  const [remaining, setRemaining] = useState(sleepSeconds)
+  const [snap, setSnap] = useState<{ image: string | null; capturedAt: number } | null>(null)
+  const [snapBusy, setSnapBusy] = useState(false)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const sleeping = onDemand && !awake
+  const loadSnapshot = (force: boolean): void => {
+    setSnapBusy(true)
+    api.cameraSnapshot(props.camera.key, force).then(r => {
+      if (!mounted.current) return
+      // Never replace a newer still with an older cached one (forced and cached requests can race).
+      setSnap(prev => (r.image && (!prev?.image || r.capturedAt >= prev.capturedAt) ? { image: r.image, capturedAt: r.capturedAt } : prev ?? { image: null, capturedAt: r.capturedAt }))
+    }, () => {}).finally(() => { if (mounted.current) setSnapBusy(false) })
+  }
+  useEffect(() => {
+    if (!sleeping || !app.windowVisible) return
+    loadSnapshot(false)
+    const t = window.setInterval(() => loadSnapshot(false), 60000)
+    return () => window.clearInterval(t)
+  }, [sleeping, app.windowVisible, props.camera.key]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Motion / doorbell alerts wake the camera automatically.
+  useEffect(() => { if (onDemand && props.alertKind) setAwake(true) }, [onDemand, props.alertKind])
+  const wake = (): void => { setRemaining(sleepSeconds); setAwake(true) }
+  const sleep = (): void => { setAwake(false); setLive(false); setCaption({ text: '', visible: false }); loadSnapshot(true) }
+  useEffect(() => {
+    if (!onDemand || !awake) return
+    setRemaining(sleepSeconds)
+    const t = window.setInterval(() => setRemaining(r => Math.max(0, r - 1)), 1000)
+    return () => window.clearInterval(t)
+  }, [onDemand, awake, sleepSeconds])
+  useEffect(() => { if (onDemand && awake && remaining <= 0) sleep() }, [remaining]) // eslint-disable-line react-hooks/exhaustive-deps
+  const clock = (s: number): string => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  const snapTime = snap?.capturedAt ? new Date(snap.capturedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''
+
   return (
-    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}`}
-      title="Click to open · double-click for full screen · right-click for more"
-      onClick={click} onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
+    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}${sleeping ? ' sleeping' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}${sleeping ? ' · On-demand, sleeping' : ''}`}
+      title={sleeping ? 'Click to wake live video · double-click for full screen · right-click for more' : 'Click to open · double-click for full screen · right-click for more'}
+      onClick={sleeping ? () => { if (clickTimer.current) return; clickTimer.current = window.setTimeout(() => { clickTimer.current = null; wake() }, 230) } : click}
+      onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
-      onKeyDown={e => { if (e.key === 'Enter') props.onOpen(e.altKey); if (e.key === 'ContextMenu') props.onOptions(source()) }}>
+      onKeyDown={e => { if (e.key === 'Enter') { if (sleeping && !e.altKey) wake(); else props.onOpen(e.altKey) } if (e.key === 'ContextMenu') props.onOptions(source()) }}>
       <div className="frame" ref={frame}>
-        <LiveVideo camera={props.camera} hd={false} audio={props.audioOn} mode="grid" transcode={app.transcode} paused={!app.windowVisible} delayMs={props.local * 25}
+        {sleeping ? <>
+          {snap?.image
+            ? <img className="live-video ondemand-still" src={snap.image} alt={`${props.camera.name} snapshot`} draggable={false} />
+            : <div className="ondemand-placeholder" aria-hidden="true"><span className="ondemand-glyph">{snapBusy ? '' : '📷'}</span>{snapBusy ? <Spinner /> : <span>Camera sleeping</span>}</div>}
+          <div className="ondemand-pill" title="Battery-friendly: this camera streams only when you wake it">🔋 {snapTime ? `Snapshot · ${snapTime}` : 'On-demand'}</div>
+          <div className="ondemand-center" onClick={stop} onDoubleClick={stop}>
+            <button type="button" className="ondemand-wake" onClick={wake} title="Start live video for this camera">▶ Wake live</button>
+          </div>
+        </> : <LiveVideo camera={props.camera} hd={false} audio={props.audioOn} mode="grid" transcode={app.transcode} paused={!app.windowVisible} delayMs={props.local * 25}
           onLabel={(text, visible) => { setCaption({ text, visible }); if (visible && text) setLive(false) }} onTiming={props.onTiming}
           onFirstFrame={d => {
             setLive(true)
             props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))
-          }} />
-        {caption.visible && caption.text && <div className="caption">{caption.text}</div>}
+          }} />}
+        {!sleeping && caption.visible && caption.text && <div className="caption">{caption.text}</div>}
+        {onDemand && awake && (
+          <div className="ondemand-awake" onClick={stop} onDoubleClick={stop}>
+            <span className="ondemand-timer" title="Returns to battery-saving snapshot mode automatically">Live · {clock(remaining)}</span>
+            <button type="button" className="ondemand-sleep" onClick={sleep} title="Stop live video and return to snapshots">Sleep</button>
+          </div>
+        )}
         {props.alertKind && <div className="tile-alert-pill">● {props.alertKind}</div>}
         {!props.alertKind && props.snoozedUntil && props.snoozedUntil > Date.now() && (
           <div className="tile-snooze-pill">💤 Snoozed until {new Date(props.snoozedUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div>
@@ -55,7 +109,8 @@ function Tile(props: {
             <button type="button" className="tile-btn" title="Move to Spotlight" onClick={props.onSpotlight}>⤢</button>
           )}
           {props.camera.capabilities.audio && <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}>{props.audioOn ? '🔊' : '🔇'}</button>}
-          <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}>📷</button>
+          {sleeping && <button type="button" className={`tile-btn${snapBusy ? ' busy' : ''}`} title="Refresh snapshot now" disabled={snapBusy} onClick={() => loadSnapshot(true)}>↻</button>}
+          {!sleeping && <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}>📷</button>}
           <button type="button" className="tile-btn" title="Pop out (always on top)" onClick={props.onPopout}>⧉</button>
           <button type="button" className="tile-btn" title="Open full screen" onClick={() => props.onOpen(true)}>⛶</button>
         </div>
