@@ -16,7 +16,7 @@ import { SourcesSettings } from './SourcesSettings'
 
 // `id` is the stable internal key used for navigation; `label` is what people see.
 const CATEGORIES = [
-  { id: 'Sources', label: 'Camera sources', icon: '📡', subtitle: 'Connect, renew and remove the accounts and streams your cameras come from.' },
+  { id: 'Sources', label: 'Camera sources', icon: '📡', subtitle: 'Add IP cameras, smart-home hubs, or connector plugins.' },
   { id: 'Cameras', label: 'Cameras', icon: '📷', subtitle: 'Choose your dashboard layout, favorite cameras and which cameras to show.' },
   { id: 'Playback', label: 'Video & playback', icon: '▶️', subtitle: 'How live video plays, instant rewind, and fixes for choppy video.' },
   { id: 'Security', label: 'Privacy & PIN', icon: '🔒', subtitle: 'When ArgusView asks for your PIN and how your cameras stay private.' },

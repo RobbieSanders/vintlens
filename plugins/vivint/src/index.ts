@@ -1,5 +1,6 @@
 // Standalone, free, community Vivint connector plugin for ArgusView (apiVersion: 1).
 // Runs in an isolated background utilityProcess — no UI code, no raw secret disk writes.
+import { safe } from './errors'
 import { thumbnailUrl, trusted } from './eventClip'
 import { validId } from './historyClipApi'
 import { RealtimeSubscriber } from './realtime'
@@ -102,7 +103,7 @@ const vivintPlugin = {
     } catch (e) {
       client.clear()
       pending.delete(instanceId)
-      return { status: 'error', message: e instanceof Error && e.message ? e.message : 'Vivint sign-in failed.' }
+      return { status: 'error', message: safe(e) }
     }
   },
 
@@ -118,7 +119,7 @@ const vivintPlugin = {
     } catch (e) {
       client.clear()
       pending.delete(instanceId)
-      return { status: 'error', message: e instanceof Error && e.message ? e.message : 'Verification failed.' }
+      return { status: 'error', message: safe(e) }
     }
   },
 

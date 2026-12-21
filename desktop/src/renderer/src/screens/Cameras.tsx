@@ -160,22 +160,28 @@ function EmptySources(): React.JSX.Element {
   const app = useApp()
   const none = app.sources.length === 0
   const broken = app.sources.filter(s => s.status === 'expired' || s.status === 'error')
-  const title = none ? 'No camera sources connected yet'
-    : broken.length ? `${broken.length === app.sources.length ? 'Your camera sources need' : 'A camera source needs'} attention`
+  const first = none && app.allCameras.length === 0
+  const title = first ? 'Welcome — let’s add your first camera'
+    : broken.length ? `${broken.length === app.sources.length ? 'Your cameras need' : 'A camera connection needs'} attention`
       : 'No cameras found yet'
-  const detail = none
-    ? 'Connect a camera source — an RTSP stream, ONVIF camera, go2rtc / Frigate / Home Assistant bridge or a connector plugin — and its cameras will appear here instantly. Your PIN keeps them private on this PC.'
+  const detail = first
+    ? 'It only takes a minute. Your cameras show up right here, live, and your PIN keeps them private on this PC.'
     : broken.length
-      ? `${broken.map(s => `${s.label} (${s.status === 'expired' ? 'sign-in expired' : s.detail || 'error'})`).join(', ')}. Open Camera sources to renew or reconnect.`
-      : 'Your sources are connected but haven’t reported any cameras. Check Camera sources, or look for new cameras.'
+      ? `${broken.map(s => `${s.label} (${s.status === 'expired' ? 'sign-in expired' : s.detail || 'not responding'})`).join(', ')}. Renew or reconnect it to see your cameras again.`
+      : 'You’re connected, but no cameras have reported in yet. Check your connections or add another camera.'
   return (
-    <div className="empty-state glass" role="region" aria-label="Camera sources">
-      <div className="empty-icon" aria-hidden="true">{none ? '📡' : broken.length ? '⚠️' : '📷'}</div>
+    <div className={`empty-state glass${first ? ' welcome' : ''}`} role="region" aria-label="Cameras">
+      <div className="empty-icon" aria-hidden="true">{first ? '📷' : broken.length ? '⚠️' : '📡'}</div>
       <h3>{title}</h3>
       <p>{detail}</p>
       <div className="action-row">
-        <Button primary autoFocus onClick={() => app.openSettings('Sources')}>{none ? 'Add camera source' : 'Open camera sources'}</Button>
+        <Button primary autoFocus onClick={() => app.openSettings('Sources')}>{first ? 'Add your first camera  ›' : broken.length ? 'Fix connection' : 'Open camera sources'}</Button>
       </div>
+      {first && <div className="empty-pills" aria-label="Works with">
+        <span className="empty-pill">Local IP &amp; ONVIF cameras</span>
+        <span className="empty-pill">Home Assistant / Frigate / go2rtc</span>
+        <span className="empty-pill">Community plugins</span>
+      </div>}
     </div>
   )
 }

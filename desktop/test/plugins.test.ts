@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PluginHost } from '../src/main/plugins/host'
+import { PluginHost, safeWorkerEnv } from '../src/main/plugins/host'
 import { PluginManager, extractZipSafely } from '../src/main/plugins/manager'
 import { validateManifest } from '../src/main/plugins/protocol'
 import { SourceManager } from '../src/main/sources'
@@ -144,6 +144,19 @@ function writeSamplePlugin(dir: string, id = 'demo-cloud', extraScript = ''): vo
 }
 
 describe('Phase 4 plugin manifest & safe ZIP extraction', () => {
+  it('preserves OS DNS/TLS env vars in safeWorkerEnv while stripping parent secrets', () => {
+    process.env.ARGUS_TEST_SECRET = 'do-not-leak'
+    try {
+      const env = safeWorkerEnv('production')
+      expect(env.ARGUS_TEST_SECRET).toBeUndefined()
+      if (process.platform === 'win32') {
+        expect(env.SystemRoot || env.SYSTEMROOT || env.WINDIR || env.windir).toBeTruthy()
+      }
+    } finally {
+      delete process.env.ARGUS_TEST_SECRET
+    }
+  })
+
   it('validates manifests and rejects reserved IDs and path-escaping entries', () => {
     const dir = makeTempDir()
     writeFileSync(join(dir, 'index.js'), 'module.exports = {}')

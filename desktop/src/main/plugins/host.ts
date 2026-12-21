@@ -46,6 +46,22 @@ function defaultWorkerScript(): string {
   return candidates[0]
 }
 
+/** Minimal safe OS environment needed for DNS, Winsock, TLS certs, and proxies — zero app secrets. */
+export function safeWorkerEnv(fallbackNodeEnv: string): Record<string, string> {
+  const allow = [
+    'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'windir', 'SYSTEMDRIVE', 'SystemDrive',
+    'PATH', 'Path', 'TEMP', 'TMP', 'COMSPEC', 'ComSpec',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+    'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR'
+  ]
+  const env: Record<string, string> = { NODE_ENV: process.env.NODE_ENV ?? fallbackNodeEnv }
+  for (const key of allow) {
+    const val = process.env[key]
+    if (typeof val === 'string' && val.length) env[key] = val
+  }
+  return env
+}
+
 function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUtility: boolean): WorkerProcess {
   if (useElectronUtility) {
     try {
@@ -59,7 +75,7 @@ function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUti
       if (electron?.utilityProcess) {
         const up = electron.utilityProcess.fork(scriptPath, [], {
           serviceName: `argusview-plugin-${pluginId}`,
-          env: { NODE_ENV: process.env.NODE_ENV ?? 'production' }
+          env: safeWorkerEnv('production')
         })
         return {
           postMessage: msg => up.postMessage(msg),
@@ -73,7 +89,7 @@ function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUti
 
   const child: ChildProcess = fork(scriptPath, [], {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { NODE_ENV: process.env.NODE_ENV ?? 'test' }
+    env: safeWorkerEnv('test')
   })
   return {
     postMessage: msg => { if (child.connected) child.send(msg) },
