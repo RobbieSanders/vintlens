@@ -6,24 +6,28 @@ import { MoreOptions, SettingsCard, type Kit } from './kit'
 
 export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
-  const [sessionUntil, setSessionUntil] = useState(0)
   const [version, setVersion] = useState('')
   const [update, setUpdate] = useState<UpdateStatus | null>(app.update)
   const [confirm, setConfirm] = useState(false)
   useEffect(() => {
-    api.accessState().then(s => setSessionUntil(s.sessionUntil), () => {})
     api.version().then(setVersion, () => {})
     api.updateStatus().then(setUpdate, () => {})
   }, [])
   useEffect(() => { if (app.update) setUpdate(app.update) }, [app.update])
-  const days = Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000))
+  const due = app.sources.filter(s => s.status !== 'connected').length
   return <>
-    <SettingsCard icon="👤" title="Vivint sign-in" description="VintLens stays signed in to your Vivint account for 30 days at a time.">
-      <div className="summary">{days <= 3 ? '⚠️ ' : ''}You’ll need to sign in again in {days} day{days === 1 ? '' : 's'}.</div>
-      <Hint>Signing in again now resets the 30 days. Your PIN, cameras and settings are kept.</Hint>
+    <SettingsCard icon="📡" title="Camera sources" description="Vivint accounts and other camera sources are managed in one place.">
+      <div className="summary">{app.sources.length
+        ? `${due ? '⚠️ ' : ''}${app.sources.length} source${app.sources.length === 1 ? '' : 's'} connected${due ? ` · ${due} need${due === 1 ? 's' : ''} attention` : ''}.`
+        : 'No camera sources connected yet.'}</div>
       <div className="action-row">
-        <Button primary={days <= 3} onClick={() => app.go({ name: 'renew', step: 'login', message: '', returnTo: 'settings' })}>Sign in again now</Button>
-        <Button className="danger" onClick={() => setConfirm(true)}>Sign out</Button>
+        <Button primary={due > 0 || app.sources.length === 0} onClick={() => { app.setStatus(''); app.setSettingsCategory('Sources') }}>Manage camera sources  ›</Button>
+      </div>
+    </SettingsCard>
+    <SettingsCard icon="🧹" title="Reset app & PIN" description="Start fresh on this PC.">
+      <Hint>Clears your local PIN and removes every saved camera source from this PC. Your Vivint and other camera accounts aren’t changed.</Hint>
+      <div className="action-row">
+        <Button className="danger" onClick={() => setConfirm(true)}>Reset app…</Button>
       </div>
     </SettingsCard>
     <SettingsCard icon="⬆️" title="Updates">
@@ -36,19 +40,25 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {update.state === 'ready' && <Button className="update-btn" onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
       </div>}
     </SettingsCard>
-    <SettingsCard icon="ℹ️" title="About VintLens">
+    <SettingsCard icon="ℹ️" title="About ArgusView">
       <About version={version} onLicenses={() => { void api.licenses().then(body => kit.showText('License notices', body)) }} />
     </SettingsCard>
-    {confirm && <ConfirmDialog title="Sign out of VintLens?" confirm="Sign out"
-      message="VintLens will stop watching your cameras, and you’ll need your Vivint password and a verification code to sign back in. Your Vivint account itself isn’t changed."
+    {confirm && <ConfirmDialog title="Reset ArgusView on this PC?" confirm="Reset app"
+      message="ArgusView will stop watching your cameras, clear your local PIN and remove every saved camera source from this PC. You’ll create a new PIN and can add sources again. Your Vivint and other camera accounts aren’t changed."
       onClose={() => setConfirm(false)}
-      onConfirm={() => { setConfirm(false); api.signOut().then(() => { app.setAllCameras([]); app.go({ name: 'login', message: 'Signed out.' }) }, e => app.setStatus(message(e))) }} />}
+      onConfirm={() => {
+        setConfirm(false)
+        api.signOut().then(() => {
+          app.setAllCameras([]); app.setSources([])
+          app.go({ name: 'setupPin', first: null, message: 'App reset. Create a new PIN.' })
+        }, e => app.setStatus(message(e)))
+      }} />}
   </>
 }
 
 function About(props: { version: string; onLicenses: () => void }): React.JSX.Element {
   return <>
-    <div style={{ fontSize: 18, fontWeight: 600, margin: '2px 4px' }}>VintLens for Windows · Version {props.version}</div>
+    <div style={{ fontSize: 18, fontWeight: 600, margin: '2px 4px' }}>ArgusView for Windows · Version {props.version}</div>
     <Section>Developer</Section>
     <div className="about">@1TickRob · Independent software developer<br />A community project built for convenient viewing of authorized home cameras.</div>
     <div className="about" style={{ color: 'var(--accent)' }}>X / Twitter: @1TickRob</div>
@@ -58,7 +68,7 @@ function About(props: { version: string; onLicenses: () => void }): React.JSX.El
     <Section>Safety & disclaimer</Section>
     <div className="about">Experimental software provided AS IS and AS AVAILABLE, without warranties, including fitness for a particular purpose, reliability, availability or noninfringement. To the extent permitted by law, the authors and contributors disclaim liability for losses arising from use or inability to use this software. Nothing excludes liability that cannot lawfully be excluded. Do not rely on this app for emergency response, alarm monitoring, or critical security decisions. Use the official Vivint app and monitoring service. Alerts, playback availability and compatibility are not guaranteed.</div>
     <Section>Privacy</Section>
-    <div className="about">Your account and compatible camera inventory are retrieved from Vivint. Account session tokens are stored locally, encrypted with Windows data protection for your user account. Your Vivint password is not persisted, and camera passwords are never placed on program command lines. Live video uses local network streams; this app has no developer-operated analytics or video upload service. Camera names and layout preferences remain on your computer. Anyone with access to your Windows account may view cameras according to your PIN settings. Sign out to remove the stored session.</div>
+    <div className="about">Your account and compatible camera inventory are retrieved from Vivint. Account session tokens are stored locally, encrypted with Windows data protection for your user account. Your Vivint password is not persisted, and camera passwords are never placed on program command lines. Live video uses local network streams; this app has no developer-operated analytics or video upload service. Camera names and layout preferences remain on your computer. Anyone with access to your Windows account may view cameras according to your PIN settings. Remove a camera source, or reset the app, to delete its stored session.</div>
     <Section>Open-source acknowledgments</Section>
     <div className="about">vivintpy (Nathan Spencer), MIT. Electron, MIT. FFmpeg (LGPL or GPL depending on build). hls.js, Apache 2.0. ONNX Runtime, MIT. D-FINE (USTC), Apache 2.0. YOLOX-s (Megvii), Apache 2.0. gRPC for Node.js, Apache 2.0. React, MIT. All third-party license rights remain intact.</div>
     <div className="action-row">

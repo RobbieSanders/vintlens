@@ -1,6 +1,6 @@
 import type {
   AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OverviewView,
-  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, SnoozeState, StreamHandle, StreamRequest
+  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamRequest
 } from '../../shared/types'
 
 const bridge = window.vintlens
@@ -8,10 +8,7 @@ const call = <T>(channel: string, ...args: unknown[]): Promise<T> => bridge.invo
 
 export const api = {
   entry: (message = '') => call<EntryResult>('access:entry', message),
-  login: (email: string, password: string) => call<{ next: 'mfa' | 'enroll' }>('access:login', email, password),
-  verify: (code: string) => call<{ next: 'mfa' | 'enroll' }>('access:verify', code),
-  enroll: (pin: string) => call<EntryResult>('access:enroll', pin),
-  cancelAuth: () => call<void>('access:cancel'),
+  setupPin: (pin: string) => call<EntryResult>('access:setup-pin', pin),
   unlock: (pin: string) => call<EntryResult>('access:unlock', pin),
   verifySettings: (pin: string) => call<AccessState>('access:verify-settings', pin),
   changePin: (oldPin: string, newPin: string) => call<AccessState>('access:change-pin', oldPin, newPin),
@@ -24,6 +21,14 @@ export const api = {
   hide: () => call<void>('app:hide'),
   shown: () => call<boolean>('app:shown'),
   version: () => call<string>('app:version'),
+
+  sources: () => call<SourceSummary[]>('sources:list'),
+  vivintLogin: (email: string, password: string, label?: string) => call<SourceAuthResult>('sources:vivint-login', email, password, label ?? ''),
+  vivintVerify: (code: string) => call<SourceAuthResult>('sources:vivint-verify', code),
+  vivintRenewLogin: (instanceId: string, email: string, password: string) => call<SourceAuthResult>('sources:vivint-renew-login', instanceId, email, password),
+  vivintRenewVerify: (instanceId: string, code: string) => call<SourceAuthResult>('sources:vivint-renew-verify', instanceId, code),
+  cancelSourceAuth: () => call<void>('sources:cancel-auth'),
+  removeSource: (instanceId: string) => call<{ sources: SourceSummary[]; cameras: CameraView[] }>('sources:remove', instanceId),
 
   refreshCameras: () => call<CameraView[]>('cameras:refresh'),
   openStream: (request: StreamRequest) => call<StreamHandle>('stream:open', request),
@@ -101,8 +106,6 @@ export const api = {
   savedPopoutCount: () => call<number>('popout:saved-count'),
   popoutOnTop: (on: boolean) => call<boolean>('popout:on-top', on),
   popoutCamera: () => call<{ camera: CameraView; hd: boolean } | null>('popout:camera'),
-  renewLogin: (email: string, password: string) => call<{ next: 'mfa' | 'done'; sessionUntil: number }>('access:renew-login', email, password),
-  renewVerify: (code: string) => call<{ next: 'mfa' | 'done'; sessionUntil: number }>('access:renew-verify', code),
   safeReport: (renderer: Record<string, unknown>) => call<string>('diag:safe-report', renderer),
   updateStatus: () => call<UpdateStatus>('update:status'),
   checkUpdates: () => call<UpdateStatus>('update:check'),

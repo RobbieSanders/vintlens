@@ -1,20 +1,26 @@
-// Camera-access state machine ported from MainActivity. Grants live in the main process; the
-// renderer asks for transitions and is told when access expires.
+// Camera-access state machine (decoupled from any camera provider / Vivint auth).
+// Grants live in the main process and are backed solely by AppLockVault.
 import { SafeError, safe } from './core/errors'
+import { selectStream } from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
-import { VivintClient, selectStream, type Camera } from './core/vivint'
-import type { Store } from './store'
+import type { Camera } from './core/vivint'
 import { hdStatus } from './media/ffmpeg'
-import type { SessionVault } from './vault'
+import type { Store } from './store'
+import type { AppLockVault } from './vault'
 import type { AccessState, CameraView, EntryResult } from '../shared/types'
 
-const UNLOCKED_SCREENS = new Set(['settingsPin', 'grid', 'single', 'list', 'settings', 'changePin', 'refresh', 'activity', 'manage', 'recordings', 'recorded', 'event', 'setup', 'renew'])
+const UNLOCKED_SCREENS = new Set([
+  'settingsPin', 'grid', 'single', 'list', 'settings', 'changePin', 'refresh',
+  'activity', 'manage', 'recordings', 'recorded', 'event', 'setup', 'renew'
+])
 const MAX_TIMER = 2_000_000_000
 
 export interface AccessHooks {
+  loadCameras(force: boolean): Promise<Camera[]>
   startAlerts(): void
   stopAlerts(): void
   alertsEnabled(): boolean
+  clearSources(): void
   clearAlertHistory(): void
   disableAlerts(): void
   onCamerasLoaded(cameras: Camera[]): void
@@ -52,19 +58,23 @@ export class AccessController {
   stopped = true
   motionTestOpen = false
   motionTestCamera = ''
-  private pending: VivintClient | null = null
   private idleTimer: NodeJS.Timeout | null = null
   private settingsTimer: NodeJS.Timeout | null = null
   private generation = 0
 
-  constructor(private readonly vault: SessionVault, private readonly security: Store, private readonly alerts: Store, private readonly hooks: AccessHooks,
-    private readonly isVisible: () => boolean) {}
+  constructor(
+    private readonly appLock: AppLockVault,
+    private readonly security: Store,
+    private readonly alerts: Store,
+    private readonly hooks: AccessHooks,
+    private readonly isVisible: () => boolean
+  ) {}
 
   pinMode(): string { return this.security.str('mode', 'balanced') }
   pinHours(): number { return this.security.num('hours', 168) }
   sleepLock(): boolean { return this.pinMode() === 'strict' || this.security.bool('sleep', false) }
   notificationBypass(): boolean { return this.pinMode() !== 'strict' && this.security.bool('notification', true) }
-  normalGrant(): number { return this.vault.rememberedUntil(this.pinMode(), this.pinHours()) }
+  normalGrant(): number { return this.appLock.rememberedUntil(this.pinMode(), this.pinHours()) }
 
   state(): AccessState {
     return { sessionUntil: this.sessionUntil, viewUntil: this.viewUntil, settingsUntil: this.settingsUntil, notificationOnly: this.notificationOnly }
@@ -74,7 +84,7 @@ export class AccessController {
 
   canView(): boolean {
     const now = Date.now()
-    return this.sessionUntil > now && this.viewUntil > now && this.vault.exists()
+    return this.sessionUntil > now && this.viewUntil > now && this.appLock.exists()
   }
 
   canSettings(): boolean { return this.canView() && this.settingsUntil > Date.now() && !this.notificationOnly }
@@ -82,7 +92,7 @@ export class AccessController {
   requireView(): void { if (!this.canView()) throw new SafeError('PIN authorization expired.') }
   requireSettings(): void { if (!this.canSettings()) throw new SafeError('Protected settings session expired. Enter your PIN again.') }
 
-  /** A camera chosen from an alert popup or notification (AlertService ticket equivalent). */
+  /** A camera chosen from an alert popup or notification. */
   requestCamera(camera: string, lifetimeMs: number): void {
     this.targetCamera = camera
     this.targetExpires = Date.now() + lifetimeMs
@@ -113,20 +123,21 @@ export class AccessController {
   async entry(message: string): Promise<EntryResult> {
     this.stopped = false
     const gen = this.generation
-    if (!this.vault.exists() || !this.vault.usable()) {
-      this.notificationEntry = false; this.targetCamera = null
+    if (!this.appLock.exists() || !this.appLock.usable()) {
+      this.notificationEntry = false
+      this.targetCamera = null
       this.hooks.stopAlerts()
-      return { state: 'login', message }
+      return { state: 'setup-pin', message }
     }
     const normal = this.normalGrant()
-    const alert = this.notificationEntry && this.notificationBypass() ? this.vault.notificationUntil() : 0
+    const alert = this.notificationEntry && this.notificationBypass() ? this.appLock.notificationUntil() : 0
     if (normal > 0 || alert > 0) {
       this.notificationOnly = normal === 0
       this.viewUntil = normal > 0 ? normal : Math.min(alert, Date.now() + SecurityPolicy.IDLE_MS)
-      this.sessionUntil = this.vault.sessionEnd()
+      this.sessionUntil = this.appLock.sessionEnd()
       this.screen = 'loading'
       try {
-        const cameras = await this.vault.cameraInventory(true)
+        const cameras = await this.hooks.loadCameras(true)
         if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
         this.hooks.onCamerasLoaded(cameras)
         const fromNotification = this.notificationEntry
@@ -139,7 +150,7 @@ export class AccessController {
         return { state: 'open', cameras: cameras.map(cameraView), target, notificationOnly: this.notificationOnly, fromNotification }
       } catch (e) {
         this.notificationOnly = false; this.sessionUntil = 0; this.viewUntil = 0
-        return this.vault.exists() ? { state: 'pin', message: safe(e) } : { state: 'login', message: safe(e) }
+        return this.appLock.exists() ? { state: 'pin', message: safe(e) } : { state: 'setup-pin', message: safe(e) }
       }
     }
     return { state: 'pin', message }
@@ -152,107 +163,28 @@ export class AccessController {
     this.notificationOnly = false
   }
 
-  // ---- Sign-in ----
-  async login(email: string, password: string): Promise<{ next: 'mfa' | 'enroll' }> {
-    this.pending?.clear()
-    const client = new VivintClient()
-    this.pending = client
+  /** First-launch PIN creation — unlocks directly into the dashboard with zero cloud sign-in required. */
+  async setupPin(pin: string): Promise<EntryResult> {
+    if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Choose a six-digit PIN.')
     try {
-      if (!(await client.login(email, password))) return { next: 'mfa' }
-      this.hooks.onCamerasLoaded(await client.cameras())
-      return { next: 'enroll' }
-    } catch (e) {
-      client.clear()
-      if (this.pending === client) this.pending = null
-      throw new SafeError(safe(e))
-    }
-  }
-
-  async verify(code: string): Promise<{ next: 'mfa' | 'enroll' }> {
-    const client = this.pending
-    if (!client) throw new SafeError('Start sign-in again.')
-    if (!/^[0-9]{4,10}$/.test(code)) throw new SafeError('Enter the numeric verification code.')
-    try {
-      if (!(await client.verify(code))) return { next: 'mfa' }
-      this.hooks.onCamerasLoaded(await client.cameras())
-      return { next: 'enroll' }
-    } catch (e) {
-      client.clear()
-      this.pending = null
-      throw new SafeError(safe(e))
-    }
-  }
-
-  async enroll(pin: string): Promise<EntryResult> {
-    const client = this.pending
-    if (!client) throw new SafeError('Sign-in cancelled.')
-    try {
-      await this.vault.enroll(client, pin)
-      client.clear()
-      this.pending = null
-      const until = await this.vault.checkPin(pin)
+      const until = await this.appLock.createPin(pin)
       this.grantAfterPin(until)
+      // Allow immediate access to Settings -> Sources during first-launch onboarding.
+      this.settingsUntil = Date.now() + 300000
       if (this.hooks.alertsEnabled()) this.hooks.startAlerts()
-      const cameras = await this.vault.cameraInventory(false)
+      const cameras = await this.hooks.loadCameras(false)
       this.hooks.onCamerasLoaded(cameras)
       return { state: 'open', cameras: cameras.map(cameraView), target: this.consumeTarget(), notificationOnly: false, fromNotification: false }
     } catch (e) {
-      client.clear()
-      this.pending = null
       return this.entry(safe(e))
     }
-  }
-
-  // ---- Renewing the 30-day Vivint sign-in without re-creating the PIN ----
-  private async finishRenewal(client: VivintClient): Promise<{ next: 'mfa' | 'done'; sessionUntil: number }> {
-    const until = await this.vault.renew(client)
-    client.clear()
-    if (this.pending === client) this.pending = null
-    this.sessionUntil = until
-    this.regrant()
-    return { next: 'done', sessionUntil: until }
-  }
-
-  async renewLogin(email: string, password: string): Promise<{ next: 'mfa' | 'done'; sessionUntil: number }> {
-    this.requireView()
-    this.pending?.clear()
-    const client = new VivintClient()
-    this.pending = client
-    try {
-      if (!(await client.login(email, password))) return { next: 'mfa', sessionUntil: this.sessionUntil }
-      return await this.finishRenewal(client)
-    } catch (e) {
-      client.clear()
-      if (this.pending === client) this.pending = null
-      throw new SafeError(safe(e))
-    }
-  }
-
-  async renewVerify(code: string): Promise<{ next: 'mfa' | 'done'; sessionUntil: number }> {
-    this.requireView()
-    const client = this.pending
-    if (!client) throw new SafeError('Start sign-in again.')
-    if (!/^[0-9]{4,10}$/.test(code)) throw new SafeError('Enter the numeric verification code.')
-    try {
-      if (!(await client.verify(code))) return { next: 'mfa', sessionUntil: this.sessionUntil }
-      return await this.finishRenewal(client)
-    } catch (e) {
-      client.clear()
-      this.pending = null
-      throw new SafeError(safe(e))
-    }
-  }
-
-  cancelAuth(): void {
-    this.pending?.clear()
-    this.pending = null
   }
 
   async unlock(pin: string): Promise<EntryResult> {
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Enter your six-digit PIN.')
     try {
-      const until = await this.vault.checkPin(pin)
-      const cameras = await this.vault.cameraInventory(true)
+      const until = await this.appLock.checkPin(pin)
+      const cameras = await this.hooks.loadCameras(true)
       this.grantAfterPin(until)
       if (this.hooks.alertsEnabled()) this.hooks.startAlerts()
       this.hooks.onCamerasLoaded(cameras)
@@ -260,7 +192,7 @@ export class AccessController {
       this.notificationEntry = false
       return { state: 'open', cameras: cameras.map(cameraView), target, notificationOnly: false, fromNotification: false }
     } catch (e) {
-      if (!this.vault.exists()) { this.hooks.stopAlerts(); return { state: 'login', message: safe(e) } }
+      if (!this.appLock.exists()) { this.hooks.stopAlerts(); return { state: 'setup-pin', message: safe(e) } }
       return { state: 'pin', message: safe(e) }
     }
   }
@@ -269,13 +201,13 @@ export class AccessController {
     if (!this.canView()) throw new SafeError('PIN authorization expired.')
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Enter your six-digit PIN.')
     try {
-      const until = await this.vault.checkPin(pin)
+      const until = await this.appLock.checkPin(pin)
       this.grantAfterPin(until)
       this.settingsUntil = Date.now() + 300000
       return this.state()
     } catch (e) {
       const message = safe(e)
-      if (!this.vault.exists() || message.includes('Locked') || message.includes('PIN locked')) this.lock(message)
+      if (!this.appLock.exists() || message.includes('Locked') || message.includes('PIN locked')) this.lock(message)
       throw new SafeError(message)
     }
   }
@@ -283,13 +215,13 @@ export class AccessController {
   async changePin(oldPin: string, newPin: string): Promise<AccessState> {
     this.requireSettings()
     try {
-      const until = await this.vault.changePin(oldPin, newPin)
+      const until = await this.appLock.changePin(oldPin, newPin)
       this.grantAfterPin(until)
       this.settingsUntil = Date.now() + 300000
       return this.state()
     } catch (e) {
       const message = safe(e)
-      if (!this.vault.exists() || message.includes('Locked for five minutes') || message.includes('PIN locked')) this.lock(message)
+      if (!this.appLock.exists() || message.includes('Locked for five minutes') || message.includes('PIN locked')) this.lock(message)
       throw new SafeError(message)
     }
   }
@@ -304,11 +236,10 @@ export class AccessController {
     this.clearSettingsTimer()
     this.motionTestOpen = false
     this.motionTestCamera = ''
-    this.cancelAuth()
   }
 
   lock(message: string): void {
-    this.vault.revokeAccess()
+    this.appLock.revokeAccess()
     this.invalidate()
     this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationEntry = false; this.targetCamera = null
     this.hooks.send('access:expired', { message, exit: false })
@@ -322,10 +253,10 @@ export class AccessController {
     if (exit) this.hooks.hideWindow()
   }
 
-  /** Window hidden, minimized or computer locked (Activity onPause/onStop/screen off). */
+  /** Window hidden, minimized or computer locked. */
   suspend(reason: 'hidden' | 'sleep'): void {
-    if (reason === 'sleep') { this.settingsUntil = 0; if (this.sleepLock()) this.vault.revokeAccess() }
-    else if (this.pinMode() === 'strict') this.vault.revokeAccess()
+    if (reason === 'sleep') { this.settingsUntil = 0; if (this.sleepLock()) this.appLock.revokeAccess() }
+    else if (this.pinMode() === 'strict') this.appLock.revokeAccess()
     if (this.stopped) return
     this.invalidate()
     this.screen = 'entry'; this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.stopped = true
@@ -333,13 +264,15 @@ export class AccessController {
     this.hooks.send('access:suspended')
   }
 
+  /** Full local reset (Forgot PIN / Reset app): clears PIN, all saved camera sources, and alert history. */
   signOut(): void {
     if (this.screen === 'settings' && !this.canSettings()) throw new SafeError('Protected settings session expired. Enter your PIN again.')
     this.invalidate()
     this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false
     this.hooks.disableAlerts()
     this.hooks.stopAlerts()
-    this.vault.clear()
+    this.hooks.clearSources()
+    this.appLock.clear()
     this.hooks.clearAlertHistory()
   }
 
@@ -363,7 +296,7 @@ export class AccessController {
   private resetIdle(): void {
     this.clearIdle()
     const left = Math.min(this.sessionUntil, this.viewUntil) - Date.now()
-    if (left <= 0 || !this.vault.exists()) { this.expireView(); return }
+    if (left <= 0 || !this.appLock.exists()) { this.expireView(); return }
     const idleLock = this.alerts.bool('idleLock', false)
     const delay = idleLock ? Math.min(left, SecurityPolicy.IDLE_MS) : left
     this.idleTimer = setTimeout(() => {
@@ -374,7 +307,7 @@ export class AccessController {
     }, Math.max(1, Math.min(delay, MAX_TIMER)))
   }
 
-  // ---- Alert-service visibility queries (MainActivity static helpers) ----
+  // ---- Alert-service visibility queries ----
   visible(): boolean { return this.isVisible() && !this.stopped }
 
   motionSettingsAllowed(): boolean {

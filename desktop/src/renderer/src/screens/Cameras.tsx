@@ -5,7 +5,7 @@ import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool, eventTime, num, orderCameras, useApp } from '../state'
-import type { CameraView, HistoryView, LocalAiEvent } from '../../../shared/types'
+import type { CameraView, HistoryView, LocalAiEvent, SourceStatus } from '../../../shared/types'
 
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
@@ -71,11 +71,51 @@ function Tile(props: {
 
 export function RenewBanner(): React.JSX.Element | null {
   const app = useApp()
-  if (app.renewDays === null || app.notificationOnly) return null
+  if (app.notificationOnly) return null
+  const due = app.sources.filter(s => s.status === 'expired' || s.status === 'expiring')
+  if (!due.length) return null
+  return <>
+    {due.map(s => {
+      const days = s.daysRemaining ?? 0
+      const text = s.status === 'expired'
+        ? `${s.label}’s sign-in has expired. Its cameras and alerts are paused until you renew.`
+        : `${s.label}’s sign-in expires in ${Math.max(1, days)} day${days === 1 ? '' : 's'}. Renew it to keep its cameras and alerts working.`
+      return (
+        <div key={s.instanceId} className={`banner source-banner ${s.status}`} role="status">
+          <span><SourceBadge status={s.status} /> {text}</span>
+          {s.providerId === 'vivint' && <Button onClick={() => app.go({ name: 'renew', instanceId: s.instanceId, label: s.label, step: 'login', message: '', returnTo: 'grid' })}>Renew</Button>}
+        </div>
+      )
+    })}
+  </>
+}
+
+const BADGE: Record<SourceStatus, string> = { connected: 'Connected', expiring: 'Expiring soon', expired: 'Expired', error: 'Error' }
+/** High-contrast status pill for a camera source. */
+export function SourceBadge(props: { status: SourceStatus }): React.JSX.Element {
+  return <span className={`source-badge ${props.status}`}><span className="source-dot" aria-hidden="true" />{BADGE[props.status]}</span>
+}
+
+function EmptySources(): React.JSX.Element {
+  const app = useApp()
+  const none = app.sources.length === 0
+  const broken = app.sources.filter(s => s.status === 'expired' || s.status === 'error')
+  const title = none ? 'No camera sources connected yet'
+    : broken.length ? `${broken.length === app.sources.length ? 'Your camera sources need' : 'A camera source needs'} attention`
+      : 'No cameras found yet'
+  const detail = none
+    ? 'Connect a camera source — like your Vivint account — and its cameras will appear here instantly. Your PIN keeps them private on this PC.'
+    : broken.length
+      ? `${broken.map(s => `${s.label} (${s.status === 'expired' ? 'sign-in expired' : s.detail || 'error'})`).join(', ')}. Open Camera sources to renew or reconnect.`
+      : 'Your sources are connected but haven’t reported any cameras. Check Camera sources, or look for new cameras.'
   return (
-    <div className="banner" role="status">
-      <span>Your Vivint sign-in expires in {app.renewDays} day{app.renewDays === 1 ? '' : 's'}. Renew it to keep notifications and cameras working.</span>
-      <Button onClick={() => app.go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' })}>Renew now</Button>
+    <div className="empty-state glass" role="region" aria-label="Camera sources">
+      <div className="empty-icon" aria-hidden="true">{none ? '📡' : broken.length ? '⚠️' : '📷'}</div>
+      <h3>{title}</h3>
+      <p>{detail}</p>
+      <div className="action-row">
+        <Button primary autoFocus onClick={() => app.openSettings('Sources')}>{none ? 'Add camera source' : 'Open camera sources'}</Button>
+      </div>
     </div>
   )
 }
@@ -335,7 +375,8 @@ export function Grid(): React.JSX.Element {
           )}
         </div>
       )}
-      {cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
+      {app.allCameras.length === 0 && <EmptySources />}
+      {app.allCameras.length > 0 && cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
       {options && <ChoiceDialog title={options.camera.name}
         options={[
           ...(options.camera.qualities.includes('HD') ? ['Open HD'] : []),

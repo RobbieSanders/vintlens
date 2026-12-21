@@ -56,7 +56,7 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
     `Camera password relay: ${relayStatus()}`,
     '',
     '== SESSION & SETTINGS ==',
-    `Signed in: ${d.vault.exists() ? 'Yes' : 'No'} · full Vivint sign-in ${sessionEnd > 0 ? `expires in ${Math.max(0, Math.ceil((sessionEnd - Date.now()) / 86400000))} day(s)` : 'not active'}`,
+    `App PIN configured: ${d.vault.appLock.exists() ? 'Yes' : 'No'} · camera sources: ${d.vault.sources.list().length} · cloud sign-in ${sessionEnd > 0 ? `expires in ${Math.max(0, Math.ceil((sessionEnd - Date.now()) / 86400000))} day(s)` : 'not active'}`,
     `PIN mode: ${stores.security.str('mode', 'balanced')} · idle lock ${yes(a('idleLock', false))} · lock after sleep ${yes(stores.security.bool('sleep', false))}`,
     `Cameras discovered: ${d.session.cameras.length} · dashboard layout ${layoutNum === 0 ? 'Auto' : layoutNum} · keep a camera connected ${stores.app.str('keepConnected', '') ? 'On' : 'Off'}`,
     `Notifications: ${yes(options.enabled())} · monitoring ${snapshot.monitoring ? 'running' : 'stopped'} · instant alerts ${yes(options.realtime())} · do not disturb ${yes(a('dnd', false))} · snoozed ${yes(options.snoozedNow())}`,

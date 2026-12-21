@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, message, type UpdateStatus } from './api'
 import { Ctx, bool, num, orderCameras, type AppContext, type Screen } from './state'
-import type { CameraView, EntryResult, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
-import { Enroll, Login, Mfa, PinScreen, SettingsPin, ChangePin } from './screens/Auth'
+import type { CameraView, EntryResult, OverviewView, PrefScope, PrefValue, PrefsSnapshot, SourceSummary } from '../../shared/types'
+import { SetupPin, PinScreen, SettingsPin, ChangePin } from './screens/Auth'
 import { Grid, List, Manage, Refresh, UpdateBanner } from './screens/Cameras'
 import { Single } from './screens/Single'
 import { Activity, EventLoading, Recorded, Recordings } from './screens/Activity'
@@ -40,10 +40,15 @@ export function App(): React.JSX.Element {
   const [gridPage, setGridPage] = useState(0)
   const [selected, setSelected] = useState('')
   const [settingsCategory, setSettingsCategory] = useState('Cameras')
-  const [sessionUntil, setSessionUntil] = useState(0)
+  const [sources, setSources] = useState<SourceSummary[]>([])
+  const sourcesRef = useRef<SourceSummary[]>([])
+  sourcesRef.current = sources
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [updateDismissed, setUpdateDismissed] = useState(false)
-  const refreshAccess = useCallback(() => { api.accessState().then(s => { if (s.sessionUntil > 0) setSessionUntil(s.sessionUntil) }, () => {}) }, [])
+  const refreshSources = useCallback(async (): Promise<void> => {
+    try { setSources(await api.sources()) } catch { /* keep the last known list */ }
+  }, [])
+  const refreshAccess = useCallback(() => { void refreshSources() }, [refreshSources])
   const overviewLoading = useRef<Promise<OverviewView | null> | null>(null)
   const screenRef = useRef(screen)
   screenRef.current = screen
@@ -76,10 +81,11 @@ export function App(): React.JSX.Element {
   }, [prefs, cameras.length])
 
   const applyEntry = useCallback((result: EntryResult, currentPrefs?: PrefsSnapshot) => {
-    if (result.state === 'login') { setAllCameras([]); go({ name: 'login', message: result.message }); return }
+    if (result.state === 'setup-pin') { setAllCameras([]); setSources([]); go({ name: 'setupPin', first: null, message: result.message }); return }
     if (result.state === 'pin') { go({ name: 'pin', message: result.message }); return }
     const p = currentPrefs ?? prefsRef.current
     setAllCameras(result.cameras)
+    void refreshSources()
     setNotificationOnly(result.notificationOnly)
     void refreshPrefs()
     const last = typeof p.layout.lastCamera === 'string' ? p.layout.lastCamera : ''
@@ -94,7 +100,7 @@ export function App(): React.JSX.Element {
       }
     }
     go({ name: 'grid' })
-  }, [go, refreshPrefs])
+  }, [go, refreshPrefs, refreshSources])
 
   const entry = useCallback((text: string) => {
     const gen = ++generation.current
@@ -103,7 +109,7 @@ export function App(): React.JSX.Element {
     go({ name: 'loading', message: 'Opening your cameras…' })
     const ensurePrefs = prefsLoadedRef.current ? Promise.resolve(prefsRef.current) : refreshPrefs()
     Promise.all([api.entry(text), ensurePrefs]).then(([result, loadedPrefs]) => { if (gen === generation.current) applyEntry(result, loadedPrefs) },
-      e => { if (gen === generation.current) go({ name: 'login', message: message(e) }) })
+      e => { if (gen === generation.current) go({ name: 'pin', message: message(e) }) })
   }, [applyEntry, go, refreshPrefs])
 
   // The main process answers with access:expired, which re-enters the PIN flow.
@@ -138,16 +144,22 @@ export function App(): React.JSX.Element {
         alertClearTimer.current = window.setTimeout(() => { alertClearTimer.current = null; setRecentAlert(null) }, 25000)
       }),
       api.on('access:notification-entry', () => entry('')),
-      api.on('access:renew-prompt', () => { if (!['blank', 'loading', 'login', 'pin', 'mfa', 'enroll'].includes(screenRef.current.name)) go({ name: 'renew', step: 'login', message: '', returnTo: 'grid' }) }),
+      api.on('access:renew-prompt', payload => {
+        if (['blank', 'loading', 'setupPin', 'pin', 'settingsPin', 'renew'].includes(screenRef.current.name)) return
+        const p = payload as { instanceId?: string; label?: string } | undefined
+        const fallback = sourcesRef.current.find(s => s.status === 'expired') ?? sourcesRef.current.find(s => s.status === 'expiring')
+        const instanceId = typeof p?.instanceId === 'string' && p.instanceId ? p.instanceId : fallback?.instanceId
+        if (!instanceId) return
+        const label = (typeof p?.label === 'string' && p.label) || sourcesRef.current.find(s => s.instanceId === instanceId)?.label || 'Vivint'
+        go({ name: 'renew', instanceId, label, step: 'login', message: '', returnTo: 'grid' })
+      }),
+      api.on('sources:updated', payload => { if (Array.isArray(payload)) setSources(payload as SourceSummary[]) }),
       api.on('access:settings-expired', () => {
         if (['settings', 'manage', 'changePin', 'setup'].includes(screenRef.current.name)) go({ name: 'grid' })
       }),
       api.on('toast', text => showToast(String(text))),
-      // Background HD check results (HD hidden for cameras where it does not work).
-      api.on('cameras:updated', payload => {
-        const views = Array.isArray(payload) ? payload as CameraView[] : []
-        setAllCameras(prev => prev.map(c => views.find(v => v.key === c.key) ?? c))
-      }),
+      // Full camera list across every source (sources added/removed, HD checks, renames).
+      api.on('cameras:updated', payload => { if (Array.isArray(payload)) setAllCameras(payload as CameraView[]) }),
       api.on('update:status', payload => {
         const next = payload as UpdateStatus
         setUpdate(prev => {
@@ -183,7 +195,7 @@ export function App(): React.JSX.Element {
   // "Keep connected" camera (e.g. a slow-starting doorbell) stays warm while cameras can be viewed.
   const keepKey = typeof prefs.app.keepConnected === 'string' ? prefs.app.keepConnected : ''
   const keepCamera = allCameras.find(c => c.key === keepKey)
-  const viewing = !notificationOnly && !['blank', 'loading', 'login', 'mfa', 'enroll', 'pin', 'settingsPin', 'renew'].includes(screen.name)
+  const viewing = !notificationOnly && !['blank', 'loading', 'setupPin', 'pin', 'settingsPin', 'renew'].includes(screen.name)
   // SD (the dashboard quality); an HD camera page starts on it and upgrades.
   const keepHd = false
   const keepTranscode = bool(prefs.app, 'transcodeVideo', false)
@@ -238,7 +250,9 @@ export function App(): React.JSX.Element {
       go({ name: returnTo === 'list' ? 'list' : 'grid' })
     },
     transcode: bool(prefs.app, 'transcodeVideo', false),
-    renewDays: sessionUntil > 0 && sessionUntil - Date.now() <= 3 * 86400000 ? Math.max(1, Math.ceil((sessionUntil - Date.now()) / 86400000)) : null,
+    sources,
+    setSources,
+    refreshSources,
     refreshAccess,
     update,
     updateDismissed,
@@ -259,10 +273,8 @@ export function App(): React.JSX.Element {
 function ScreenView({ screen }: { screen: Screen }): React.JSX.Element {
   switch (screen.name) {
     case 'blank': return <div className="page" />
-    case 'loading': return <div className="page"><Heading title="VintLens" status={screen.message} />{screen.message && <Progress />}</div>
-    case 'login': return <Login message={screen.message} />
-    case 'mfa': return <Mfa message={screen.message} />
-    case 'enroll': return <Enroll first={screen.first} message={screen.message} />
+    case 'loading': return <div className="page"><Heading title="ArgusView" status={screen.message} />{screen.message && <Progress />}</div>
+    case 'setupPin': return <SetupPin key={screen.first === null ? 'choose' : 'confirm'} first={screen.first} message={screen.message} />
     case 'pin': return <PinScreen message={screen.message} />
     case 'settingsPin': return <SettingsPin then={screen.then} />
     case 'changePin': return <ChangePin old={screen.old} next={screen.next} message={screen.message} />
@@ -276,7 +288,7 @@ function ScreenView({ screen }: { screen: Screen }): React.JSX.Element {
     case 'recorded': return <Recorded key={screen.token} {...screen} />
     case 'recordings': return <Recordings from={screen.from} />
     case 'settings': return <Settings />
-    case 'renew': return <Renew key={screen.step} {...screen} />
+    case 'renew': return <Renew key={screen.instanceId + ':' + screen.step} {...screen} />
     case 'setup': return <NotificationSetup returnTo={screen.returnTo} />
   }
 }

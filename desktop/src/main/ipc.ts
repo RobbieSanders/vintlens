@@ -24,8 +24,9 @@ import type { LocalEventStore } from './motion/localEvents'
 import { clearTestSample, grabCameraFrame, testSample } from './motion/monitor'
 import * as Recordings from './recordings'
 import type { AppSession } from './session'
+import type { SourceCoordinator } from './sources'
 import type { Stores } from './store'
-import type { SessionVault } from './vault'
+import type { AppLockVault, SessionVault } from './vault'
 import type { AiHardwareProfile, DiagnosticsSnapshot, DvrStatus, ImportedRecording, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest } from '../shared/types'
 
 export interface IpcDeps {
@@ -34,6 +35,8 @@ export interface IpcDeps {
   options: AlertPreferences
   extras: AlertExtras
   localEvents: LocalEventStore
+  appLock: AppLockVault
+  sources: SourceCoordinator
   vault: SessionVault
   stores: Stores
   session: AppSession
@@ -66,7 +69,7 @@ const VIEW_APP_KEYS = /^(singleHD:[0-9]+:[A-Za-z0-9_-]+|transcodeVideo)$/
 export { selectStream }
 
 export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
-  const { access, alerts, options, vault, stores, session, live, media } = deps
+  const { access, alerts, options, appLock, sources, vault, stores, session, live, media } = deps
   const recorders = new Map<string, { recorder: TimeShiftRecorder; token: string; owner: number; camera: string }>()
   const files = new Map<string, { path: string; temporary: boolean }>()
   let clipRequest = 0
@@ -100,21 +103,14 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     clipRequest++; thumbnailRequest++
   }
 
-  // ---- Access ----
+  // ---- Access (local App PIN lock, decoupled from camera sources) ----
   handle('access:entry', (_e, message: unknown) => access.entry(typeof message === 'string' ? message.slice(0, 300) : ''))
-  handle('access:login', (_e, email: unknown, password: unknown) => {
-    const u = str(email, 320).trim(), p = str(password, 1024)
-    if (!u || !p) throw new SafeError('Enter your email and password.')
-    return access.login(u, p)
-  })
-  handle('access:verify', (_e, code: unknown) => access.verify(str(code, 16).trim()))
-  handle('access:enroll', (_e, pin: unknown) => access.enroll(str(pin, 6)))
-  handle('access:cancel', () => access.cancelAuth())
+  handle('access:setup-pin', (_e, pin: unknown) => access.setupPin(str(pin, 6)))
   handle('access:unlock', (_e, pin: unknown) => access.unlock(str(pin, 6)))
   handle('access:verify-settings', (_e, pin: unknown) => access.verifySettings(str(pin, 6)))
   handle('access:change-pin', (_e, oldPin: unknown, newPin: unknown) => access.changePin(str(oldPin, 6), str(newPin, 6)))
-  handle('access:lock', (_e, message: unknown) => { releaseMainMedia(); access.lock(typeof message === 'string' ? message.slice(0, 200) : '') })
-  handle('access:sign-out', () => { releaseMainMedia(); access.signOut(); session.clear(); deps.localEvents.clear(); deps.applyLoginItem(); deps.applyGlobalHotkeys() })
+  handle('access:lock', (_e, message: unknown) => { releaseMainMedia(); sources.cancelAuth(); access.lock(typeof message === 'string' ? message.slice(0, 200) : '') })
+  handle('access:sign-out', () => { releaseMainMedia(); sources.cancelAuth(); access.signOut(); session.clear(); deps.localEvents.clear(); deps.applyLoginItem(); deps.applyGlobalHotkeys() })
   handle('access:state', () => access.state())
   handle('access:regrant', () => { access.requireSettings(); access.regrant(); return access.state() })
   ipcMain.on('access:screen', (event, name: unknown) => {
@@ -126,10 +122,46 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('app:hide', () => deps.hideMainWindow(true))
   handle('app:shown', () => deps.windowShown())
 
+  // ---- Camera sources (per-source connect, MFA, renewal, removal) ----
+  handle('sources:list', () => {
+    access.requireView()
+    return sources.listSummaries()
+  })
+  handle('sources:vivint-login', (_e, email: unknown, password: unknown, label?: unknown) => {
+    access.requireSettings()
+    const u = str(email, 320).trim(), p = str(password, 1024)
+    const cleanLabel = typeof label === 'string' ? str(label, 64).trim() : ''
+    if (!u || !p) throw new SafeError('Enter your email and password.')
+    return sources.vivintLogin(u, p, cleanLabel || 'Vivint')
+  })
+  handle('sources:vivint-verify', (_e, code: unknown) => {
+    access.requireSettings()
+    return sources.vivintVerify(str(code, 16).trim())
+  })
+  handle('sources:vivint-renew-login', (_e, instanceId: unknown, email: unknown, password: unknown) => {
+    access.requireView()
+    const id = str(instanceId, 128).trim()
+    const u = str(email, 320).trim(), p = str(password, 1024)
+    if (!id) throw new SafeError('Select a source to renew.')
+    if (!u || !p) throw new SafeError('Enter your email and password.')
+    return sources.vivintRenewLogin(id, u, p)
+  })
+  handle('sources:vivint-renew-verify', (_e, instanceId: unknown, code: unknown) => {
+    access.requireView()
+    return sources.vivintRenewVerify(str(instanceId, 128).trim(), str(code, 16).trim())
+  })
+  handle('sources:cancel-auth', () => sources.cancelAuth())
+  handle('sources:remove', (_e, instanceId: unknown) => {
+    access.requireSettings()
+    return sources.remove(str(instanceId, 128).trim())
+  })
+
   // ---- Cameras and live streams ----
   handle('cameras:refresh', async () => {
     access.requireView()
-    return (await vault.cameraInventory(true)).map(cameraView)
+    const cameras = await vault.cameraInventory(true)
+    session.setCameras(cameras)
+    return cameras.map(cameraView)
   })
   handle('stream:open', (event, request: StreamRequest) => {
     access.requireView()
@@ -248,13 +280,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     return camera ? { camera: cameraView(camera), hd: info!.hd } : null
   }, 'viewer')
 
-  // ---- Renewal, safe report and updates ----
-  handle('access:renew-login', (_e, email: unknown, password: unknown) => {
-    const u = str(email, 320).trim(), p = str(password, 1024)
-    if (!u || !p) throw new SafeError('Enter your email and password.')
-    return access.renewLogin(u, p)
-  })
-  handle('access:renew-verify', (_e, code: unknown) => access.renewVerify(str(code, 16).trim()))
+  // ---- Safe report and updates ----
   handle('diag:safe-report', async (_e, renderer: unknown) => {
     access.requireSettings()
     const text = await buildSafeReport({ ...deps, renderer: typeof renderer === 'object' && renderer ? renderer as Record<string, unknown> : {}, liveSummary: () => live.summary() })
@@ -347,6 +373,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   // ---- History, thumbnails and recordings ----
   handle('history:overview', async () => {
     access.requireView()
+    if (!vault.usable()) return { arm: 'Unknown', dvr: false, historyAvailable: false, events: [], signature: 'no-sources' }
     const value = await vault.use(c => c.overview(options.get('historyLocalTime', false)))
     return session.overview(value, vault.sessionMarker())
   })
@@ -493,7 +520,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     else if (scope === 'app' && VIEW_APP_KEYS.test(k)) access.requireView()
     else if (['alerts', 'security', 'layout', 'app'].includes(scope)) access.requireSettings()
     else throw new SafeError('Invalid request.')
-    if (scope === 'alerts' && k === 'enabled' && value === true && !vault.exists()) throw new SafeError('Sign in first.')
+    if (scope === 'alerts' && k === 'enabled' && value === true && !appLock.exists()) throw new SafeError('Set up your PIN first.')
     stores[scope].set(k, value)
     if (scope === 'alerts' && (k === 'enabled' || k === 'startWithWindows')) deps.applyLoginItem()
     if (scope === 'alerts' && k === 'globalHotkeys') deps.applyGlobalHotkeys()
@@ -509,7 +536,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     for (const [key, value] of entries) {
       const k = str(key, 128)
       if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > 1024)) throw new SafeError('Invalid request.')
-      if (scope === 'alerts' && k === 'enabled' && value === true && !vault.exists()) throw new SafeError('Sign in first.')
+      if (scope === 'alerts' && k === 'enabled' && value === true && !appLock.exists()) throw new SafeError('Set up your PIN first.')
       clean[k] = value as PrefValue
     }
     stores[scope].setMany(clean)

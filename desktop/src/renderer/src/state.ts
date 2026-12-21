@@ -1,13 +1,11 @@
 import { createContext, useContext } from 'react'
 import type { UpdateStatus } from './api'
-import type { CameraView, EntryResult, HistoryView, OverviewView, PrefScope, PrefValue, PrefsSnapshot } from '../../shared/types'
+import type { CameraView, EntryResult, HistoryView, OverviewView, PrefScope, PrefValue, PrefsSnapshot, SourceSummary } from '../../shared/types'
 
 export type Screen =
   | { name: 'blank' }
   | { name: 'loading'; message: string }
-  | { name: 'login'; message: string }
-  | { name: 'mfa'; message: string }
-  | { name: 'enroll'; first: string | null; message: string }
+  | { name: 'setupPin'; first: string | null; message: string }
   | { name: 'pin'; message: string }
   | { name: 'grid' }
   | { name: 'list' }
@@ -21,7 +19,7 @@ export type Screen =
   | { name: 'settingsPin'; then: 'settings' | 'manage' | 'changePin' }
   | { name: 'settings' }
   | { name: 'changePin'; old: string | null; next: string | null; message: string }
-  | { name: 'renew'; step: 'login' | 'mfa'; message: string; returnTo: 'grid' | 'settings' }
+  | { name: 'renew'; instanceId: string; label: string; step: 'login' | 'mfa'; message: string; returnTo: 'grid' | 'settings' }
   | { name: 'setup'; returnTo: 'settings' | 'grid' }
 
 export interface AppContext {
@@ -60,8 +58,10 @@ export interface AppContext {
   showSingle(camera: CameraView, hd: boolean, returnTo: 'grid' | 'list' | 'exit', fullscreen?: boolean): void
   leaveSingle(returnTo: 'grid' | 'list' | 'exit'): void
   transcode: boolean
-  /** Days left on the 30-day Vivint sign-in when three or fewer remain, else null. */
-  renewDays: number | null
+  /** Every saved camera source (Vivint accounts and, later, RTSP/ONVIF). */
+  sources: SourceSummary[]
+  setSources(sources: SourceSummary[]): void
+  refreshSources(): Promise<void>
   refreshAccess(): void
   update: UpdateStatus | null
   updateDismissed: boolean

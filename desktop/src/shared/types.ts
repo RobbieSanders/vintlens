@@ -30,9 +30,26 @@ export interface OverviewView {
 }
 
 export type EntryResult =
-  | { state: 'login'; message: string }
+  | { state: 'setup-pin'; message: string }
   | { state: 'pin'; message: string }
   | { state: 'open'; cameras: CameraView[]; target: string | null; notificationOnly: boolean; fromNotification: boolean }
+
+export type SourceStatus = 'connected' | 'expiring' | 'expired' | 'error'
+
+export interface SourceSummary {
+  instanceId: string
+  providerId: string
+  label: string
+  enabled: boolean
+  status: SourceStatus
+  expiresAt?: number
+  daysRemaining?: number
+  detail?: string
+}
+
+export type SourceAuthResult =
+  | { status: 'mfa_required'; prompt: string }
+  | { status: 'connected'; source: SourceSummary; cameras: CameraView[] }
 
 export interface AccessState {
   sessionUntil: number

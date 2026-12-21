@@ -15,6 +15,10 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
   'app:shown': () => true,
   'access:entry': () => ({ state: 'open', cameras, target: null, notificationOnly: false, fromNotification: false }),
   'access:state': () => ({ sessionUntil: now + 2 * 86400000 - 3600000, viewUntil: now + 86400000, settingsUntil: now + 300000, notificationOnly: false }),
+  'access:setup-pin': () => ({ state: 'open', cameras, target: null, notificationOnly: false, fromNotification: false }),
+  'sources:list': () => [
+    { instanceId: 'vivint-home', providerId: 'vivint', label: 'Home Vivint', enabled: true, status: 'expiring', expiresAt: now + 2 * 86400000, daysRemaining: 2 }
+  ],
   'prefs:get': () => prefs,
   'prefs:set': (scope, key, value) => { prefs[scope as string][key as string] = value as PrefValue; return prefs },
   'prefs:set-many': (scope, values) => { Object.assign(prefs[scope as string], values as Record<string, PrefValue>); return prefs },

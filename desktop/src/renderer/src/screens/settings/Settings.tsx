@@ -12,9 +12,11 @@ import { NotificationSettings } from './NotificationSettings'
 import { PlaybackSettings } from './PlaybackSettings'
 import { PopupSettings } from './PopupSettings'
 import { SecuritySettings } from './SecuritySettings'
+import { SourcesSettings } from './SourcesSettings'
 
 // `id` is the stable internal key used for navigation; `label` is what people see.
 const CATEGORIES = [
+  { id: 'Sources', label: 'Camera sources', icon: '📡', subtitle: 'Connect, renew and remove the accounts and streams your cameras come from.' },
   { id: 'Cameras', label: 'Cameras', icon: '📷', subtitle: 'Choose your dashboard layout, favorite cameras and which cameras to show.' },
   { id: 'Playback', label: 'Video & playback', icon: '▶️', subtitle: 'How live video plays, instant rewind, and fixes for choppy video.' },
   { id: 'Security', label: 'Privacy & PIN', icon: '🔒', subtitle: 'When VintLens asks for your PIN and how your cameras stay private.' },
@@ -22,7 +24,7 @@ const CATEGORIES = [
   { id: 'AI camera settings', label: 'Smart detection', icon: '✨', subtitle: 'Spots people, vehicles and animals right on this computer — fewer false alarms, nothing sent to the cloud.' },
   { id: 'Popups', label: 'Alert popups', icon: '🪟', subtitle: 'Where alert windows appear, how big they are and how long they stay.' },
   { id: 'Diagnostics', label: 'Help & troubleshooting', icon: '🛟', subtitle: 'Send a problem report to the developer or check what’s going on behind the scenes.' },
-  { id: 'Account', label: 'Account & updates', icon: '👤', subtitle: 'Your Vivint sign-in, app updates and information about VintLens.' }
+  { id: 'Account', label: 'App & updates', icon: '👤', subtitle: 'Reset this PC, app updates and information about ArgusView.' }
 ] as const
 
 export function Settings(): React.JSX.Element {
@@ -42,7 +44,8 @@ export function Settings(): React.JSX.Element {
   })
 
   const content = (): React.JSX.Element => {
-    switch (category) {
+    switch (active.id) {
+      case 'Sources': return <SourcesSettings />
       case 'Cameras': return <CamerasSettings kit={kit} />
       case 'Playback': return <PlaybackSettings kit={kit} />
       case 'Security': return <SecuritySettings kit={kit} />

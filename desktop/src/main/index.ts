@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, app, globalShortcut, ipcMain, nativeImage, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session as electronSession } from 'electron'
 import { Updates } from './updates'
-import { AccessController } from './access'
+import { AccessController, cameraView } from './access'
 import { AlertExtras, AlertPreferences } from './alertPrefs'
 import { AlertService } from './alertService'
 import { closeChannel } from './core/historyClipApi'
@@ -16,8 +16,9 @@ import { detectAiHardware } from './motion/hardware'
 import { hasAccurateModel } from './motion/personDetector'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
+import { SourceCoordinator } from './sources'
 import { openStores } from './store'
-import { SessionVault } from './vault'
+import { AppLockVault, SessionVault, SourceVault } from './vault'
 import { loadWindowBounds, nextPopoutBounds } from './windowBounds'
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
@@ -54,11 +55,14 @@ app.whenReady().then(async () => {
   const options = new AlertPreferences(stores.alerts)
   const extras = new AlertExtras(stores.alertHistory)
   const localEvents = new LocalEventStore(cacheRoot, stores.app.str('localEventsDir', ''))
-  const vault = new SessionVault(join(userData, 'security_vault.bin'), {
+  const box = {
     available: () => safeStorage.isEncryptionAvailable(),
-    encrypt: plain => safeStorage.encryptString(plain),
-    decrypt: data => safeStorage.decryptString(data)
-  })
+    encrypt: (plain: string) => safeStorage.encryptString(plain),
+    decrypt: (data: Buffer) => safeStorage.decryptString(data)
+  }
+  const appLock = new AppLockVault(join(userData, 'app_lock_vault.bin'), box)
+  const sourceVault = new SourceVault(join(userData, 'sources_vault.bin'), box)
+  const vault = new SessionVault(appLock, sourceVault)
   const appSession = new AppSession(join(cacheRoot, 'thumbs'))
   // Camera credentials are applied by the local relay instead of FFmpeg command lines.
   const relay = new RtspRelay()
@@ -104,12 +108,12 @@ app.whenReady().then(async () => {
   }
   const applyLoginItem = (): void => {
     if (!app.isPackaged) return
-    const enabled = vault.exists() && options.enabled() && options.get('startWithWindows', true)
+    const enabled = appLock.exists() && options.enabled() && options.get('startWithWindows', true)
     app.setLoginItemSettings({ openAtLogin: enabled, args: ['--background'] })
   }
   const applyGlobalHotkeys = (): void => {
     globalShortcut.unregisterAll()
-    if (!vault.exists() || !options.globalHotkeys()) return
+    if (!appLock.exists() || !options.globalHotkeys()) return
     try {
       globalShortcut.register('CommandOrControl+Alt+V', () => {
         if (windowShown()) hideMain()
@@ -123,11 +127,23 @@ app.whenReady().then(async () => {
       })
     } catch { /* shortcut may already be claimed by another app */ }
   }
-  let pendingRenewPrompt = false
-  const access = new AccessController(vault, stores.security, stores.alerts, {
+  let pendingRenewSource: { instanceId: string; label: string } | null = null
+  const sources = new SourceCoordinator(vault, {
+    onCamerasLoaded: cameras => {
+      appSession.setCameras(cameras)
+      send('cameras:updated', cameras.map(cameraView))
+    },
+    onSourcesChanged: list => send('sources:updated', list),
     startAlerts: () => alerts.start(),
     stopAlerts: () => alerts.stop(),
+    alertsEnabled: () => options.enabled()
+  })
+  const access = new AccessController(appLock, stores.security, stores.alerts, {
+    loadCameras: force => vault.cameraInventory(force),
+    startAlerts: () => { if (vault.usable()) alerts.start() },
+    stopAlerts: () => alerts.stop(),
     alertsEnabled: () => options.enabled(),
+    clearSources: () => { sources.cancelAuth(); sourceVault.clearSync(); vault.invalidateCameraInventory() },
     clearAlertHistory: () => extras.clear(),
     disableAlerts: () => stores.alerts.set('enabled', false),
     onCamerasLoaded: cameras => appSession.setCameras(cameras),
@@ -216,7 +232,7 @@ app.whenReady().then(async () => {
   }
   const hideMain = (): void => {
     if (!mainWindow || mainWindow.isDestroyed()) return
-    if (options.enabled() && vault.exists()) mainWindow.hide()
+    if (options.enabled() && appLock.exists()) mainWindow.hide()
     else { quitting = true; app.quit() }
   }
 
@@ -238,7 +254,7 @@ app.whenReady().then(async () => {
   })
 
   ;({ releaseMainMedia } = registerIpc({
-    access, alerts, options, extras, localEvents, vault, stores, session: appSession, live, media, cacheRoot,
+    access, alerts, options, extras, localEvents, appLock, sources, vault, stores, session: appSession, live, media, cacheRoot,
     recordingsDir: join(userData, 'recordings'), licensesDir: join(resources(), 'licenses'),
     mainWindowId: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : -1),
     popupId: () => popups.webContentsId,
@@ -249,9 +265,10 @@ app.whenReady().then(async () => {
     windowShown: () => windowShown() || (!!mainWindow && !mainWindow.isDestroyed() && !startHidden && !mainWindow.isMinimized()),
     onScreen: name => {
       keepAwake(stores.security.bool('keepAwake', true) && ['grid', 'single', 'recorded'].includes(name))
-      if (pendingRenewPrompt && ['grid', 'list', 'settings'].includes(name)) {
-        pendingRenewPrompt = false
-        send('access:renew-prompt')
+      if (pendingRenewSource && ['grid', 'list', 'settings'].includes(name)) {
+        const target = pendingRenewSource
+        pendingRenewSource = null
+        send('access:renew-prompt', target)
       }
     },
     popoutIds: () => [...popouts.keys()],
@@ -283,21 +300,27 @@ app.whenReady().then(async () => {
   }
   updates.start()
 
-  // ---- 30-day sign-in reminder (last three days, at most once a day) ----
+  // ---- Per-source 30-day sign-in reminder (last three days, at most once a day) ----
   const checkRenewal = (): void => {
-    if (!vault.exists()) return
-    const left = vault.sessionEnd() - Date.now()
-    if (left <= 0 || left > 3 * 86400000) return
-    const days = Math.max(1, Math.ceil(left / 86400000))
+    if (!appLock.exists()) return
+    const expiring = sources.expiringSources()
+    if (!expiring.length) return
+    const soonest = expiring.sort((a, b) => (a.expiresAt ?? 0) - (b.expiresAt ?? 0))[0]
+    const days = soonest.daysRemaining ?? 1
     if (!options.enabled() || Date.now() - stores.app.num('renewNoticeAt', 0) < 20 * 3600000 || !Notification.isSupported()) return
     stores.app.set('renewNoticeAt', Date.now())
-    const n = new Notification({ title: 'ArgusView: sign in again soon', body: `Sign in again within ${days} day${days === 1 ? '' : 's'} to keep notifications. Select to renew now.`, icon })
+    const n = new Notification({
+      title: `ArgusView: renew ${soonest.label} soon`,
+      body: `Sign in to ${soonest.label} again within ${days} day${days === 1 ? '' : 's'} to keep its cameras and notifications active.`,
+      icon
+    })
     n.on('click', () => {
-      pendingRenewPrompt = true
+      pendingRenewSource = { instanceId: soonest.instanceId, label: soonest.label }
       showMain()
       if (['grid', 'list', 'settings'].includes(access.screen)) {
-        pendingRenewPrompt = false
-        send('access:renew-prompt')
+        const target = pendingRenewSource
+        pendingRenewSource = null
+        send('access:renew-prompt', target)
       }
     })
     n.show()
@@ -320,7 +343,7 @@ app.whenReady().then(async () => {
     if (!tray) return
     tray.setToolTip(status ? `ArgusView · ${status}` : 'ArgusView')
     const updateState = updates.status()
-    const alertsOn = vault.exists() && options.enabled()
+    const alertsOn = appLock.exists() && options.enabled()
     const snoozed = options.snoozedNow()
     const dnd = options.get('dnd', false)
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -471,7 +494,7 @@ app.whenReady().then(async () => {
   app.on('window-all-closed', () => { /* stays in the tray while notifications are enabled */ })
 
   createMain(startHidden)
-  if (vault.exists() && options.enabled()) alerts.start()
+  if (vault.usable() && options.enabled()) alerts.start()
   applyLoginItem()
   applyGlobalHotkeys()
 }).catch(() => app.exit(1))
