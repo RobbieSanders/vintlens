@@ -193,9 +193,22 @@ describe('Phase 2 AppSession & AlertPreferences capability / namespaced matching
     }
     const evHome: History = { ...evWork, sourceId: 'home', sourceName: 'Home Vivint', cameraKey: 'vivint:home:12:34' }
 
-    const ov: Overview = { arm: 'Armed Stay', dvr: false, historyAvailable: true, events: [evWork, evHome] }
+    const ov: Overview = {
+      arm: 'Armed Stay',
+      sourceArms: [
+        { sourceId: 'work', sourceName: 'Work Vivint', arm: 'Armed Away' },
+        { sourceId: 'home', sourceName: 'Home Vivint', arm: 'Disarmed' }
+      ],
+      dvr: false,
+      historyAvailable: true,
+      events: [evWork, evHome]
+    }
     const view = session.overview(ov, 'session-1')
 
+    expect(view.sourceArms).toEqual([
+      { sourceId: 'work', sourceName: 'Work Vivint', arm: 'Armed Away' },
+      { sourceId: 'home', sourceName: 'Home Vivint', arm: 'Disarmed' }
+    ])
     expect(view.events).toHaveLength(2)
     expect(view.events[0].id).not.toBe(view.events[1].id)
     expect(view.events[0].sourceName).toBe('Work Vivint')

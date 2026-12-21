@@ -67,6 +67,7 @@ export interface Alert {
 
 export interface Overview {
   arm: string
+  sourceArms?: Array<{ sourceId: string; sourceName: string; arm: string }>
   dvr: boolean
   historyAvailable: boolean
   events: History[]

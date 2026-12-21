@@ -11,6 +11,7 @@ import { NotificationSetup } from './screens/settings/NotificationSetup'
 import { Renew } from './screens/Renew'
 import { Progress, Heading } from './components/ui'
 import { AppHeader, showsAppHeader } from './components/AppHeader'
+import { AlertFeed } from './components/AlertFeed'
 import { clearStills } from './media/LiveVideo'
 
 const EMPTY_PREFS: PrefsSnapshot = { alerts: {}, security: {}, layout: {}, app: {} }
@@ -266,13 +267,19 @@ export function App(): React.JSX.Element {
     setPatrolPaused
   }
   const header = !isFullscreen && !notificationOnly && showsAppHeader(screen)
+  // Single-camera full screen also hides chrome via `.page.fullscreen`, so the drawer follows the header.
+  const fullscreenSingle = screen.name === 'single' && !!screen.fullscreen
+  const feed = header && !fullscreenSingle && bool(prefs.layout, 'alertFeedOpen', false)
 
   return (
     <Ctx.Provider value={context}>
       <div className={`app${header ? ' has-app-header' : ''}`}>
         {screen.name !== 'blank' && <UpdateBanner global />}
         {header && <AppHeader />}
-        <ScreenView screen={screen} />
+        <div className={`app-body${feed ? ' with-feed' : ''}`}>
+          <ScreenView screen={screen} />
+          {feed && <AlertFeed />}
+        </div>
         {toastText && <div key={toastText} className="toast" role="status">{toastText}</div>}
       </div>
     </Ctx.Provider>

@@ -865,6 +865,66 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .dash-home.current { cursor: default; }
 .dash-home h1 { transition: color .12s; }
 
+/* ── Source-attributed status pill + camera sources popover ─────────── */
+.dash-sources { position: relative; min-width: 0; display: flex; }
+button.dash-status { font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; min-width: 0; max-width: 100%;
+  transition: background .12s, border-color .12s, color .12s; }
+button.dash-status:hover, button.dash-status.open { background: rgba(25, 45, 68, .85); border-color: rgba(163, 221, 255, .38); color: var(--white); }
+button.dash-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dash-count { flex: none; }
+.dash-seg { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b7cadb; }
+.dash-status-chev { color: #6f88a0; flex: none; margin-left: -1px; transition: transform .14s, color .12s; }
+button.dash-status:hover .dash-status-chev { color: var(--accent); }
+button.dash-status.open .dash-status-chev { transform: rotate(180deg); color: var(--accent); }
+.dash-dot.ok { background: #5ee38a; box-shadow: 0 0 0 3px rgba(94, 227, 138, .16); }
+.dash-dot.warn { background: #ffb35c; box-shadow: 0 0 0 3px rgba(255, 179, 92, .2); }
+.dash-dot.bad { background: #ff7a66; box-shadow: 0 0 0 3px rgba(255, 122, 102, .22); }
+.sources-pop { position: absolute; top: calc(100% + 8px); left: 0; z-index: 40; width: min(380px, calc(100vw - 48px)); padding: 10px;
+  display: flex; flex-direction: column; gap: 8px; border-radius: var(--radius); background: rgba(16, 28, 42, .97); border: 1px solid #2f465c;
+  box-shadow: 0 18px 40px -16px rgba(0, 0, 0, .85); animation: quick-in .14s ease-out; }
+.sources-pop-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 0 4px; }
+.sources-pop-total { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sources-pop-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.sources-pop-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(8, 16, 26, .5); border: 1px solid rgba(47, 70, 92, .7); }
+.sources-pop-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.sources-pop-name { font-size: 13px; font-weight: 650; color: var(--white); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sources-pop-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sources-pop-health.ok { color: #9ff0bf; }
+.sources-pop-health.warn { color: #ffd09a; }
+.sources-pop-health.bad { color: var(--danger); }
+.sources-pop-meta { display: flex; align-items: center; gap: 6px; flex: none; }
+.sources-pop-count { display: inline-flex; align-items: center; gap: 4px; min-width: 34px; justify-content: flex-end; font-size: 12px; font-weight: 650; color: #c9d9e7; font-variant-numeric: tabular-nums; }
+.sources-pop-count .icon { color: #7f98ae; }
+.arm-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap;
+  color: #b8e9c9; background: rgba(60, 190, 120, .12); border: 1px solid rgba(120, 230, 165, .35); }
+.arm-badge.armed { color: #fde7a7; background: rgba(245, 197, 66, .12); border-color: rgba(245, 197, 66, .45); }
+.sources-pop-empty, .sources-pop-note { padding: 6px 6px; font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.sources-pop-note b { color: var(--white); }
+.sources-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 9px;
+  border: 1px solid transparent; background: transparent; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; transition: background .12s, border-color .12s; }
+.sources-pop-foot:hover { background: rgba(163, 221, 255, .08); border-color: rgba(163, 221, 255, .25); color: var(--accent-strong); }
+.sources-pop-foot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.dash-chip.clickable { font: inherit; font-size: 11.5px; font-weight: 650; cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
+button.dash-chip.clickable:hover { color: var(--white); border-color: rgba(163, 221, 255, .45); background: rgba(163, 221, 255, .14); }
+button.dash-chip.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 1100px) { .dash-seg + .dash-seg { display: none; } }
+@media (max-width: 760px) { .dash-seg { display: none; } }
+
+/* ── Global alert feed drawer (beside any unlocked screen) ──────────── */
+.app-body { flex: 1; display: flex; min-height: 0; min-width: 0; }
+.app-body > .page { min-width: 0; }
+.app-body.with-feed > .page { padding-right: 12px; }
+.app-feed { margin: 10px 24px 16px 0; animation: feed-in .16s ease-out; }
+.app:has(.page.fullscreen) .app-feed { display: none; }
+.app:has(.page.fullscreen) .app-body.with-feed > .page { padding-right: 0; }
+@keyframes feed-in { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+.alert-feed-title { display: inline-flex; align-items: center; gap: 6px; }
+.alert-feed-actions { display: inline-flex; align-items: center; gap: 4px; }
+.alert-feed-close { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #8ea6bc; cursor: pointer; }
+.alert-feed-close:hover { background: rgba(163, 221, 255, .08); color: var(--white); }
+.alert-feed-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 760px) { .app-feed { display: none; } }
+
 /* ── Drag-and-drop tile reordering ─────────────────────────────────── */
 .tile[draggable='true'] { -webkit-user-drag: element; }
 .tile { transition: opacity .15s, transform .15s, box-shadow .15s, border-color .15s; }

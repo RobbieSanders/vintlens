@@ -302,7 +302,7 @@ export class SourceManager {
 
   async fetchAllOverviews(localTime: boolean): Promise<Overview> {
     const active = this.activeHistorySources()
-    const merged: Overview = { arm: 'Unknown', dvr: false, historyAvailable: false, events: [], report: '' }
+    const merged: Overview = { arm: 'Unknown', sourceArms: [], dvr: false, historyAvailable: false, events: [], report: '' }
     if (!active.length) return merged
 
     const arms = new Set<string>()
@@ -322,7 +322,10 @@ export class SourceManager {
       const { rec, ov } = res.value
       if (ov.historyAvailable) merged.historyAvailable = true
       if (ov.dvr) merged.dvr = true
-      if (ov.arm && ov.arm !== 'Unknown') arms.add(ov.arm)
+      if (ov.arm && ov.arm !== 'Unknown') {
+        arms.add(ov.arm)
+        merged.sourceArms!.push({ sourceId: rec.instanceId, sourceName: rec.label, arm: ov.arm })
+      }
       if (ov.report) reports.push(`${rec.label}\n${ov.report}`)
       for (const e of ov.events) {
         merged.events.push({

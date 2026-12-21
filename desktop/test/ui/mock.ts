@@ -218,7 +218,14 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
   'popout:restore': () => 0,
   'alerts:dnd': on => { prefs.alerts.dnd = Boolean(on); return prefs },
   'alerts:snooze': () => ({ until: 0 }),
-  'history:overview': () => ({ arm: 'Armed Stay', dvr: false, historyAvailable: true, events, signature: 'x' }),
+  'history:overview': () => ({
+    arm: 'Armed Stay',
+    sourceArms: [{ sourceId: 'cloud-1', sourceName: 'Community Cloud', arm: 'Armed Stay' }],
+    dvr: false,
+    historyAvailable: true,
+    events,
+    signature: 'x'
+  }),
   'stream:open': () => { throw new Error('Unavailable') },
   // Battery / on-demand stills: Backyard returns a picture; other battery cameras have none yet (placeholder).
   'stream:snapshot': async (cameraKey, force) => {

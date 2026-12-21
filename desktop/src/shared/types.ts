@@ -43,8 +43,15 @@ export interface HistoryView {
   hasThumbnail: boolean
 }
 
+export interface SourceArmStatus {
+  sourceId: string
+  sourceName: string
+  arm: string
+}
+
 export interface OverviewView {
   arm: string
+  sourceArms?: SourceArmStatus[]
   dvr: boolean
   historyAvailable: boolean
   events: HistoryView[]

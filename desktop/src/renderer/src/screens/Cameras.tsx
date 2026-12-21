@@ -5,8 +5,8 @@ import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { Icon } from '../components/Icon'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
-import { bool, eventTime, hasMultipleSources, num, orderCameras, useApp } from '../state'
-import type { CameraView, HistoryView, LocalAiEvent, SourceStatus, SourceSummary } from '../../../shared/types'
+import { bool, hasMultipleSources, num, orderCameras, useApp } from '../state'
+import type { CameraView, SourceStatus, SourceSummary } from '../../../shared/types'
 
 /** Drag-and-drop wiring the dashboard hands to each tile (absent when reordering isn't allowed). */
 interface TileDrag {
@@ -233,7 +233,7 @@ export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Elemen
 
 export function Grid(): React.JSX.Element {
   const app = useApp()
-  const { cameras, overview } = app
+  const { cameras } = app
   const layoutMode = num(app.prefs.layout, 'layout', 0)
   const isSpotlight = layoutMode === 5 && cameras.length >= 2 && !bool(app.prefs.alerts, 'lowMemory', false)
   const capacity = app.capacity()
@@ -242,7 +242,6 @@ export function Grid(): React.JSX.Element {
   const [options, setOptions] = useState<{ camera: CameraView; source: HTMLVideoElement | HTMLCanvasElement | null } | null>(null)
   const [audioKey, setAudioKey] = useState<string>('')
   const { patrolPaused, setPatrolPaused } = app
-  const [feedLocal, setFeedLocal] = useState<LocalAiEvent[]>([])
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [overKey, setOverKey] = useState<string | null>(null)
   const dragEndedAt = useRef(0)
@@ -251,7 +250,6 @@ export function Grid(): React.JSX.Element {
   const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
   const snoozed = snoozeUntil > Date.now()
   const patrolSec = num(app.prefs.layout, 'patrolSeconds', 0)
-  const feedOpen = bool(app.prefs.layout, 'alertFeedOpen', false)
   const savedSpot = typeof app.prefs.layout.spotlightCamera === 'string' ? app.prefs.layout.spotlightCamera : ''
   const camSnoozeFor = (key: string): number => { const u = num(app.prefs.alerts, 'snoozeCam:' + key, 0); return u > Date.now() ? u : 0 }
   const multiSource = hasMultipleSources(app)
@@ -261,17 +259,6 @@ export function Grid(): React.JSX.Element {
     void api.putDiagnostic('gridTiming', 'Connecting dashboard cameras')
     void app.loadOverview(false)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!feedOpen) return
-    let active = true
-    const loadFeed = (): void => {
-      void app.loadOverview(false)
-      void api.localEvents().then(r => { if (active) setFeedLocal(r.items.slice(0, 12)) }, () => {})
-    }
-    loadFeed()
-    const t = window.setInterval(loadFeed, 30000)
-    return () => { active = false; window.clearInterval(t) }
-  }, [feedOpen, app.recentAlert?.time]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-promote alerting camera to Spotlight when a real alert arrives on the open dashboard.
   const alertMatchKey = app.recentAlert
@@ -382,15 +369,6 @@ export function Grid(): React.JSX.Element {
       app.toast(mins > 0 ? `Snoozed ${camera.name} alerts for ${mins} minutes.` : `Resumed ${camera.name} alerts.`)
     })
   }
-  const feedItems = feedOpen ? (() => {
-    const cloud = (overview?.events ?? []).filter(e => !e.system).slice(0, 12).map(e => ({
-      id: 'v:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: e.sourceName ?? '', source: 'Cloud' as const, confidence: 0, cloud: e as HistoryView | null, local: null as LocalAiEvent | null
-    }))
-    const local = feedLocal.slice(0, 12).map(e => ({
-      id: 'l:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: app.allCameras.find(c => c.key === e.cameraKey)?.sourceName ?? '', source: 'Local AI' as const, confidence: e.confidence, cloud: null as HistoryView | null, local: e as LocalAiEvent | null
-    }))
-    return [...local, ...cloud].sort((a, b) => b.time - a.time).slice(0, 12)
-  })() : []
 
   return (
     <div className="page">
@@ -438,38 +416,10 @@ export function Grid(): React.JSX.Element {
                 onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
             ))}
           </div>
-          {feedOpen && (
-            <aside className="alert-feed-rail glass" aria-label="Recent alerts">
-              <div className="alert-feed-head">
-                <span>Recent alerts</span>
-                <Button className="small" onClick={() => app.go({ name: 'activity' })}>All <Icon name="chevronRight" size={13} /></Button>
-              </div>
-              <div className="alert-feed-list">
-                {feedItems.length === 0 && <div className="hint">No recent alerts yet.</div>}
-                {feedItems.map(item => (
-                  <button key={item.id} type="button" className="alert-feed-item" onClick={() => {
-                    if (item.cloud?.playable) app.go({ name: 'event', event: item.cloud, download: false })
-                    else if (item.local?.hasClip) {
-                      void api.playLocalEvent(item.local.id).then(r => app.go({
-                        name: 'recorded', title: `${item.camera} · Local AI clip`, detail: `${item.kind} · Local AI`,
-                        url: r.url, token: r.token, streaming: false, event: null, localEventId: item.local!.id, timings: '', began: performance.now()
-                      }), () => app.go({ name: 'activity' }))
-                    } else app.go({ name: 'activity' })
-                  }}>
-                    <div className="alert-feed-top">
-                      <span className="alert-feed-kind">{item.kind}{item.confidence > 0 ? ` · ${item.confidence}%` : ''}</span>
-                      <span className={`alert-feed-src${item.source === 'Local AI' ? ' local' : ''}`}>{item.source}</span>
-                    </div>
-                    <div className="alert-feed-sub">{item.camera} · {eventTime(item.time)}{multiSource && item.sourceName && <SourceTag name={item.sourceName} />}</div>
-                  </button>
-                ))}
-              </div>
-            </aside>
-          )}
         </div>
       )}
       {app.allCameras.length === 0 && <EmptySources />}
-      {app.allCameras.length > 0 && cameras.length === 0 && <div className="hint">No cameras are shown on the dashboard. Use All cameras or Organize cameras in Settings.</div>}
+      {app.allCameras.length > 0 && cameras.length === 0 && <div className="hint">All your cameras are hidden from the dashboard. Show them again from <button type="button" className="link-btn" onClick={() => app.openSettings('Cameras')}><b>Organize cameras in Settings</b></button>.</div>}
       {options && <ChoiceDialog title={options.camera.name}
         options={[
           ...(options.camera.qualities.includes('HD') ? ['Open HD'] : []),

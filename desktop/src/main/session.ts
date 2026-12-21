@@ -77,7 +77,7 @@ export class AppSession {
     })
     if (value.historyAvailable && sessionMarker) this.pruneThumbs(value.events, sessionMarker)
     const signature = JSON.stringify([value.historyAvailable, value.report ?? '', value.events.map(e => [e.sourceId ?? '', e.time, e.kind, e.camera])])
-    return { arm: value.arm, dvr: value.dvr, historyAvailable: value.historyAvailable, events, signature }
+    return { arm: value.arm, ...(value.sourceArms?.length ? { sourceArms: value.sourceArms } : {}), dvr: value.dvr, historyAvailable: value.historyAvailable, events, signature }
   }
 
   event(id: string): History | undefined { return this.history.get(id) ?? this.previousHistory.get(id) }
