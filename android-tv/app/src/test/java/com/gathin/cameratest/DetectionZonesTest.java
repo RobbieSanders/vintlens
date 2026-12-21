@@ -32,6 +32,10 @@ public class DetectionZonesTest {
         String exc = DetectionZones.serialize("exclude", rects);
         assertTrue(exc.startsWith("exclude:"));
         assertEquals("Masked zone (3 cells)", DetectionZones.summary(exc));
+        assertEquals("Watching 3 squares", DetectionZones.friendly(inc));
+        assertEquals("Ignoring 3 squares", DetectionZones.friendly(exc));
+        assertEquals("Whole picture", DetectionZones.friendly("Full frame"));
+        assertEquals("Ignoring the top 20%", DetectionZones.friendly("Ignore top 20%"));
         assertFalse(DetectionZones.allows(.26f, .42f, .36f, .58f, exc));
         assertTrue(DetectionZones.allows(.02f, .02f, .10f, .12f, exc));
 

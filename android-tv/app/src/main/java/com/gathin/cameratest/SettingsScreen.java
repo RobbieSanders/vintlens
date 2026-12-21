@@ -23,36 +23,148 @@ import java.util.concurrent.*;
 
 /** Settings categories and their choice dialogs. */
 abstract class SettingsScreen extends ActivityScreens {
-    void toggle(String title,String key,boolean def,Runnable changed){
-        Switch s=new Switch(this);s.setText(title);s.setTextSize(16);s.setTextColor(WHITE);
-        s.setPadding(dp(10),dp(4),dp(10),dp(4));s.setBackground(focusBackground());
-        s.setChecked(alerts.get(key,def));s.setFocusable(true);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
-        s.setOnCheckedChangeListener((v,on)->{alerts.put(key,on);if(changed!=null)changed.run();});
+    // `CATEGORY_IDS` are stable internal keys; labels, icons and descriptions are what people see.
+    static final String[] CATEGORY_IDS={"Cameras","Playback","Security","Notifications","AI camera settings","Popups","Diagnostics","Account"};
+    static final String[] CATEGORY_LABELS={"Cameras","Video & playback","Privacy & PIN","Notifications","Smart detection","Alert popups","Help & troubleshooting","Account & updates"};
+    static final String[] CATEGORY_ICONS={"📷","▶️","🔒","🔔","✨","🪟","🛟","👤"};
+    static final String[] CATEGORY_INFO={
+        "Refresh your camera list, change the layout and Activity pictures.",
+        "How live video plays, instant rewind and fixes for video problems.",
+        "When VintLens asks for your PIN.",
+        "Choose what alerts you, when it alerts you, and quiet times.",
+        "Spots people, vehicles and animals right on this TV — fewer false alarms, nothing sent to the cloud.",
+        "Where alerts appear on your TV, how big they are and how long they stay.",
+        "Send a problem report or check what’s going on behind the scenes.",
+        "Your Vivint sign-in, app updates and information about VintLens."
+    };
+    /** Tag of the row to focus after the screen rebuilds, so the remote stays where you were. */
+    String focusKey;
+    boolean aiMoreOpen,aiTechOpen,aboutLegalOpen;
+    static int idx(int[] values,int value){for(int i=0;i<values.length;i++)if(values[i]==value)return i;return 0;}
+    android.graphics.Typeface medium(){return android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL);}
+    CharSequence twoLine(String title,String desc,int descColor){
+        if(desc==null||desc.isEmpty())return title;
+        android.text.SpannableStringBuilder sb=new android.text.SpannableStringBuilder(title);
+        sb.append("\n");int start=sb.length();sb.append(desc);
+        sb.setSpan(new android.text.style.RelativeSizeSpan(0.82f),start,sb.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new android.text.style.ForegroundColorSpan(descColor),start,sb.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new android.text.style.TypefaceSpan("sans-serif"),start,sb.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
     }
-    void camToggle(String title,String base,String camKey,boolean def,Runnable changed){
-        Switch s=new Switch(this);s.setText(title);s.setTextSize(16);s.setTextColor(WHITE);
-        s.setPadding(dp(10),dp(4),dp(10),dp(4));s.setBackground(focusBackground());
-        s.setChecked(alerts.camBool(base,camKey,def));s.setFocusable(true);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
-        s.setOnCheckedChangeListener((v,on)->{alerts.setCamBool(base,camKey,on);if(changed!=null)changed.run();});
+    CharSequence[] described(String[] labels,String[] descs){
+        CharSequence[] out=new CharSequence[labels.length];
+        for(int i=0;i<labels.length;i++)out[i]=twoLine(labels[i],descs!=null&&i<descs.length?descs[i]:null,0xffb7c8d8);
+        return out;
+    }
+    StateListDrawable navBackground(boolean current){
+        StateListDrawable d=new StateListDrawable();
+        GradientDrawable focused=shape(0xff263b50,ACCENT);focused.setStroke(dp(2),ACCENT);
+        d.addState(new int[]{android.R.attr.state_focused},focused);
+        d.addState(new int[]{},current?shape(0xff1e3347,0xff3a5772):shape(0x00000000,0x00000000));
+        return d;
+    }
+    void pageHeader(String icon,String title,String desc){
+        LinearLayout h=new LinearLayout(this);h.setOrientation(LinearLayout.HORIZONTAL);h.setGravity(Gravity.CENTER_VERTICAL);
+        TextView ic=text(icon,22,WHITE);ic.setGravity(Gravity.CENTER);ic.setBackground(shape(0xff1b3248,0xff4a7090));
+        h.addView(ic,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        LinearLayout col=new LinearLayout(this);col.setOrientation(LinearLayout.VERTICAL);col.setPadding(dp(14),0,0,0);
+        TextView t=text(title,21,WHITE);t.setTypeface(medium());col.addView(t);
+        if(desc!=null&&!desc.isEmpty())col.addView(text(desc,13,MUTED));
+        h.addView(col,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(6);p.bottomMargin=dp(4);root.addView(h,p);
+    }
+    void header(String icon,String title,String desc){
+        LinearLayout h=new LinearLayout(this);h.setOrientation(LinearLayout.HORIZONTAL);h.setGravity(Gravity.CENTER_VERTICAL);
+        TextView ic=text(icon,17,WHITE);ic.setGravity(Gravity.CENTER);ic.setBackground(shape(0xff1b3248,0xff35506b));
+        h.addView(ic,new LinearLayout.LayoutParams(dp(38),dp(38)));
+        LinearLayout col=new LinearLayout(this);col.setOrientation(LinearLayout.VERTICAL);col.setPadding(dp(12),0,0,0);
+        TextView t=text(title,17,WHITE);t.setTypeface(medium());col.addView(t);
+        if(desc!=null&&!desc.isEmpty())col.addView(text(desc,13,MUTED));
+        h.addView(col,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(20);p.bottomMargin=dp(2);root.addView(h,p);
+    }
+    void hint(String content){TextView t=text(content,13,MUTED);t.setPadding(dp(4),dp(6),dp(4),0);root.addView(t);}
+    Switch switchRow(String title,String desc,boolean checked){
+        Switch s=new Switch(this);s.setText(twoLine(title,desc,MUTED));s.setTextSize(15);s.setTextColor(WHITE);s.setTypeface(medium());
+        s.setPadding(dp(12),dp(8),dp(12),dp(8));s.setMinHeight(dp(48));s.setBackground(focusBackground());s.setChecked(checked);s.setFocusable(true);
+        s.setTag("sw:"+title);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(6);root.addView(s,p);return s;
+    }
+    /** A focusable settings row: title, optional explanation, current value pill and an arrow. */
+    View row(String icon,String title,String subtitle,String value,Runnable action){
+        LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(12),dp(8),dp(10),dp(8));r.setMinimumHeight(dp(48));r.setBackground(focusBackground());r.setFocusable(true);r.setClickable(true);
+        if(icon!=null){TextView ic=text(icon,17,WHITE);ic.setGravity(Gravity.CENTER);r.addView(ic,new LinearLayout.LayoutParams(dp(32),-2));}
+        LinearLayout col=new LinearLayout(this);col.setOrientation(LinearLayout.VERTICAL);
+        TextView t=text(title,15,WHITE);t.setTypeface(medium());col.addView(t);
+        if(subtitle!=null&&!subtitle.isEmpty())col.addView(text(subtitle,12,MUTED));
+        r.addView(col,new LinearLayout.LayoutParams(0,-2,1));
+        if(value!=null&&!value.isEmpty()){
+            TextView pill=text(value,13,0xffd8f3ff);pill.setTypeface(medium());pill.setSingleLine(true);pill.setPadding(dp(10),dp(3),dp(10),dp(3));
+            GradientDrawable pd=shape(0xff20374c,0xff3d5d79);pd.setCornerRadius(dp(99));pill.setBackground(pd);
+            LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-2,-2);pp.leftMargin=dp(10);r.addView(pill,pp);
+        }
+        TextView chev=text("›",20,MUTED);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.leftMargin=dp(8);r.addView(chev,cp);
+        final String key="row:"+title;r.setTag(key);
+        r.setOnClickListener(v->{focusKey=key;action.run();});
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(6);root.addView(r,p);return r;
+    }
+    /** One-click picker for 2–6 short choices (left/right on the remote, OK to pick). */
+    void segment(String title,String subtitle,String[] labels,int selected,java.util.function.IntConsumer choose){
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(12),dp(8),dp(12),dp(10));box.setBackground(shape(PANEL,0xff2a384c));
+        TextView t=text(title,15,WHITE);t.setTypeface(medium());box.addView(t);
+        if(subtitle!=null&&!subtitle.isEmpty())box.addView(text(subtitle,12,MUTED));
+        LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams barParams=new LinearLayout.LayoutParams(-1,dp(38));barParams.topMargin=dp(6);box.addView(bar,barParams);
+        for(int i=0;i<labels.length;i++){
+            final int index=i;final String key="seg:"+title+"#"+i;
+            Button b=new Button(this);b.setText(labels[i]);b.setAllCaps(false);b.setTextSize(13);b.setTypeface(medium());b.setSingleLine(true);
+            b.setMinHeight(0);b.setMinimumHeight(0);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(6),0,dp(6),0);b.setFocusable(true);b.setTag(key);
+            if(i==selected){b.setBackground(primaryBackground());b.setTextColor(0xff102031);}else{b.setBackground(focusBackground());b.setTextColor(WHITE);}
+            b.setOnClickListener(v->{focusKey=key;choose.accept(index);showSettings();});
+            LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,-1,1);bp.setMargins(i==0?0:dp(3),0,i==labels.length-1?0:dp(3),0);bar.addView(b,bp);
+        }
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(6);root.addView(box,p);
+    }
+    /** Expand/collapse control for rarely-needed options. */
+    void more(String label,boolean open,Runnable flip){
+        final String key="more:"+label;
+        Button b=makeButton((open?"▾   ":"▸   ")+label,()->{focusKey=key;flip.run();showSettings();});
+        b.setTextColor(ACCENT);b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);b.setTag(key);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(42));p.topMargin=dp(10);root.addView(b,p);
+    }
+    Button act(String label,Runnable action){
+        final String key="btn:"+label;
+        Button b=button(label,()->{focusKey=key;action.run();});b.setTag(key);return b;
+    }
+    void toggle(String title,String key,boolean def,Runnable changed){toggle(title,null,key,def,changed);}
+    void toggle(String title,String desc,String key,boolean def,Runnable changed){
+        Switch s=switchRow(title,desc,alerts.get(key,def));
+        s.setOnCheckedChangeListener((v,on)->{alerts.put(key,on);focusKey="sw:"+title;if(changed!=null)changed.run();});
+    }
+    void camToggle(String title,String desc,String base,String camKey,boolean def){
+        Switch s=switchRow(title,desc,alerts.camBool(base,camKey,def));
+        s.setOnCheckedChangeListener((v,on)->{alerts.setCamBool(base,camKey,on);focusKey="sw:"+title;});
     }
     void camObjectToggle(String title,String base,String camKey,boolean def){
-        Switch s=new Switch(this);s.setText(title);s.setTextSize(16);s.setTextColor(WHITE);
-        s.setPadding(dp(10),dp(4),dp(10),dp(4));s.setBackground(focusBackground());
-        s.setChecked(alerts.camBool(base,camKey,def));s.setFocusable(true);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(46));p.topMargin=dp(6);root.addView(s,p);
+        Switch s=switchRow(title,null,alerts.camBool(base,camKey,def));
         s.setOnCheckedChangeListener((v,on)->{
             boolean per="aiDetectPerson".equals(base)?on:alerts.camBool("aiDetectPerson",camKey,true);
             boolean veh="aiDetectVehicle".equals(base)?on:alerts.camBool("aiDetectVehicle",camKey,false);
             boolean ani="aiDetectAnimal".equals(base)?on:alerts.camBool("aiDetectAnimal",camKey,false);
             if(!per&&!veh&&!ani){
                 s.setChecked(true);
-                status.setText("Keep at least one AI detection type enabled.");
+                status.setText("Pick at least one thing for this camera to look for.");
                 return;
             }
             alerts.setCamBool(base,camKey,on);
         });
+    }
+    void toggleSecurity(String title,String key,boolean def){toggleSecurity(title,null,key,def);}
+    void toggleSecurity(String title,String desc,String key,boolean def){
+        Switch s=switchRow(title,desc,securityPrefs().getBoolean(key,def));
+        s.setEnabled(!"strict".equals(pinMode())||"keepAwake".equals(key)||"floatingControls".equals(key));
+        s.setOnCheckedChangeListener((view,on)->securityPrefs().edit().putBoolean(key,on).apply());
     }
     void chooseCamAlertText(String title,String base,String camKey,String[] values,String def){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
@@ -65,6 +177,7 @@ abstract class SettingsScreen extends ActivityScreens {
             }else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
     }
+    void openCategory(String id){settingsCategory=id;focusKey=null;showSettings();}
     void showSettings(){
         if(notificationOnly){finish();return;}
         if(settingsUntil<=SystemClock.elapsedRealtime()){verifySettings();return;}
@@ -72,256 +185,293 @@ abstract class SettingsScreen extends ActivityScreens {
         ui.removeCallbacks(settingsExpiry);ui.postDelayed(settingsExpiry,Math.max(1,settingsUntil-SystemClock.elapsedRealtime()));
         LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.HORIZONTAL);root.addView(shell,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=new LinearLayout(this);nav.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(dp(180),-1);np.rightMargin=dp(12);shell.addView(nav,np);
+        LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(dp(210),-1);np.rightMargin=dp(12);shell.addView(nav,np);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);shell.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
-        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(12),dp(5),dp(12),dp(8));content.setBackground(glass());scroll.addView(content);
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(14),dp(8),dp(14),dp(14));content.setBackground(glass());scroll.addView(content);
         if("Local detection".equals(settingsCategory))settingsCategory="AI camera settings";
+        int current=Math.max(0,Arrays.asList(CATEGORY_IDS).indexOf(settingsCategory));
+        settingsCategory=CATEGORY_IDS[current];
         Button chosen=null;
-        for(String category:new String[]{"Cameras","Playback","Security","Notifications","AI camera settings","Popups","Diagnostics","Account"}){
-            Button b=makeButton((settingsCategory.equals(category)?"●  ":"")+category,()->{settingsCategory=category;showSettings();});
-            b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(37));bp.bottomMargin=dp(3);nav.addView(b,bp);
-            if(settingsCategory.equals(category))chosen=b;
+        for(int i=0;i<CATEGORY_IDS.length;i++){
+            final String category=CATEGORY_IDS[i];
+            Button b=makeButton(CATEGORY_ICONS[i]+"   "+CATEGORY_LABELS[i],()->openCategory(category));
+            b.setBackground(navBackground(i==current));b.setTextColor(i==current?WHITE:MUTED);
+            b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(38));bp.bottomMargin=dp(3);nav.addView(b,bp);
+            if(i==current)chosen=b;
         }
-        Button done=makeButton("‹ Cameras",this::showGrid);nav.addView(done,new LinearLayout.LayoutParams(-1,dp(37)));
-        root=content;section(settingsCategory);
+        Button done=makeButton("‹  Back to cameras",this::showGrid);LinearLayout.LayoutParams dpar=new LinearLayout.LayoutParams(-1,dp(38));dpar.topMargin=dp(10);nav.addView(done,dpar);
+        root=content;
+        pageHeader(CATEGORY_ICONS[current],CATEGORY_LABELS[current],CATEGORY_INFO[current]);
         switch(settingsCategory){
-            case "Cameras":
-                button("Refresh cameras ("+allCameras.size()+" found)",this::refreshCameras);
-                button("Organize cameras / layout",this::showManage);
-                toggle("Activity event thumbnails","activityThumbnails",true,null);
-                root.addView(text("Single-camera quality choices are remembered. SD is the default.",14,MUTED));
+            case "Cameras":{
+                header("📷","Your cameras",allCameras.size()+" camera"+(allCameras.size()==1?"":"s")+" found on your Vivint account.");
+                row("🔄","Look for new cameras","Checks your Vivint account for cameras you’ve added or renamed.",allCameras.size()+" found",this::refreshCameras);
+                row("🔲","Layout & order","Choose how many cameras show at once and in what order.",null,this::showManage);
+                header("🗂️","Activity",null);
+                toggle("Show pictures in Activity","Small previews next to each event. Stored on this TV and cleaned up automatically.","activityThumbnails",true,null);
+                hint("Each camera remembers whether you last watched it in HD or standard quality.");
                 break;
-            case "Playback":
-                section("Live viewing");
-                toggleSecurity("Keep screen awake on live cameras","keepAwake",true);
-                toggleSecurity("Float controls over video","floatingControls",false);
-                toggle("Low-memory mode (single camera dashboard)","lowMemory",false,()->{gridPage=0;});
-                int pSec=cameraPrefs().getInt("patrolSeconds",0);
-                button("Camera Patrol (auto-cycle pages): "+(pSec>0?"Every "+pSec+" seconds":"Off"),()->{
-                    int[] vals={0,10,15,20,30,60};String[] labels={"Off","Every 10 seconds","Every 15 seconds","Every 20 seconds","Every 30 seconds","Every 60 seconds"};
-                    int sel=0;for(int i=0;i<vals.length;i++)if(vals[i]==pSec)sel=i;
-                    protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera Patrol interval").setSingleChoiceItems(labels,sel,(d,i)->{
-                        cameraPrefs().edit().putInt("patrolSeconds",vals[i]).apply();d.dismiss();showSettings();
-                    }).setNegativeButton("Cancel",null).show();
-                });
-                root.addView(text("Float controls places controls over the video instead of below it.",14,MUTED));
-                button("Check HD on all cameras again",()->{resetHdChecks();status.setText("HD is offered again on every camera that has it. Cameras where HD doesn't play hide it after one try.");});
-                root.addView(text("Cameras whose HD stream doesn't play, or plays choppily, hide the HD option for 30 days. Use this after a camera firmware update or Wi-Fi change.",13,MUTED));
-                section("Local DVR");
-                button("Rewind retention: "+bufferMinutes()+" minutes",this::chooseBufferDuration);
-                root.addView(text("Enable DVR from a camera page. Buffered live viewing is muted and delayed. Local footage clears when leaving the camera.",13,MUTED));
+            }
+            case "Playback":{
+                header("📺","Watching live",null);
+                toggleSecurity("Keep the screen on while watching",null,"keepAwake",true);
+                toggleSecurity("Show controls on top of the video","Places the buttons over the picture instead of below it.","floatingControls",false);
+                toggle("Save memory","Shows one camera at a time on the dashboard. Helpful on older TVs.","lowMemory",false,()->{gridPage=0;});
+                final int[] patrolValues={0,10,15,20,30,60};
+                segment("Cycle through cameras","Automatically flips between cameras on the dashboard.",new String[]{"Off","10s","15s","20s","30s","60s"},
+                    idx(patrolValues,cameraPrefs().getInt("patrolSeconds",0)),i->cameraPrefs().edit().putInt("patrolSeconds",patrolValues[i]).apply());
+                header("⏪","Instant rewind","Turn on rewind from a camera’s page to scroll back through recent video.");
+                final int[] rewindValues={5,10,15,30,60};
+                segment("How far back",null,new String[]{"5 min","10 min","15 min","30 min","60 min"},idx(rewindValues,bufferMinutes()),
+                    i->securityPrefs().edit().putInt("dvrRetentionMinutes",rewindValues[i]).apply());
+                hint("Rewind video is muted and a few seconds behind live. It’s cleared when you leave the camera.");
+                header("🧰","Fix video problems","If a camera’s HD video doesn’t play smoothly, VintLens hides HD for that camera for 30 days.");
+                row(null,"Re-test HD video","Try HD again on every camera, for example after a Wi-Fi or camera update.","Re-test",()->{resetHdChecks();status.setText("HD will be tried again on every camera that has it.");});
                 break;
-            case "Security":
+            }
+            case "Security":{
                 String mode=pinMode();
-                String summary="strict".equals(mode)?"Ask for PIN every time":"convenience".equals(mode)?"No PIN for live cameras":"Remember my PIN for "+pinDurationLabel();
-                root.addView(text(summary,17,ACCENT));
-                button("When should we ask for your PIN?",this::chooseMode);
-                if("balanced".equals(mode))button("Remember my PIN for: "+pinDurationLabel(),this::chooseDuration);
-                root.addView(text("Your PIN is still needed for protected settings. Lock now makes the app ask again immediately.",14,MUTED));
-                toggleSecurity("View camera alerts without entering PIN","notification",true);
-                toggleSecurity("Ask for PIN after TV wakes up","sleep",false);
-                toggle("Ask for PIN after 5 minutes of inactivity","idleLock",false,this::resetIdle);
-                button("Change security PIN",this::showChangePin);
-                button("Lock now",()->lock("Camera access locked."));
+                String[] modeIds={"convenience","balanced","strict"};
+                String[] modeLabels={"Only for Settings","Remember me for a while","Every time"};
+                String modeLabel=modeLabels[Math.max(0,Arrays.asList(modeIds).indexOf(mode))];
+                header("🔑","Your PIN","Keeps other people in your home from seeing your cameras.");
+                row(null,"Ask for my PIN","strict".equals(mode)?"Every time you open VintLens.":"convenience".equals(mode)?"Cameras open without a PIN; Settings still need it.":"Once every "+pinDurationLabel()+".",modeLabel,this::chooseMode);
+                if("balanced".equals(mode))row(null,"Remember my PIN for",null,pinDurationLabel(),this::chooseDuration);
+                toggleSecurity("Open alerts without a PIN","Lets you view a camera straight from an alert popup.","notification",true);
+                toggleSecurity("Ask again after the TV wakes up",null,"sleep",false);
+                toggle("Ask again after 5 minutes of no activity",null,"idleLock",false,this::resetIdle);
+                if("strict".equals(mode))hint("Some options are fixed while your PIN is set to “Every time”.");
+                header("🔒","Quick actions",null);
+                act("Change PIN",this::showChangePin);
+                act("Lock now",()->lock("Camera access locked."));
                 break;
-            case "Notifications":
+            }
+            case "Notifications":{
                 if(setupStep>0){renderNotificationSetup();break;}
                 boolean setupDone=alerts.get("quickSetupDone",alerts.enabled());
-                root.addView(text(notificationSummary(),16,ACCENT));
-                Switch enabled=new Switch(this);enabled.setText("Camera notifications");enabled.setTextSize(16);enabled.setTextColor(WHITE);enabled.setPadding(dp(10),dp(4),dp(10),dp(4));enabled.setBackground(focusBackground());enabled.setChecked(alerts.enabled());enabled.setFocusable(true);
-                LinearLayout.LayoutParams enabledParams=new LinearLayout.LayoutParams(-1,dp(46));enabledParams.topMargin=dp(6);root.addView(enabled,enabledParams);
+                header("🔔",alerts.enabled()?"Notifications are on":"Notifications are off",alerts.enabled()?notificationSummary():"Turn them on to get alerts from your cameras on this TV.");
+                Switch enabled=switchRow("Camera notifications",null,alerts.enabled());
                 enabled.setOnCheckedChangeListener((v,on)->{
                     if(on&&!alerts.get("quickSetupDone",alerts.enabled())){v.setOnCheckedChangeListener(null);startNotificationSetup();return;}
-                    alerts.put("enabled",on);
+                    alerts.put("enabled",on);focusKey="sw:Camera notifications";
                     if(on){requestNotificationPermission();AlertService.start(this);}else AlertService.stop(this);
                     showSettings();
                 });
-                button(setupDone?"Run quick setup again":"Set up notifications (4 quick steps)",this::startNotificationSetup);
+                act(setupDone?"Run quick setup again":"Set up notifications (4 quick steps)",this::startNotificationSetup);
                 if(alerts.enabled()){
                     long snoozeUntil=alerts.snoozeUntil();
                     if(snoozeUntil>System.currentTimeMillis()){
-                        button("Resume alerts (snoozed until "+android.text.format.DateFormat.format("h:mm a",snoozeUntil)+")",()->{alerts.setSnoozeUntil(0L);status.setText("Alerts resumed.");showSettings();});
+                        act("Turn alerts back on now (snoozed until "+android.text.format.DateFormat.format("h:mm a",snoozeUntil)+")",()->{alerts.setSnoozeUntil(0L);status.setText("Alerts are back on.");focusKey=null;showSettings();});
                     }else{
+                        hint("Snooze all alerts for:");
                         LinearLayout snoozeBar=toolbar();
-                        tool(snoozeBar,"Snooze 30m",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+30L*60000L);status.setText("Alerts snoozed for 30 minutes.");showSettings();});
-                        tool(snoozeBar,"Snooze 1h",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+60L*60000L);status.setText("Alerts snoozed for 1 hour.");showSettings();});
-                        tool(snoozeBar,"Snooze 2h",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+120L*60000L);status.setText("Alerts snoozed for 2 hours.");showSettings();});
+                        tool(snoozeBar,"30 min",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+30L*60000L);status.setText("Alerts snoozed for 30 minutes.");showSettings();});
+                        tool(snoozeBar,"1 hour",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+60L*60000L);status.setText("Alerts snoozed for 1 hour.");showSettings();});
+                        tool(snoozeBar,"2 hours",()->{alerts.setSnoozeUntil(System.currentTimeMillis()+120L*60000L);status.setText("Alerts snoozed for 2 hours.");showSettings();});
                     }
                 }
-                button((notificationAdvanced?"▾  Hide":"▸  Show")+" advanced settings",()->{notificationAdvanced=!notificationAdvanced;showSettings();});
+                more("Detailed settings",notificationAdvanced,()->notificationAdvanced=!notificationAdvanced);
                 if(!notificationAdvanced){
-                    root.addView(text("Quick setup covers cameras, events, alarm modes and how alerts appear. Advanced settings has quiet hours, instant alerts, sound, presets and history.",13,MUTED));
+                    hint("Quick setup covers the basics. Detailed settings has quiet hours, sounds, presets and recent alerts.");
                     break;
                 }
-                section("General");
-                toggle("Do not disturb","dnd",false,null);
-                toggle("Instant alerts when available","realtime",false,null);
-                root.addView(text("Receives camera updates as they happen. Regular event checks continue if instant updates are unavailable.",13,MUTED));
-                toggle("Play notification sound","chime",false,null);
-                section("Which events to show");
-                button("Alert preset: "+alerts.profile(),()->chooseAlertText("Alert preset","profile",new String[]{"Casual","Balanced","Security"}));
-                button("Choose cameras",this::chooseAlertCameras);
-                toggle("Doorbell rings","doorbell",true,null);
-                toggle("People detected","person",alerts.get("motion",false),null);
-                toggle("People lingering","linger",true,null);
-                toggle("Other motion","motion",false,null);
-                section("When to notify");
-                toggle("Home / Armed Stay","stay",true,null);
-                toggle("Away / Armed Away","away",true,null);
-                toggle("Disarmed","disarmed",false,null);
-                section("Quiet hours");
-                Switch quiet=new Switch(this);quiet.setText("Schedule quiet hours");quiet.setTextSize(16);quiet.setTextColor(WHITE);quiet.setPadding(dp(10),dp(4),dp(10),dp(4));quiet.setBackground(focusBackground());quiet.setChecked(alerts.get("quietEnabled",false));quiet.setFocusable(true);
-                LinearLayout.LayoutParams quietParams=new LinearLayout.LayoutParams(-1,dp(46));quietParams.topMargin=dp(6);root.addView(quiet,quietParams);
+                header("📋","What to alert me about","Pick a starting point, then fine-tune below.");
+                final String[] presets={"Casual","Balanced","Security"};
+                int preset=Arrays.asList(presets).indexOf(alerts.profile());
+                segment("Quick preset",preset<0?"Custom — you’ve picked your own mix below.":null,new String[]{"Just the doorbell","Doorbell & people","Everything"},preset,i->alerts.applyProfile(presets[i]));
+                row("📷","Cameras","Which cameras can send alerts.",null,this::chooseAlertCameras);
+                toggle("Doorbell rings",null,"doorbell",true,this::showSettings);
+                toggle("People spotted",null,"person",alerts.get("motion",false),this::showSettings);
+                toggle("Someone hanging around",null,"linger",true,this::showSettings);
+                toggle("Other movement","Cars, animals and anything else Vivint reports as motion.","motion",false,this::showSettings);
+                header("🛡️","When to alert me","Based on your Vivint alarm mode.");
+                toggle("Armed – Stay (you’re home)",null,"stay",true,null);
+                toggle("Armed – Away",null,"away",true,null);
+                toggle("Disarmed",null,"disarmed",false,null);
+                header("🌙","Quiet time","Keep things calm when you don’t want to be disturbed.");
+                toggle("Do not disturb","Silences all alerts until you turn this off.","dnd",false,null);
+                Switch quiet=switchRow("Quiet hours every day","No alerts between the times you choose.",alerts.get("quietEnabled",false));
                 LinearLayout schedule=new LinearLayout(this);schedule.setOrientation(LinearLayout.VERTICAL);root.addView(schedule,new LinearLayout.LayoutParams(-1,-2));
                 LinearLayout notificationContent=root;root=schedule;
-                button("Starts at "+minuteLabel(alerts.quietStart()),()->chooseQuietTime(true));
-                button("Ends at "+minuteLabel(alerts.quietEnd()),()->chooseQuietTime(false));
-                toggle("Allow highest-priority alerts","quietOverride",false,null);
+                row(null,"From",null,minuteLabel(alerts.quietStart()),()->chooseQuietTime(true));
+                row(null,"Until",null,minuteLabel(alerts.quietEnd()),()->chooseQuietTime(false));
+                toggle("Still alert me for urgent events","Like someone hanging around while you’re armed.","quietOverride",false,null);
                 root=notificationContent;schedule.setVisibility(quiet.isChecked()?View.VISIBLE:View.GONE);
                 quiet.setOnCheckedChangeListener((v,on)->{alerts.put("quietEnabled",on);schedule.setVisibility(on?View.VISIBLE:View.GONE);});
-                section("Local AI detection zone (this TV only)");
-                button("Edit AI zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(alerts.localMotionCamera(vault.sessionMarker()))),this::showZoneEditor);
-                button("Open AI camera settings",()->{settingsCategory="AI camera settings";showSettings();});
-                root.addView(text("Zones apply only to VintLens’s on-device AI on this TV and do not change your Vivint app settings.",13,MUTED));
-                section("Manage alerts");
-                button("Notification history",this::showAlertHistory);
-                button("Popup appearance & tests",()->{settingsCategory="Popups";showSettings();});
+                header("🔊","Sound & speed",null);
+                toggle("Play a sound",null,"chime",false,null);
+                toggle("Faster alerts","Get camera updates the moment they happen when possible.","realtime",false,null);
+                header("🗺️","Detection area","Choose which part of the picture smart detection watches. This doesn’t change your Vivint app.");
+                row(null,"Detection area",null,DetectionZones.friendly(alerts.aiZoneFor(alerts.localMotionCamera(vault.sessionMarker()))),this::showZoneEditor);
+                row(null,"More smart detection settings",null,null,()->openCategory("AI camera settings"));
+                header("🗂️","History & popups",null);
+                row(null,"Recent alerts",null,null,this::showAlertHistory);
+                row(null,"Popup look & test",null,null,()->openCategory("Popups"));
                 break;
+            }
             case "AI camera settings":{
                 final String camKey=alerts.localMotionCamera(vault.sessionMarker());
                 final String camLabel=localMotionLabel();
-                section("On-device AI & detection zones (this TV only)");
-                root.addView(text("These settings and zones control VintLens’s offline AI on this TV — they do not modify your Vivint app settings. Every AI setting below is remembered individually per camera.",13,MUTED));
-                toggle("Enable local AI & motion detection","localDetectionEnabled",true,this::showSettings);
-                button("Camera: "+camLabel,this::chooseLocalMotionCamera);
-                if(alerts.localDetectionEnabled()){
-                    section("Per-camera AI settings · "+(camKey.isEmpty()?"Default":camLabel));
-                    String camMode=alerts.localDetectionModeFor(camKey);
-                    String camSens=alerts.camText("localMotionSensitivity",camKey,"Normal");
-                    button("Detection mode: "+camMode,()->chooseCamAlertText(camLabel+" · Detection mode","localDetectionMode",camKey,new String[]{"Basic motion","AI person"},"Basic motion"));
-                    button("Sensitivity: "+camSens,()->chooseCamAlertText(camLabel+" · Sensitivity","localMotionSensitivity",camKey,new String[]{"Low","Normal","High","Very high"},"Normal"));
-                    if("AI person".equals(camMode)){
-                        camObjectToggle("Detect people","aiDetectPerson",camKey,true);
-                        camObjectToggle("Detect vehicles (cars, trucks, bikes)","aiDetectVehicle",camKey,false);
-                        camObjectToggle("Detect animals (dogs, cats, wildlife)","aiDetectAnimal",camKey,false);
-                        button("Edit AI detection zone (D-pad): "+DetectionZones.summary(alerts.aiZoneFor(camKey)),this::showZoneEditor);
+                boolean detectionOn=alerts.localDetectionEnabled();
+                header("✨",detectionOn?"Smart detection is on":"Smart detection is off",
+                    "VintLens watches a camera right here on your TV and can tell people, vehicles and animals apart from shadows, bugs and swaying trees. Nothing is uploaded.");
+                toggle("Use smart detection",detectionOn?"On — fast alerts from the camera you pick below.":"Off — you’ll only get the alerts the Vivint app sends.","localDetectionEnabled",true,this::showSettings);
+                hint("These settings only affect VintLens on this TV. They don’t change anything in your Vivint app.");
+                if(!detectionOn)break;
+                row("📷","Camera to watch","Your TV watches one camera at a time. Indoor cameras work great.",camKey.isEmpty()?"None yet":camLabel,this::chooseLocalMotionCamera);
+                if(camKey.isEmpty()){hint("Pick a camera above to get started.");break;}
+                boolean ai="AI person".equals(alerts.localDetectionModeFor(camKey));
+
+                header("🎛️",camLabel+" settings","Changes here only affect this camera.");
+                section("What to look for");
+                segment("Alert me about",ai?"Recognizes what’s actually there, so rain, shadows and bugs won’t set it off.":"Any change in the picture. Simpler, but expect more false alarms.",
+                    new String[]{"Specific things","Any movement"},ai?0:1,i->alerts.setCamText("localDetectionMode",camKey,i==0?"AI person":"Basic motion"));
+                if(ai){
+                    camObjectToggle("🧍   People","aiDetectPerson",camKey,true);
+                    camObjectToggle("🚗   Vehicles","aiDetectVehicle",camKey,false);
+                    camObjectToggle("🐾   Animals","aiDetectAnimal",camKey,false);
+                    row("🗺️","Detection area","Watch the whole picture, or pick squares to watch or ignore.",DetectionZones.friendly(alerts.aiZoneFor(camKey)),this::showZoneEditor);
+                }
+
+                section("How it alerts");
+                final String[] sensValues={"Low","Normal","High","Very high"};
+                segment("Sensitivity",ai?"Higher catches smaller or farther-away things, but may cause more false alarms.":"Higher reacts to smaller movements.",
+                    new String[]{"Low","Normal","High","Highest"},Math.max(0,Arrays.asList(sensValues).indexOf(alerts.camText("localMotionSensitivity",camKey,"Normal"))),
+                    i->alerts.setCamText("localMotionSensitivity",camKey,sensValues[i]));
+                if(ai){
+                    final String[] confirmValues={"Responsive","Balanced","Strict"};
+                    String confirm=alerts.camText("aiConfirmMode",camKey,"Balanced");
+                    segment("Double-check before alerting","Strict".equals(confirm)?"Waits until it’s seen clearly a few times in a row. Hardly ever fooled.":"Responsive".equals(confirm)?"Alerts the instant something is spotted.":"Confirms quickly to avoid one-off mistakes.",
+                        new String[]{"Fastest","Balanced","Most careful"},Math.max(0,Arrays.asList(confirmValues).indexOf(confirm)),i->alerts.setCamText("aiConfirmMode",camKey,confirmValues[i]));
+                    camToggle("Ignore things that never move","Stops alerts about things always in view, like a TV, a poster or a parked car.","aiIgnoreStatic",camKey,true);
+                    camToggle("Improve night vision","Brightens dark night-vision video so people are easier to spot.","aiNight",camKey,false);
+                }
+                boolean always=alerts.localAlwaysAlertFor(camKey);
+                segment("When to alert",always?"Any time, even when your alarm is off.":"Follows the alarm modes you picked under Notifications.",
+                    new String[]{"Based on alarm","Always"},always?1:0,i->alerts.setCamBool("localAlwaysAlert",camKey,i==1));
+
+                more("More options for this camera",aiMoreOpen,()->aiMoreOpen=!aiMoreOpen);
+                if(aiMoreOpen){
+                    if(ai){
                         VivintClient.Camera selectedCam=null;
                         for(VivintClient.Camera c:allCameras)if(c.key.equals(camKey)){selectedCam=c;break;}
                         boolean camHasHd=selectedCam==null||hdAvailable(selectedCam);
                         if(camHasHd){
-                            button("AI camera quality: "+alerts.camText("aiQuality",camKey,"SD"),()->chooseCamAlertText(camLabel+" · AI camera quality","aiQuality",camKey,new String[]{"SD","HD"},"SD"));
+                            segment("Video detail","High helps spot people farther away, but works the TV harder. Standard is best for older TVs.",
+                                new String[]{"Standard","High"},"HD".equals(alerts.camText("aiQuality",camKey,"SD"))?1:0,i->alerts.setCamText("aiQuality",camKey,i==1?"HD":"SD"));
                         }else{
-                            Button sdOnly=button("AI camera quality: SD only (HD unavailable)",()->status.setText("HD is not available on "+camLabel+"; SD is used automatically."));
-                            sdOnly.setEnabled(false);sdOnly.setFocusable(false);
+                            View sdOnly=row(null,"Video detail","This camera only offers standard video.","Standard",()->{});
+                            sdOnly.setFocusable(false);sdOnly.setAlpha(0.55f);
                         }
-                        camToggle("Ignore static objects (TVs, furniture, parked cars)","aiIgnoreStatic",camKey,true,null);
-                        camToggle("Automatic night vision enhancement","aiNight",camKey,false,null);
-                        button("AI confirmation: "+alerts.camText("aiConfirmMode",camKey,"Balanced"),()->chooseCamAlertText(camLabel+" · AI confirmation","aiConfirmMode",camKey,new String[]{"Responsive","Balanced","Strict"},"Balanced"));
-                        button("AI framing: "+alerts.camText("aiFraming",camKey,"Full view"),()->chooseCamAlertText(camLabel+" · AI framing","aiFraming",camKey,new String[]{"Full view","Center zoom"},"Full view"));
-                        int lingerSec=alerts.cameraLingerSeconds(camKey);
-                        button("Loitering / lingering alert: "+(lingerSec>0?lingerSec+" seconds":"Off"),()->{
-                            int[] vals={0,15,30,60};String[] labels={"Off","15 seconds","30 seconds","60 seconds"};
-                            int sel=0;for(int i=0;i<vals.length;i++)if(vals[i]==lingerSec)sel=i;
-                            protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(camLabel+" · Loitering threshold").setSingleChoiceItems(labels,sel,(d,i)->{
-                                alerts.setCamInt("aiLingerSeconds",camKey,vals[i]);d.dismiss();showSettings();
-                            }).setNegativeButton("Cancel",null).show();
-                        });
-                        root.addView(text("Balanced needs two matching detections within five analyzed frames. Responsive needs one valid detection; Strict needs three consecutive matches. SD is recommended for older TVs.",13,MUTED));
+                        segment("Part of the picture to check","Zooming into the center helps with small, far-away subjects on wide cameras.",
+                            new String[]{"Whole picture","Zoom into center"},"Center zoom".equals(alerts.camText("aiFraming",camKey,"Full view"))?1:0,
+                            i->alerts.setCamText("aiFraming",camKey,i==1?"Center zoom":"Full view"));
+                        final int[] lingerValues={0,15,30,60};
+                        segment("Someone hanging around","Send an extra, urgent alert if a person stays in view this long.",
+                            new String[]{"Off","15s","30s","60s"},idx(lingerValues,alerts.cameraLingerSeconds(camKey)),i->alerts.setCamInt("aiLingerSeconds",camKey,lingerValues[i]));
                     }
-                    int coolSec=alerts.cameraCooldownSeconds(camKey,"AI person".equals(camMode));
-                    button("Alert cooldown: "+(coolSec<=0?"Off (presence-based)":coolSec<60?coolSec+" seconds":coolSec==60?"1 minute":(coolSec/60)+" minutes"),()->{
-                        int[] vals={0,15,30,60,120,300};String[] labels={"Off (presence-based)","15 seconds","30 seconds","1 minute","2 minutes","5 minutes"};
-                        int sel=0;for(int i=0;i<vals.length;i++)if(vals[i]==coolSec)sel=i;
-                        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle(camLabel+" · Alert cooldown").setSingleChoiceItems(labels,sel,(d,i)->{
-                            alerts.setCamInt("aiCooldownSeconds",camKey,vals[i]);d.dismiss();showSettings();
-                        }).setNegativeButton("Cancel",null).show();
-                    });
-                    camToggle("Alert always (even when Disarmed)","localAlwaysAlert",camKey,false,null);
-                    button("Live detection test",this::showLocalMotionTest);
-                    section("Shared schedule & capture engine");
-                    button("Popup preview: "+previewLabel(alerts.previewMode())+" (Popups ›)",()->{settingsCategory="Popups";showSettings();});
-                    button("Detection engine: "+(alerts.liveDetectionEngine()?"Live":"Buffered"),()->chooseAlertText("Detection engine","detectionEngine",new String[]{"Live","Buffered"}));
-                    Switch lq=new Switch(this);lq.setText("Pause Local AI on a schedule");lq.setTextSize(16);lq.setTextColor(WHITE);lq.setPadding(dp(10),dp(4),dp(10),dp(4));lq.setBackground(focusBackground());lq.setChecked(alerts.get("localQuietEnabled",false));lq.setFocusable(true);
-                    LinearLayout.LayoutParams lqp=new LinearLayout.LayoutParams(-1,dp(46));lqp.topMargin=dp(6);root.addView(lq,lqp);
-                    LinearLayout lqSchedule=new LinearLayout(this);lqSchedule.setOrientation(LinearLayout.VERTICAL);root.addView(lqSchedule,new LinearLayout.LayoutParams(-1,-2));
-                    LinearLayout aiContent=root;root=lqSchedule;
-                    button("Pause starts at "+minuteLabel(alerts.localQuietStart()),()->chooseLocalQuietTime(true));
-                    button("Pause ends at "+minuteLabel(alerts.localQuietEnd()),()->chooseLocalQuietTime(false));
-                    root=aiContent;lqSchedule.setVisibility(lq.isChecked()?View.VISIBLE:View.GONE);
-                    lq.setOnCheckedChangeListener((v,on)->{alerts.put("localQuietEnabled",on);lqSchedule.setVisibility(on?View.VISIBLE:View.GONE);});
-                    button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
-                    root.addView(text("Snapshot + Live video shows the AI detection frame immediately, then transitions smoothly into live video. Local AI automatically follows Quiet hours, Snooze and Do Not Disturb under Notifications.",13,MUTED));
+                    int coolSec=alerts.cameraCooldownSeconds(camKey,ai);
+                    final int[] coolValues={0,15,30,60,120,300};
+                    segment("Wait between alerts",coolSec<=0?"Smart: alerts once per visit, then again only after they leave and someone new shows up.":"How long this camera stays quiet after it alerts you.",
+                        new String[]{"Smart","15s","30s","1 min","2 min","5 min"},idx(coolValues,coolSec),i->alerts.setCamInt("aiCooldownSeconds",camKey,coolValues[i]));
+                }
+                act("▶   Test "+camLabel+" live",this::showLocalMotionTest);
+
+                header("🔔","Alerts & schedule","How smart detection alerts look, and when it takes a break.");
+                row("🪟","Popup shows","Shared with Vivint alerts. Change it under Alert popups.",previewLabel(alerts.previewMode()),()->openCategory("Popups"));
+                Switch pause=switchRow("Pause every day at set times","Turns smart detection off during these hours.",alerts.get("localQuietEnabled",false));
+                LinearLayout pauseSchedule=new LinearLayout(this);pauseSchedule.setOrientation(LinearLayout.VERTICAL);root.addView(pauseSchedule,new LinearLayout.LayoutParams(-1,-2));
+                LinearLayout aiContent=root;root=pauseSchedule;
+                row(null,"Pause at",null,minuteLabel(alerts.localQuietStart()),()->chooseLocalQuietTime(true));
+                row(null,"Resume at",null,minuteLabel(alerts.localQuietEnd()),()->chooseLocalQuietTime(false));
+                root=aiContent;pauseSchedule.setVisibility(pause.isChecked()?View.VISIBLE:View.GONE);
+                pause.setOnCheckedChangeListener((v,on)->{alerts.put("localQuietEnabled",on);pauseSchedule.setVisibility(on?View.VISIBLE:View.GONE);});
+                hint("Smart detection also follows your quiet hours, snooze and Do Not Disturb from Notifications.");
+
+                more("Technical details",aiTechOpen,()->aiTechOpen=!aiTechOpen);
+                if(aiTechOpen){
+                    segment("Video capture method","Only switch to Compatibility if detection keeps stopping on its own.",
+                        new String[]{"Real-time","Compatibility"},alerts.liveDetectionEngine()?0:1,i->alerts.setText("detectionEngine",i==0?"Live":"Buffered"));
+                    row(null,"Show live engine details",null,null,this::showLiveEngineDiagnostics);
                 }
                 break;
             }
-            case "Popups":
-                section("Appearance & controls");
-                toggle("Show popup over other apps","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
-                button("Popup preview: "+previewLabel(alerts.previewMode()),this::choosePreviewMode);
-                root.addView(text("Applies to both Local AI alerts (including indoor cameras) and Vivint alerts. Recorded clip uses a local 5–10s TV buffer for Local AI; Live video shows the AI snapshot then live stream.",13,MUTED));
-                toggle("Hands-free popup","passivePopup",false,null);
-                root.addView(text("Off: Dismiss and View live buttons. On: closes automatically without taking remote focus.",13,MUTED));
-                section("Placement & timing");
-                button("Position: "+alerts.position(),()->chooseAlertText("Popup position","popupPosition",new String[]{"Top right","Top left","Bottom right","Bottom left"}));
-                button("Size: "+alerts.size(),()->chooseAlertText("Popup size","popupSize",new String[]{"Small","Medium","Large"}));
-                button("Display for: "+durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
-                section("Test & permissions");
+            case "Popups":{
+                header("🪟","What the popup shows","Applies to every alert — from smart detection and from Vivint.");
+                toggle("Show popups on top of other apps","Shows alerts over YouTube, Netflix and other apps. Off uses a regular Android notification.","overlay",false,()->{if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))openOverlaySettings();});
+                row(null,"Popup shows",null,previewLabel(alerts.previewMode()),this::choosePreviewMode);
+                toggle("Hands-free popup","Closes by itself and doesn’t take over your remote. Off shows Dismiss and View live buttons.","passivePopup",false,null);
+                header("📐","Where & how long",null);
+                final String[] corners={"Top left","Top right","Bottom left","Bottom right"};
+                segment("Corner",null,corners,Math.max(0,Arrays.asList(corners).indexOf(alerts.position())),i->alerts.setText("popupPosition",corners[i]));
+                final String[] sizes={"Small","Medium","Large"};
+                segment("Size",null,sizes,Math.max(0,Arrays.asList(sizes).indexOf(alerts.size())),i->alerts.setText("popupSize",sizes[i]));
+                row(null,"Stay on screen for","Then the popup closes by itself.",durationLabel(alerts.durationSeconds()),this::choosePopupDuration);
+                header("🧪","Try it out","See exactly what an alert will look like.");
                 if(AlertTiming.TEXT.equals(alerts.previewMode())){
-                    root.addView(text("Alert preview is set to Text only, so test popups won't show live video.",13,ACCENT));
-                    button("Enable video preview",()->{alerts.previewMode(AlertTiming.RECORDING);showSettings();});
+                    hint("Popups are set to show text only, so the test won’t include video.");
+                    act("Show video instead",()->{alerts.previewMode(AlertTiming.RECORDING);focusKey=null;showSettings();});
                 }
                 if(allCameras.size()>1){
                     VivintClient.Camera picked=chosenTestCamera();
-                    button("Camera to test: "+(picked!=null?picked.name:"None"),this::chooseTestCamera);
+                    row(null,"Camera to use",null,picked!=null?picked.name:"None",this::chooseTestCamera);
                 }
-                button("Test popup now",()->testNotification(false));
-                button("Test popup in 15 seconds",()->testNotification(true));
-                button("Dismiss active popup",()->AlertService.dismiss(this));
-                if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))button("Allow popups over other apps",this::openOverlaySettings);
+                act("Show a test popup",()->testNotification(false));
+                act("Test in 15 seconds",()->testNotification(true));
+                act("Close popup",()->AlertService.dismiss(this));
+                hint("“Test in 15 seconds” gives you time to open another app, like YouTube, to see how the popup appears over it.");
+                if(alerts.get("overlay",false)&&!Settings.canDrawOverlays(this))act("Allow popups over other apps",this::openOverlaySettings);
                 break;
-            case "Diagnostics":
-                section("Share with the developer");
-                button("Safe report (copy, share or save)",this::showSafeReport);
-                root.addView(text("App version, TV model and diagnostics in one text, with camera names replaced by numbers and addresses, e-mails, links and IDs removed.",13,MUTED));
-                section("Live status reports");
-                button("Notification diagnostics",this::showNotificationDiagnostics);
-                button("Detection engine diagnostics",this::showLiveEngineDiagnostics);
-                button("Recording request diagnostics",this::showClipDiagnostics);
-                button("Imported recordings / local playback test",this::showImportedRecordings);
-                button((diagnosticsAdvanced?"▾  Hide":"▸  Show")+" advanced troubleshooting",()->{diagnosticsAdvanced=!diagnosticsAdvanced;showSettings();});
+            }
+            case "Diagnostics":{
+                header("🛟","Something not working?","Send a report to the developer. It’s the fastest way to get help.");
+                act("📋   Share a problem report",this::showSafeReport);
+                hint("Includes details about VintLens and your TV. Camera names are replaced with numbers, and addresses, e-mails and sign-in info are removed.");
+                header("📂","Your recordings",null);
+                row(null,"Play saved Vivint clips","Open video clips you downloaded from the Vivint app.",null,this::showImportedRecordings);
+                header("🔬","Behind the scenes","Live technical details. Mostly useful when the developer asks for them.");
+                row(null,"Alerts","How quickly alerts are arriving and being shown.",null,this::showNotificationDiagnostics);
+                row(null,"Smart detection","How fast the camera is being checked.",null,this::showLiveEngineDiagnostics);
+                row(null,"Activity video playback","How recent Activity clips were found and loaded.",null,this::showClipDiagnostics);
+                more("Expert tools",diagnosticsAdvanced,()->diagnosticsAdvanced=!diagnosticsAdvanced);
                 if(diagnosticsAdvanced){
-                    section("Popup & polling tuning");
-                    toggle("Use software decoder for popup live previews","softwarePreview",false,null);
-                    toggle("Reduce popup live preview buffering","fastPreviewBuffer",false,null);
-                    button("Backup event check interval: "+alerts.pollSeconds()+" seconds",()->chooseAlertText("Backup event check interval","pollSeconds",new String[]{"15","30","60"}));
-                    button("Test popup duration: "+durationLabel(alerts.testDurationSeconds()),()->chooseAlertText("Test duration (seconds)","testDuration",new String[]{"15","30","60","120","180","300"}));
-                    button("Popup permissions",this::openOverlaySettings);
-                    root.addView(text("Normally leave these unchanged unless troubleshooting popup performance or timing.",13,MUTED));
-                    section("Storage & history tools");
-                    button("Camera recording & storage health",this::showRecordingDiagnostics);
-                    button("Smart Drive compatibility",this::showRecordingStatus);
-                    button("Event recording capability report",this::showEventRecordingReport);
-                    button("Recording retrieval investigation",this::showRecordingRetrievalReport);
-                    toggle("History timestamps without timezone use TV local time","historyLocalTime",false,null);
-                    root.addView(text("Default UTC. Only change when timestamps differ from Vivint.",13,MUTED));
+                    header("🧪","Popup fine-tuning","Leave these alone unless popups are slow, choppy or late.");
+                    toggle("Safer popup video","Try this if popup video is black or glitchy.","softwarePreview",false,null);
+                    toggle("Faster popup video start","Starts video sooner, but it may stutter a little.","fastPreviewBuffer",false,null);
+                    final int[] pollValues={15,30,60};
+                    segment("Backup check for new events",null,new String[]{"15s","30s","60s"},idx(pollValues,alerts.pollSeconds()),i->alerts.setText("pollSeconds",String.valueOf(pollValues[i])));
+                    final int[] testValues={15,30,60,120,180,300};
+                    segment("Test popup stays for",null,new String[]{"15s","30s","1 min","2 min","3 min","5 min"},idx(testValues,alerts.testDurationSeconds()),i->alerts.setText("testDuration",String.valueOf(testValues[i])));
+                    row(null,"Popup permission","Open Android’s “Display over other apps” setting.",null,this::openOverlaySettings);
+                    header("💾","Vivint recording checks","Reports about how your Vivint cameras store and share recordings.");
+                    row(null,"Camera storage health",null,"Check",this::showRecordingDiagnostics);
+                    row(null,"Smart Drive support",null,"Check",this::showRecordingStatus);
+                    row(null,"Event recording support",null,"Check",this::showEventRecordingReport);
+                    row(null,"Recording download test",null,"Check",this::showRecordingRetrievalReport);
+                    toggle("Use this TV’s time zone for Activity times","Only turn on if times in Activity don’t match the Vivint app.","historyLocalTime",false,null);
                 }
                 break;
-            case "Account":
+            }
+            default:{
                 long days=Math.max(1,(sessionUntil-System.currentTimeMillis()+86399999L)/86400000L);
-                root.addView(text("Full Vivint sign-in expires in "+days+" day(s).",16,ACCENT));
-                button("Renew Vivint sign-in now",this::showRenew);
-                root.addView(text("Signs in to Vivint again and restarts the 30 days. Your PIN, cameras and settings stay the same. A reminder appears on the dashboard and as a notification during the last three days.",13,MUTED));
-                button("Forget session / Sign out",this::confirmSignOut);
-                section("Updates");
-                root.addView(text(updateDetail,13,MUTED));
-                Button checkUpdates=button(updateChecking?"Checking for updates…":"Check for updates",()->checkForUpdates(true));
+                header("👤","Vivint sign-in","VintLens stays signed in to your Vivint account for 30 days at a time.");
+                TextView expiry=text((days<=3?"⚠️  ":"")+"You’ll need to sign in again in "+days+" day"+(days==1?"":"s")+".",16,ACCENT);expiry.setPadding(dp(4),dp(8),0,0);root.addView(expiry);
+                act("Sign in again now",this::showRenew);
+                hint("Signing in again resets the 30 days. Your PIN, cameras and settings are kept. You’ll get a reminder during the last three days.");
+                act("Sign out",this::confirmSignOut);
+                header("⬆️","Updates",null);
+                hint(updateDetail);
+                Button checkUpdates=act(updateChecking?"Checking for updates…":"Check for updates",()->checkForUpdates(true));
                 checkUpdates.setEnabled(!updateChecking);
-                if(availableUpdate!=null)button("How to install VintLens "+availableUpdate,this::showUpdateDialog);
-                section("About");renderAbout();break;
-            default:renderAbout();
-
+                if(availableUpdate!=null)act("How to install VintLens "+availableUpdate,this::showUpdateDialog);
+                header("ℹ️","About VintLens",null);
+                renderAbout();
+            }
         }
+        View restore=focusKey!=null?content.findViewWithTag(focusKey):null;
+        focusKey=null;
         if(setupFocus!=null){setupFocus.requestFocus();setupFocus=null;}
+        else if(restore!=null&&restore.isFocusable())restore.requestFocus();
         else if(chosen!=null)chosen.requestFocus();
     }
     // ---- Notification quick setup: four remote-friendly steps; nothing is saved until Finish ----
@@ -415,19 +565,21 @@ abstract class SettingsScreen extends ActivityScreens {
     }
     void renderAbout(){
         String ver=appVersion();
-        root.addView(text("VintLens · Version "+(ver.isEmpty()?"0.59.3":ver),22,WHITE));
+        TextView versionLine=text("VintLens for Android TV · Version "+(ver.isEmpty()?"0.59.3":ver),18,WHITE);versionLine.setPadding(dp(4),dp(8),0,0);root.addView(versionLine);
         section("Developer");
         root.addView(text("@1TickRob · Independent software developer\nA community project built for convenient viewing of authorized home cameras on Android TV.",15,MUTED));
         root.addView(text("X / Twitter: @1TickRob",14,ACCENT));
         section("Free & unofficial");
         root.addView(text("Provided free of charge. This independent project is not affiliated with, endorsed by, or supported by Vivint or its affiliates. Vivint and other third-party names belong to their respective owners. Use only accounts and cameras you are authorized to access, and follow applicable laws, privacy obligations and service terms.",14,MUTED));
+        more("Privacy, legal & open-source notices",aboutLegalOpen,()->aboutLegalOpen=!aboutLegalOpen);
+        if(!aboutLegalOpen)return;
         section("Safety & disclaimer");
         root.addView(text("Experimental software provided AS IS and AS AVAILABLE, without warranties, including fitness for a particular purpose, reliability, availability or noninfringement. To the extent permitted by law, the authors and contributors disclaim liability for losses arising from use or inability to use this software. Nothing excludes liability that cannot lawfully be excluded. Do not rely on this app for emergency response, alarm monitoring, or critical security decisions. Use the official Vivint app and monitoring service. Alerts, playback availability and compatibility are not guaranteed.",14,MUTED));
         section("Privacy");
         root.addView(text("Your account and compatible camera inventory are retrieved from Vivint. Account session tokens are stored locally using Android Keystore encryption. Your Vivint password is not persisted. Live video uses local network streams; this app has no developer-operated analytics or video upload service. Camera names and layout preferences remain on your device. Anyone with authorized TV access may view cameras according to your PIN settings. Sign out to remove the stored session.",14,MUTED));
         section("Open-source acknowledgments");
         root.addView(text("vivintpy (Nathan Spencer), MIT. LibVLC (VideoLAN and contributors), LGPL; individual modules may carry additional licenses. OkHttp (Square and contributors), Apache 2.0. All third-party license rights remain intact.",14,MUTED));
-        button("License notices",this::showLicenses);
+        act("Full license notices",this::showLicenses);
     }
     void showLicenses(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
@@ -443,27 +595,24 @@ abstract class SettingsScreen extends ActivityScreens {
         ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(detail);
         protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("License notices").setView(scroll).setPositiveButton("Close",null).show();
     }
-    void toggleSecurity(String title,String key,boolean def){
-        Switch s=new Switch(this);s.setText(title);s.setTextColor(WHITE);s.setTextSize(15);s.setPadding(dp(10),dp(3),dp(4),dp(3));s.setBackground(focusBackground());
-        s.setChecked(securityPrefs().getBoolean(key,def));s.setFocusable(true);s.setEnabled(!"strict".equals(pinMode())||"keepAwake".equals(key)||"floatingControls".equals(key));
-        root.addView(s,new LinearLayout.LayoutParams(-1,dp(46)));
-        s.setOnCheckedChangeListener((view,on)->securityPrefs().edit().putBoolean(key,on).apply());
-    }
     String pinDurationLabel(){
         int hours=pinHours();return hours>=24&&hours%24==0?(hours/24)+" "+(hours==24?"day":"days"):hours+" "+(hours==1?"hour":"hours");
     }
     void chooseMode(){
-        String[] labels={"Never for live cameras (Convenience)","Remember my PIN (Balanced)","Every time I open the app (Strict)"};
+        CharSequence[] labels=described(new String[]{"Only for Settings","Remember me for a while","Every time"},new String[]{
+            "Open your cameras without a PIN. Settings are still protected.",
+            "Enter your PIN once and VintLens remembers it for a while. Recommended.",
+            "Most private. Asks each time you open VintLens."});
         String[] modes={"convenience","balanced","strict"};int selected=Arrays.asList(modes).indexOf(pinMode());
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("When should we ask for your PIN?").setSingleChoiceItems(labels,selected,(dialog,index)->{
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("When should VintLens ask for your PIN?").setSingleChoiceItems(labels,selected,(dialog,index)->{
             if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime()){dialog.dismiss();return;}
             securityPrefs().edit().putString("mode",modes[index]).apply();dialog.dismiss();grantAfterPin(sessionUntil);showSettings();
         }).setNegativeButton("Cancel",null).show();
     }
     void chooseDuration(){
-        int[] hours={1,12,24,168,720};String[] labels={"1 hour","12 hours","24 hours","7 days","30 days"};
+        int[] hours={1,12,24,168,720};String[] labels={"1 hour","12 hours","1 day","7 days","30 days"};
         int selected=-1;for(int i=0;i<hours.length;i++)if(hours[i]==pinHours())selected=i;
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("How long should we remember your PIN?").setSingleChoiceItems(labels,selected,(dialog,index)->{
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("How long should VintLens remember your PIN?").setSingleChoiceItems(labels,selected,(dialog,index)->{
             if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime()){dialog.dismiss();return;}
             securityPrefs().edit().putInt("hours",hours[index]).apply();dialog.dismiss();grantAfterPin(sessionUntil);showSettings();
         }).setNegativeButton("Cancel",null).show();
@@ -477,9 +626,14 @@ abstract class SettingsScreen extends ActivityScreens {
     void choosePreviewMode(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         String[] modes={AlertTiming.LIVE,AlertTiming.RECORDING,AlertTiming.SNAPSHOT,AlertTiming.TEXT};
-        String[] labels=new String[modes.length];for(int i=0;i<modes.length;i++)labels[i]=previewLabel(modes[i]);
+        String[] names=new String[modes.length];for(int i=0;i<modes.length;i++)names[i]=previewLabel(modes[i]);
+        CharSequence[] labels=described(names,new String[]{
+            "A photo of the moment, then the live camera.",
+            "A short video of what just happened. Recommended.",
+            "A single photo of the moment.",
+            "Just the camera name and what happened."});
         int selected=Arrays.asList(modes).indexOf(alerts.previewMode());
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Popup preview (Local AI & Vivint)").setSingleChoiceItems(labels,selected,(d,i)->{
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("What should the popup show?").setSingleChoiceItems(labels,selected,(d,i)->{
             if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){alerts.previewMode(modes[i]);d.dismiss();showSettings();}else d.dismiss();
         }).setNegativeButton("Cancel",null).show();
     }
@@ -497,15 +651,21 @@ abstract class SettingsScreen extends ActivityScreens {
     void showLocalMotionTest(){
         if(!motionSettingsAllowed())return;
         if(!alerts.enabled()||alerts.localMotionCamera(vault.sessionMarker()).isEmpty()){
-            status.setText("Enable camera notifications and select a local motion camera first.");return;
+            status.setText("Turn on notifications and pick a camera for smart detection first.");return;
         }
         closeProtectedDialog();motionTestOpen=true;AlertService.start(this);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(12),dp(20),dp(12));
-        ImageView sample=new ImageView(this);sample.setScaleType(ImageView.ScaleType.FIT_CENTER);sample.setContentDescription("Latest locally analyzed camera sample with detection boxes");panel.addView(sample,new LinearLayout.LayoutParams(-1,dp(150)));
-        TextView details=text("Starting frame analysis…",15,WHITE);panel.addView(details,new LinearLayout.LayoutParams(-1,-2));
+        ImageView sample=new ImageView(this);sample.setScaleType(ImageView.ScaleType.FIT_CENTER);sample.setContentDescription("What VintLens sees right now, with boxes around anything it recognizes");panel.addView(sample,new LinearLayout.LayoutParams(-1,dp(150)));
+        TextView headline=text("Connecting to the camera…",17,ACCENT);headline.setTypeface(medium());headline.setPadding(0,dp(8),0,dp(4));panel.addView(headline,new LinearLayout.LayoutParams(-1,-2));
         ProgressBar meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);meter.setMax(100);meter.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));panel.addView(meter,new LinearLayout.LayoutParams(-1,dp(12)));
+        TextView explain=text("Boxes show what VintLens recognizes. The bar shows how sure it is. No alerts are sent while this is open.",13,MUTED);explain.setPadding(0,dp(4),0,dp(6));panel.addView(explain,new LinearLayout.LayoutParams(-1,-2));
+        TextView details=text("Starting…",14,WHITE);details.setVisibility(View.GONE);
+        Button techToggle=makeButton("▸   Technical details",()->{});techToggle.setTextColor(ACCENT);techToggle.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+        techToggle.setOnClickListener(v->{boolean show=details.getVisibility()!=View.VISIBLE;details.setVisibility(show?View.VISIBLE:View.GONE);techToggle.setText((show?"▾":"▸")+"   Technical details");});
+        panel.addView(techToggle,new LinearLayout.LayoutParams(-1,dp(40)));
+        panel.addView(details,new LinearLayout.LayoutParams(-1,-2));
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Local detection test · "+localMotionLabel()).setView(scroll).setPositiveButton("Close",null).create();
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Live test · "+localMotionLabel()).setView(scroll).setPositiveButton("Close",null).create();
         protectedDialog=dialog;
         final Runnable[] ticker=new Runnable[1];
         ticker[0]=()->{
@@ -519,6 +679,10 @@ abstract class SettingsScreen extends ActivityScreens {
             int score=d.getInt(prefix+"Score",0),threshold=d.getInt(prefix+"Threshold",0);
             movement=d.getLong(prefix+"Last",0);
             meter.setProgress(score);
+            int seen=d.getInt("personCount",0);
+            headline.setText(frames==0?"Waiting for the first picture…"
+                :ai?(seen>0?"✅  Spotted "+seen+" thing"+(seen==1?"":"s")+" right now":"Nothing detected right now. Walk in front of the camera to try it.")
+                :(score>0?"Movement: "+score+"%":"No movement right now"));
             details.setText(state+"\nEngine: "+d.getString("liveEngine54","Not started")+(alerts.liveDetectionEngine()?" · Last frame age: "+d.getLong("liveFrameAge54",0)+" ms":"")+"\nMode: "+camMode+" · "+(ai?"AI confidence":"Movement")+": "+score+"% / "+threshold+"%\nFrames: "+frames+" · Unique: "+d.getLong("motionUniqueFrames",0)+" · Repeated: "+d.getLong("motionDuplicateFrames",0)+"\nDecode failures: "+d.getLong("motionDecodeFailures",0)+" · AI inference: "+d.getLong("personInferenceMs",0)+" ms\n"+(ai?"Valid AI candidates: ":"People: ")+d.getInt("personCount",0)+" · Last frame: "+(last==0?"None":EventTimestamp.display(last))+"\nLast detection: "+(movement==0?"None":EventTimestamp.display(movement))+"\n"+(ai?"Highest AI confidence: ":"Highest movement: ")+d.getInt(prefix+"Peak",0)+"%\n"+(ai?"AI":"Basic")+" detections: "+d.getLong(prefix+"Detections",0)+" · Notifications: "+d.getLong(prefix+"Delivered",0)+"\nLast result: "+d.getString(prefix+"Decision","No detection in this mode")+"\nCurrent error: "+d.getString("motionActiveError53","None")+"\nPrevious error: "+d.getString("motionLastError","None")+"\nAI status: "+d.getString("personRuntimeStatus","Not started")+(ai?"\nAI validation: "+d.getString("aiValidation52","Waiting for frame")+"\nConfirmation: "+d.getInt("aiConfirm52",0)+"/"+d.getInt("aiRequired53",2)+" · Confirmed present: "+(d.getBoolean("aiPresent53",false)?"Yes":"No")+" · Rejected: "+d.getLong("aiRejected52",0)+"\nSource: "+d.getString("aiSource52","Waiting")+" · "+d.getString("aiNightState52","Night enhancement pending"):""));
             int[] frame=LocalMotionMonitor.testSample(vault.sessionMarker());
             android.graphics.Bitmap prevBmp=sample.getTag() instanceof android.graphics.Bitmap?(android.graphics.Bitmap)sample.getTag():null;
@@ -549,10 +713,10 @@ abstract class SettingsScreen extends ActivityScreens {
     void chooseLocalMotionCamera(){
         if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime())return;
         final ArrayList<VivintClient.Camera> list=new ArrayList<>(allCameras);
-        String[] names=new String[list.size()+1];names[0]="Off";int selected=0;
+        String[] names=new String[list.size()+1];names[0]="None";int selected=0;
         String key=alerts.localMotionCamera(vault.sessionMarker());
         for(int i=0;i<list.size();i++){names[i+1]=list.get(i).name;if(list.get(i).key.equals(key))selected=i+1;}
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Local motion detection · Select an indoor camera")
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Which camera should smart detection watch?")
             .setSingleChoiceItems(names,selected,(d,i)->{
                 if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
                     alerts.setLocalMotionCamera(i==0?"":list.get(i-1).key,vault.sessionMarker());
@@ -565,7 +729,7 @@ abstract class SettingsScreen extends ActivityScreens {
         final ArrayList<VivintClient.Camera> list=new ArrayList<>(allCameras);
         String[] names=new String[list.size()];boolean[] checked=new boolean[list.size()];
         for(int i=0;i<list.size();i++){VivintClient.Camera c=list.get(i);names[i]=c.name;checked[i]=alerts.cameraEnabled(AlertExtras.panel(c.key),c.name);}
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera notifications")
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Which cameras can send alerts?")
             .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
             .setPositiveButton("Save",(d,w)->{if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime())
                 for(int i=0;i<list.size();i++){VivintClient.Camera c=list.get(i);alerts.put(AlertExtras.cameraKey(AlertExtras.panel(c.key),c.name),checked[i]);}})
@@ -587,7 +751,7 @@ abstract class SettingsScreen extends ActivityScreens {
         LinearLayout panel=new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(16),dp(10),dp(16),dp(10));
-        TextView help=text("D-pad arrows move the yellow square. Press OK to toggle cells. Press Down from the bottom row for buttons. Applies to VintLens local AI only.",13,MUTED);
+        TextView help=text("Use the arrows to move the yellow square and press OK to pick or un-pick a square. Press Down from the bottom row to reach the buttons.",13,MUTED);
         panel.addView(help);
         final TextView summaryView=text("",14,ACCENT);
         LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,-2);sp.topMargin=dp(4);sp.bottomMargin=dp(6);
@@ -610,7 +774,7 @@ abstract class SettingsScreen extends ActivityScreens {
                 if(bmp!=null&&!bmp.isRecycled()){
                     canvas.drawBitmap(bmp,null,new android.graphics.Rect(0,0,w,h),null);
                 }else{
-                    canvas.drawText(camKey.isEmpty()?"Select an AI camera first to preview live image":"Waiting for camera frame… (you can select cells now)",w/2f,h/2f,pText);
+                    canvas.drawText(camKey.isEmpty()?"Pick a camera for smart detection first to see its picture":"Waiting for the camera picture… (you can pick squares now)",w/2f,h/2f,pText);
                 }
                 float cw=w/(float)DetectionZones.COLS,ch=h/(float)DetectionZones.ROWS;
                 boolean inc="include".equals(mode[0]);
@@ -674,16 +838,16 @@ abstract class SettingsScreen extends ActivityScreens {
         refreshSummary[0]=()->{
             int count=DetectionZones.countCells(grid);
             boolean inc="include".equals(mode[0]);
-            modeBtn.setText(inc?"Mode: Active (green)":"Mode: Masked (red)");
-            summaryView.setText(count==0?"Full frame (no cells selected — detects everywhere)":(inc?"Active zone: only detect inside ":"Masked zone: ignore inside ")+count+(count==1?" cell":" cells"));
+            modeBtn.setText(inc?"Squares: watch only (green)":"Squares: ignore (red)");
+            summaryView.setText(count==0?"Watching the whole picture (no squares picked)":(inc?"Only watching ":"Ignoring ")+count+(count==1?" square":" squares"));
         };
         modeBtn.setOnClickListener(v->{mode[0]="include".equals(mode[0])?"exclude":"include";refreshSummary[0].run();gridView.invalidate();});
-        Button topBtn=makeButton("Mask top 20%",()->{
+        Button topBtn=makeButton("Ignore top strip",()->{
             mode[0]="exclude";
             for(int r=0;r<DetectionZones.ROWS;r++)for(int c=0;c<DetectionZones.COLS;c++)grid[r][c]=(r==0);
             refreshSummary[0].run();gridView.invalidate();
         });
-        Button clearBtn=makeButton("Full frame",()->{
+        Button clearBtn=makeButton("Whole picture",()->{
             for(int r=0;r<DetectionZones.ROWS;r++)for(int c=0;c<DetectionZones.COLS;c++)grid[r][c]=false;
             refreshSummary[0].run();gridView.invalidate();
         });
@@ -695,13 +859,13 @@ abstract class SettingsScreen extends ActivityScreens {
 
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
         android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
-            .setTitle("Local AI zone (this TV only) · "+(camKey.isEmpty()?"Default":camName))
+            .setTitle("Detection area · "+(camKey.isEmpty()?"Default":camName))
             .setView(scroll)
-            .setPositiveButton("Save zone",(d,w)->{
+            .setPositiveButton("Save",(d,w)->{
                 if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){
                     String serialized=DetectionZones.serialize(mode[0],DetectionZones.fromGrid(grid));
                     alerts.setAiZoneFor(camKey,serialized);
-                    status.setText("Saved local AI zone: "+DetectionZones.summary(serialized));
+                    status.setText("Detection area saved: "+DetectionZones.friendly(serialized));
                     showSettings();
                 }
             })
@@ -755,7 +919,7 @@ abstract class SettingsScreen extends ActivityScreens {
         TextView details=text(new AlertExtras(this).report(),15,WHITE);
         details.setPadding(dp(12),dp(8),dp(12),dp(8));
         ScrollView scroll=new ScrollView(this);scroll.setFocusable(true);scroll.addView(details);
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Notification history (local)")
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Recent alerts")
             .setView(scroll).setPositiveButton("Close",null).setNeutralButton("Refresh",(d,w)->showAlertHistory()).show();
     }
     String durationLabel(int seconds){return seconds<60?seconds+" seconds":seconds==60?"1 minute":(seconds/60)+" minutes";}
@@ -765,7 +929,7 @@ abstract class SettingsScreen extends ActivityScreens {
         String[] labels=new String[values.length];
         int selected=0;
         for(int i=0;i<values.length;i++){labels[i]=durationLabel(values[i]);if(values[i]==alerts.durationSeconds())selected=i;}
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Popup duration")
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("How long should popups stay?")
             .setSingleChoiceItems(labels,selected,(dialog,index)->{
                 if(!"settings".equals(screen)||settingsUntil<=SystemClock.elapsedRealtime()){dialog.dismiss();return;}
                 alerts.durationSeconds(values[index]);dialog.dismiss();showSettings();
@@ -781,7 +945,7 @@ abstract class SettingsScreen extends ActivityScreens {
         String[] names=new String[list.size()];int selected=0;
         VivintClient.Camera current=chosenTestCamera();
         for(int i=0;i<list.size();i++){names[i]=list.get(i).name;if(current!=null&&list.get(i).key.equals(current.key))selected=i;}
-        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera to test")
+        protectedDialog=new android.app.AlertDialog.Builder(this).setTitle("Camera to use for the test")
             .setSingleChoiceItems(names,selected,(d,i)->{
                 if("settings".equals(screen)&&settingsUntil>SystemClock.elapsedRealtime()){testCameraKey=list.get(i).key;d.dismiss();showSettings();}else d.dismiss();
             }).setNegativeButton("Cancel",null).show();

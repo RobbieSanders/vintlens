@@ -152,6 +152,19 @@ final class DetectionZones {
         return prefix + " (" + z.rects.size() + (z.rects.size() == 1 ? " area)" : " areas)");
     }
 
+    /** Plain-language zone summary for settings screens. */
+    static String friendly(String raw) {
+        if ("Ignore top 20%".equals(raw)) return "Ignoring the top 20%";
+        if ("Ignore top 35%".equals(raw)) return "Ignoring the top 35%";
+        if (raw == null || raw.isEmpty() || "Full frame".equals(raw)) return "Whole picture";
+        Zone z = parse(raw);
+        if ("full".equals(z.mode) || z.rects.isEmpty()) return "Whole picture";
+        int cells = countCells(toGrid(z));
+        int n = cells > 0 ? cells : z.rects.size();
+        String unit = cells > 0 ? (n == 1 ? " square" : " squares") : (n == 1 ? " area" : " areas");
+        return ("include".equals(z.mode) ? "Watching " : "Ignoring ") + n + unit;
+    }
+
     static boolean allows(float left, float top, float right, float bottom, String raw) {
         Zone z = parse(raw);
         if ("full".equals(z.mode) || z.rects.isEmpty()) return true;
@@ -192,9 +205,9 @@ final class DetectionZones {
         );
         Zone current = parse(raw);
         String currentSerialized = serialize(current.mode, current.rects);
-        if (rect == null) return new MaskResult(currentSerialized, false, "Detection box is too small to mask.");
+        if (rect == null) return new MaskResult(currentSerialized, false, "This spot is too small to ignore.");
         if ("include".equals(current.mode)) {
-            return new MaskResult(currentSerialized, false, "This camera uses active zones. Edit its zone in AI camera settings.");
+            return new MaskResult(currentSerialized, false, "This camera only watches areas you picked. Change its detection area under Settings › Smart detection.");
         }
         float cx = (rect.left + rect.right) / 2f;
         float cy = (rect.top + rect.bottom) / 2f;
@@ -204,11 +217,11 @@ final class DetectionZones {
             float ix = Math.max(0f, Math.min(r.right, rect.right) - Math.max(r.left, rect.left));
             float iy = Math.max(0f, Math.min(r.bottom, rect.bottom) - Math.max(r.top, rect.top));
             if (rectArea > 0f && (ix * iy) / rectArea >= 0.7f) {
-                return new MaskResult(currentSerialized, false, "This spot is already masked.");
+                return new MaskResult(currentSerialized, false, "This spot is already being ignored.");
             }
         }
         if (current.rects.size() >= 40) {
-            return new MaskResult(currentSerialized, false, "Maximum masked zones reached for this camera.");
+            return new MaskResult(currentSerialized, false, "This camera already ignores as many spots as allowed.");
         }
         ArrayList<Rect> next = new ArrayList<>(current.rects);
         next.add(rect);
