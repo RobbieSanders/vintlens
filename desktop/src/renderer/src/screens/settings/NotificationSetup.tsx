@@ -115,7 +115,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         <Option selected={style === 'windows'} label="Windows notification" description="A standard Windows notification in the corner of the screen." onClick={() => setStyle('windows')} />
         <Section>Extras (optional)</Section>
         <Toggle label="Smart detection (recommended)" checked={useLocalAi} onChange={setUseLocalAi}
-          description="Recognizes people, vehicles and animals right on this computer, so alerts arrive in about a second, even for indoor cameras Vivint doesn’t alert on." />
+          description="Recognizes people, vehicles and animals right on this computer, so alerts arrive in about a second, even for cameras your source doesn’t alert on." />
         <Toggle label="Faster doorbell alerts" checked={instant} onChange={setInstant}
           description="Doorbell presses arrive in about a second." />
       </>,

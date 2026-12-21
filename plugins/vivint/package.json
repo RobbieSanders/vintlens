@@ -1,0 +1,16 @@
+{
+  "name": "argusview-plugin-vivint",
+  "version": "1.0.0",
+  "description": "Free, independent, unofficial community Vivint connector plugin for ArgusView.",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

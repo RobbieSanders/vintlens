@@ -310,6 +310,16 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
       expect(done.source.label).toBe('Home Ring')
       expect(done.cameras).toHaveLength(1)
       expect(done.cameras[0].key).toMatch(/^ring-community:ring-community-[a-f0-9]+:front-porch$/)
+
+      // Generic per-source renewal keeps the same instanceId and rotates the secret token
+      const renewStep1 = await sources.renewPluginSource(done.source.instanceId, { email: 'mfa@test', password: 'pw-renewed' })
+      expect(renewStep1).toEqual({ status: 'mfa_required', prompt: 'Enter 6-digit SMS code' })
+      const renewDone = await sources.renewVerifyPluginSource(done.source.instanceId, '123456')
+      expect(renewDone.status).toBe('connected')
+      if (renewDone.status === 'connected') {
+        expect(renewDone.source.instanceId).toBe(done.source.instanceId)
+        expect(sourceVault.get(done.source.instanceId)?.secrets.token).toBe('tok-pw-renewed')
+      }
     }
   })
 })

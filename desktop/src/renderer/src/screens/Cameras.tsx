@@ -5,7 +5,7 @@ import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool, eventTime, hasMultipleSources, num, orderCameras, useApp } from '../state'
-import type { CameraView, HistoryView, LocalAiEvent, SourceStatus } from '../../../shared/types'
+import type { CameraView, HistoryView, LocalAiEvent, SourceStatus, SourceSummary } from '../../../shared/types'
 
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
@@ -139,12 +139,16 @@ export function RenewBanner(): React.JSX.Element | null {
       return (
         <div key={s.instanceId} className={`banner source-banner ${s.status}`} role="status">
           <span><SourceBadge status={s.status} /> {text}</span>
-          {s.providerId === 'vivint' && <Button onClick={() => app.go({ name: 'renew', instanceId: s.instanceId, label: s.label, step: 'login', message: '', returnTo: 'grid' })}>Renew</Button>}
+          {canRenew(s) && <Button onClick={() => app.go({ name: 'renew', instanceId: s.instanceId, label: s.label, step: 'login', message: '', returnTo: 'grid' })}>Renew</Button>}
         </div>
       )
     })}
   </>
 }
+
+/** Any source with a time-limited sign-in (e.g. a cloud connector plugin) can be renewed in place. */
+export const canRenew = (s: SourceSummary): boolean =>
+  s.status === 'expiring' || s.status === 'expired' || (typeof s.expiresAt === 'number' && s.expiresAt > 0)
 
 const BADGE: Record<SourceStatus, string> = { connected: 'Connected', expiring: 'Expiring soon', expired: 'Expired', error: 'Error' }
 /** High-contrast status pill for a camera source. */
@@ -160,7 +164,7 @@ function EmptySources(): React.JSX.Element {
     : broken.length ? `${broken.length === app.sources.length ? 'Your camera sources need' : 'A camera source needs'} attention`
       : 'No cameras found yet'
   const detail = none
-    ? 'Connect a camera source — like your Vivint account — and its cameras will appear here instantly. Your PIN keeps them private on this PC.'
+    ? 'Connect a camera source — an RTSP stream, ONVIF camera, go2rtc / Frigate / Home Assistant bridge or a connector plugin — and its cameras will appear here instantly. Your PIN keeps them private on this PC.'
     : broken.length
       ? `${broken.map(s => `${s.label} (${s.status === 'expired' ? 'sign-in expired' : s.detail || 'error'})`).join(', ')}. Open Camera sources to renew or reconnect.`
       : 'Your sources are connected but haven’t reported any cameras. Check Camera sources, or look for new cameras.'
@@ -305,13 +309,13 @@ export function Grid(): React.JSX.Element {
     })
   }
   const feedItems = feedOpen ? (() => {
-    const vivint = (overview?.events ?? []).filter(e => !e.system).slice(0, 12).map(e => ({
-      id: 'v:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: e.sourceName ?? '', source: 'Vivint' as const, confidence: 0, vivint: e as HistoryView | null, local: null as LocalAiEvent | null
+    const cloud = (overview?.events ?? []).filter(e => !e.system).slice(0, 12).map(e => ({
+      id: 'v:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: e.sourceName ?? '', source: 'Cloud' as const, confidence: 0, cloud: e as HistoryView | null, local: null as LocalAiEvent | null
     }))
     const local = feedLocal.slice(0, 12).map(e => ({
-      id: 'l:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: app.allCameras.find(c => c.key === e.cameraKey)?.sourceName ?? '', source: 'Local AI' as const, confidence: e.confidence, vivint: null as HistoryView | null, local: e as LocalAiEvent | null
+      id: 'l:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: app.allCameras.find(c => c.key === e.cameraKey)?.sourceName ?? '', source: 'Local AI' as const, confidence: e.confidence, cloud: null as HistoryView | null, local: e as LocalAiEvent | null
     }))
-    return [...local, ...vivint].sort((a, b) => b.time - a.time).slice(0, 12)
+    return [...local, ...cloud].sort((a, b) => b.time - a.time).slice(0, 12)
   })() : []
   const quickLayout = (value: number): void => {
     void app.setPref('layout', 'layout', value)
@@ -412,7 +416,7 @@ export function Grid(): React.JSX.Element {
                 {feedItems.length === 0 && <div className="hint">No recent alerts yet.</div>}
                 {feedItems.map(item => (
                   <button key={item.id} type="button" className="alert-feed-item" onClick={() => {
-                    if (item.vivint?.playable) app.go({ name: 'event', event: item.vivint, download: false })
+                    if (item.cloud?.playable) app.go({ name: 'event', event: item.cloud, download: false })
                     else if (item.local?.hasClip) {
                       void api.playLocalEvent(item.local.id).then(r => app.go({
                         name: 'recorded', title: `${item.camera} · Local AI clip`, detail: `${item.kind} · Local AI`,

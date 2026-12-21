@@ -23,7 +23,7 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
     return () => window.clearInterval(timer)
   }, [chosenCamera?.key, mode, app.transcode]) // eslint-disable-line react-hooks/exhaustive-deps
   return <>
-    <SettingsCard icon="🪟" title="What the popup shows" description="Applies to every alert — from smart detection and from Vivint.">
+    <SettingsCard icon="🪟" title="What the popup shows" description="Applies to every alert — from smart detection and from your camera sources.">
       {kit.toggle('Show popups on top of other apps', 'overlay', false, 'Off uses a regular Windows notification instead.')}
       <SettingRow title="Popup shows" value={previewLabel(mode)}
         onClick={() => {

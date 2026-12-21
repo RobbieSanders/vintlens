@@ -87,9 +87,9 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         <Toggle icon="🛎️" label="Doorbell rings" checked={bool(a, 'doorbell', true)} onChange={v => kit.set('alerts', 'doorbell', v)} />
         <Toggle icon="🧍" label="People spotted" checked={bool(a, 'person', bool(a, 'motion', false))} onChange={v => kit.set('alerts', 'person', v)} />
         <Toggle icon="⏳" label="Someone hanging around" checked={bool(a, 'linger', true)} onChange={v => kit.set('alerts', 'linger', v)} />
-        <Toggle icon="〰️" label="Other movement" checked={bool(a, 'motion', false)} onChange={v => kit.set('alerts', 'motion', v)} description="Cars, animals, and anything else the Vivint app reports as motion." />
+        <Toggle icon="〰️" label="Other movement" checked={bool(a, 'motion', false)} onChange={v => kit.set('alerts', 'motion', v)} description="Cars, animals, and anything else your camera source reports as motion." />
       </SettingsCard>
-      <SettingsCard icon="🛡️" title="When to alert me" description="Based on your Vivint alarm mode.">
+      <SettingsCard icon="🛡️" title="When to alert me" description="Based on your connected security system’s alarm mode.">
         {kit.toggle('Armed – Stay (you’re home)', 'stay', true)}
         {kit.toggle('Armed – Away', 'away', true)}
         {kit.toggle('Disarmed', 'disarmed', false)}
@@ -113,7 +113,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {kit.toggle('Keyboard shortcuts', 'globalHotkeys', false, 'Ctrl+Alt+V show/hide ArgusView · Ctrl+Alt+D dismiss popup · Ctrl+Alt+M Do not disturb.')}
         <Hint>While notifications are on, closing the window keeps ArgusView running near the clock in the taskbar.</Hint>
       </SettingsCard>
-      <SettingsCard icon="🗺️" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your Vivint app.">
+      <SettingsCard icon="🗺️" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your cameras or their own apps.">
         {(cams ?? []).filter(c => c.enabled).map(c => (
           <SettingRow key={c.key} title={c.name} value={zoneFriendly(zoneFor(c.key))}
             onClick={() => setZoneCamera({ key: c.key, name: c.name })} />

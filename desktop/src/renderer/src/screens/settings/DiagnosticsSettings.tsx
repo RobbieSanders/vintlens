@@ -34,7 +34,7 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [advanced, setAdvanced] = useState(false)
   const report = async (title: string, kind: 'recording-health' | 'event-capability' | 'retrieval'): Promise<void> => {
     if (busy) return
-    setBusy(true); app.setStatus('Checking with Vivint…')
+    setBusy(true); app.setStatus('Checking with your camera sources…')
     try { kit.showText(title, await api.report(kind)); app.setStatus(`${title} ready.`) } catch { app.setStatus('Couldn’t get that information right now. Try again later.') } finally { setBusy(false) }
   }
   const diagnosticsText = (build: (d: DiagnosticsSnapshot) => string, title: string): void => {
@@ -46,7 +46,7 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
       <SafeReportButton />
     </SettingsCard>
     <SettingsCard icon="📂" title="Your recordings">
-      <SettingRow title="Play saved Vivint clips" subtitle="Open video clips you downloaded from the Vivint app." value="Open"
+      <SettingRow title="Play saved clips" subtitle="Open video clips you exported or downloaded from a camera app." value="Open"
         onClick={() => app.go({ name: 'recordings', from: 'settings' })} />
     </SettingsCard>
     <SettingsCard icon="🔬" title="Behind the scenes" description="Live technical details. Mostly useful when the developer asks for them.">
@@ -69,12 +69,12 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
           <Button onClick={() => void api.dismissAlert()}>Close popup</Button>
         </div>
       </SettingsCard>
-      <SettingsCard icon="💾" title="Vivint recording checks" description="Reports about how your Vivint cameras store and share recordings.">
+      <SettingsCard icon="💾" title="Cloud recording checks" description="Reports about how connected cloud sources store and share recordings.">
         <SettingRow title="Camera storage health" disabled={busy} value="Check" onClick={() => void report('Camera storage health', 'recording-health')} />
         <SettingRow title="Smart Drive support" disabled={busy} value="Check" onClick={() => { setBusy(true); app.setStatus('Checking for a compatible Smart Drive…'); api.report('smart-drive').then(t => app.setStatus(t), () => app.setStatus('Couldn’t check Smart Drive support.')).finally(() => setBusy(false)) }} />
         <SettingRow title="Event recording support" disabled={busy} value="Check" onClick={() => void report('Event recording support', 'event-capability')} />
         <SettingRow title="Recording download test" disabled={busy} value="Check" onClick={() => void report('Recording download test', 'retrieval')} />
-        {kit.toggle('Use this computer’s time zone for Activity times', 'historyLocalTime', false, 'Only turn on if times in Activity don’t match the Vivint app.')}
+        {kit.toggle('Use this computer’s time zone for Activity times', 'historyLocalTime', false, 'Only turn on if times in Activity don’t match your camera app.')}
       </SettingsCard>
     </>}
     {engine && <EngineDiagnostics onClose={() => setEngine(false)} />}

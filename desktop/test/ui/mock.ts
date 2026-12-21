@@ -1,37 +1,48 @@
 // Development-only mock of the preload bridge so the real renderer can be screenshotted
-// without a Vivint account. Data is fake.
+// without real cameras or accounts. Data is fake.
 import type { BridgeAddInput, CameraCapabilities, CameraView, HistoryView, InstalledPluginInfo, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
 
-const VIVINT_CAPS: CameraCapabilities = { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: true, pushEvents: true }
+const NVR_CAPS: CameraCapabilities = { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: true, pushEvents: true }
 const BATTERY_CAPS: CameraCapabilities = { continuousStream: false, localAiSupported: false, dvrSupported: false, audio: true, cloudHistory: true, pushEvents: true }
 const RTSP_CAPS: CameraCapabilities = { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: false, cloudHistory: false, pushEvents: false }
-const home = { sourceId: 'vivint:vivint-home', sourceName: 'Home Vivint', providerId: 'vivint' }
-const garage = { sourceId: 'rtsp:garage-rtsp', sourceName: 'Garage RTSP', providerId: 'rtsp' }
-// Two sources so the renderer shows multi-source badges and capability-aware controls.
+const home = { sourceId: 'rtsp:home-nvr', sourceName: 'Home NVR', providerId: 'rtsp' }
+const cloud = { sourceId: 'community-cloud:cloud-home', sourceName: 'Community Cloud', providerId: 'community-cloud' }
+const garage = { sourceId: 'bridge:garage-go2rtc', sourceName: 'Garage go2rtc', providerId: 'bridge' }
+// Three sources (built-in RTSP + bridge, plus an installed plugin) so the renderer shows multi-source badges and capability-aware controls.
 const cameras: CameraView[] = [
-  { name: 'Front Door', key: 'vivint:vivint-home:1:10', qualities: ['SD', 'HD'], ...home, capabilities: VIVINT_CAPS },
-  { name: 'Driveway', key: 'vivint:vivint-home:1:11', qualities: ['SD', 'HD'], ...home, capabilities: VIVINT_CAPS },
-  { name: 'Backyard', key: 'vivint:vivint-home:1:12', qualities: ['SD'], ...home, capabilities: BATTERY_CAPS },
-  { name: 'Living Room', key: 'vivint:vivint-home:1:13', qualities: ['SD', 'HD'], ...home, capabilities: VIVINT_CAPS },
-  { name: 'Garage Bay', key: 'rtsp:garage-rtsp:bay', qualities: ['SD', 'HD'], ...garage, capabilities: RTSP_CAPS },
-  { name: 'Workshop', key: 'rtsp:garage-rtsp:workshop', qualities: ['SD'], ...garage, capabilities: RTSP_CAPS }
+  { name: 'Front Door', key: 'community-cloud:cloud-home:doorbell', qualities: ['SD', 'HD'], ...cloud, capabilities: { ...NVR_CAPS, cloudHistory: true, pushEvents: true } },
+  { name: 'Driveway', key: 'rtsp:home-nvr:ch1', qualities: ['SD', 'HD'], ...home, capabilities: NVR_CAPS },
+  { name: 'Backyard', key: 'community-cloud:cloud-home:backyard', qualities: ['SD'], ...cloud, capabilities: BATTERY_CAPS },
+  { name: 'Living Room', key: 'rtsp:home-nvr:ch2', qualities: ['SD', 'HD'], ...home, capabilities: NVR_CAPS },
+  { name: 'Garage Bay', key: 'bridge:garage-go2rtc:bay', qualities: ['SD', 'HD'], ...garage, capabilities: RTSP_CAPS },
+  { name: 'Workshop', key: 'bridge:garage-go2rtc:workshop', qualities: ['SD'], ...garage, capabilities: RTSP_CAPS }
 ]
 const events: HistoryView[] = [
-  { id: 'e1', kind: 'Person seen', camera: 'Front Door', cameraKey: cameras[0].key, sourceId: home.sourceId, sourceName: home.sourceName, time: Date.now() - 6 * 60000, panel: '1', device: '10', system: false, playable: true, hasThumbnail: false },
-  { id: 'e2', kind: 'Doorbell pressed', camera: 'Front Door', cameraKey: cameras[0].key, sourceId: home.sourceId, sourceName: home.sourceName, time: Date.now() - 42 * 60000, panel: '1', device: '10', system: false, playable: true, hasThumbnail: false },
-  { id: 'e3', kind: 'Vehicle seen', camera: 'Driveway', cameraKey: cameras[1].key, sourceId: home.sourceId, sourceName: home.sourceName, time: Date.now() - 95 * 60000, panel: '1', device: '11', system: false, playable: false, hasThumbnail: false }
+  { id: 'e1', kind: 'Person seen', camera: 'Front Door', cameraKey: cameras[0].key, sourceId: cloud.sourceId, sourceName: cloud.sourceName, time: Date.now() - 6 * 60000, panel: '1', device: '10', system: false, playable: true, hasThumbnail: false },
+  { id: 'e2', kind: 'Doorbell pressed', camera: 'Front Door', cameraKey: cameras[0].key, sourceId: cloud.sourceId, sourceName: cloud.sourceName, time: Date.now() - 42 * 60000, panel: '1', device: '10', system: false, playable: true, hasThumbnail: false },
+  { id: 'e3', kind: 'Vehicle seen', camera: 'Backyard', cameraKey: cameras[2].key, sourceId: cloud.sourceId, sourceName: cloud.sourceName, time: Date.now() - 95 * 60000, panel: '1', device: '12', system: false, playable: false, hasThumbnail: false }
 ]
 const prefs: Record<string, Record<string, PrefValue>> = { alerts: {}, security: {}, layout: {}, app: {} }
 const now = Date.now()
 const sources: SourceSummary[] = [
-  { instanceId: 'vivint-home', providerId: 'vivint', label: 'Home Vivint', enabled: true, status: 'expiring', expiresAt: now + 2 * 86400000, daysRemaining: 2, cameraCount: 4 },
-  { instanceId: 'garage-rtsp', providerId: 'rtsp', label: 'Garage RTSP', enabled: true, status: 'connected', cameraCount: 2 }
+  { instanceId: 'home-nvr', providerId: 'rtsp', label: 'Home NVR', enabled: true, status: 'connected', cameraCount: 2 },
+  { instanceId: 'cloud-home', providerId: 'community-cloud', label: 'Community Cloud', enabled: true, status: 'expiring', expiresAt: now + 2 * 86400000, daysRemaining: 2, cameraCount: 2 },
+  { instanceId: 'garage-go2rtc', providerId: 'bridge', label: 'Garage go2rtc', enabled: true, status: 'connected', cameraCount: 2 }
 ]
 const listeners = new Map<string, Set<(p: unknown) => void>>()
 const emit = (channel: string, payload: unknown): void => { listeners.get(channel)?.forEach(l => l(payload)) }
 const delay = (ms: number): Promise<void> => new Promise(r => window.setTimeout(r, ms))
 // One sample connector plugin so the declarative setup form + 2-step verify can be previewed.
 const plugins: InstalledPluginInfo[] = [
+  {
+    id: 'community-cloud', name: 'Community Cloud', version: '1.0.0', author: 'ArgusView community', homepage: 'https://github.com/example/argusview-community-cloud',
+    description: 'Sample cloud connector with a 30-day sign-in, cloud history and push alerts.', capabilities: ['rtsp', 'history', 'pushEvents'], status: 'running',
+    setupSchema: [
+      { name: 'label', type: 'text', label: 'Source name', placeholder: 'Community Cloud' },
+      { name: 'email', type: 'email', label: 'Account email', placeholder: 'you@example.com', required: true },
+      { name: 'password', type: 'password', label: 'Account password', placeholder: 'Password', required: true, secret: true }
+    ]
+  },
   {
     id: 'ring-community', name: 'Ring (Community)', version: '0.4.2', author: 'ring-connector contributors', homepage: 'https://github.com/example/argusview-ring',
     description: 'Live view, motion and doorbell alerts from Ring cameras and doorbells.', capabilities: ['webrtc', 'history', 'pushEvents'], status: 'running',
@@ -111,6 +122,19 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
     const source: SourceSummary = { instanceId: id, providerId: String(pluginId), label: pendingPlugin.label, enabled: true, status: 'connected', cameraCount: 2 }
     sources.push(source)
     return { status: 'connected', source, cameras: [...cameras] }
+  },
+  'sources:plugin-renew': async (_instanceId, config) => {
+    await delay(900)
+    if (/wrong/i.test((config as Record<string, string>).password ?? '')) throw new Error('The account rejected that email and password.')
+    return { status: 'mfa_required', prompt: 'Enter the 6-digit code sent to your phone ending in 42.' }
+  },
+  'sources:plugin-renew-verify': async (instanceId, code) => {
+    await delay(800)
+    if (String(code) === '000000') throw new Error('That code didn’t work. Sign in again to get a new one.')
+    const source = sources.find(s => s.instanceId === instanceId)
+    if (!source) throw new Error('This source no longer exists.')
+    Object.assign(source, { status: 'connected', expiresAt: Date.now() + 30 * 86400000, daysRemaining: 30 })
+    return { status: 'connected', source: { ...source }, cameras: [...cameras] }
   },
   'sources:cancel-auth': () => { pendingPlugin.id = '' },
   'app:shown': () => true,

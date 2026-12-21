@@ -19,7 +19,7 @@ export interface LiveOptions {
 }
 
 const LINGER_MS = 10000
-// Vivint panels and cameras (doorbells especially) allow only a few simultaneous RTSP
+// Some IP cameras (doorbells especially) allow only a few simultaneous RTSP
 // sessions. Idle warm connections are released before they could make a new one wait.
 // The starting budget fits a 4-camera dashboard plus one HD camera page; it is lowered
 // automatically when a camera refuses a session (RTSP 453/503) through the relay.
@@ -156,7 +156,7 @@ export class LiveStreamHub {
 
   /** Stops idle warm connections that could make a new connection to this camera wait. */
   private makeRoom(stream: Stream, keep: string, camera: string): void {
-    // Vivint cameras refuse or stall a second quality while one is open (HD next to SD
+    // Some cameras refuse or stall a second quality while one is open (HD next to SD
     // fails with "Error opening output files"), so other qualities of this camera close first.
     if (camera) for (const s of [...this.sources.values()]) if (s.key !== keep && s.camera === camera && !s.consumers.size) this.stopSource(s)
     this.trim(hostOf(stream), keep, this.limitFor(hostOf(stream)))

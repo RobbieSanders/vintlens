@@ -328,7 +328,7 @@ describe('Phase 6: Plugin SDK harness & standalone Vivint plugin smoke verificat
   })
 
   it('boots the packed standalone Vivint plugin inside an isolated PluginHost worker when built', async () => {
-    const packedDir = resolve(__dirname, '../dist/plugins/vivint-plugin')
+    const packedDir = resolve(__dirname, '../../plugins/vivint/dist')
     if (!existsSync(join(packedDir, 'manifest.json'))) return
 
     const dir = makeTempDir()

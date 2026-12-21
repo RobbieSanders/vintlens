@@ -3,9 +3,9 @@ import { contextBridge, ipcRenderer } from 'electron'
 const INVOKE = new Set([
   'access:entry', 'access:setup-pin', 'access:unlock', 'access:verify-settings', 'access:change-pin',
   'access:lock', 'access:sign-out', 'access:state', 'access:regrant', 'app:hide', 'app:shown', 'app:version',
-  'sources:list', 'sources:vivint-login', 'sources:vivint-verify', 'sources:vivint-renew-login', 'sources:vivint-renew-verify', 'sources:cancel-auth', 'sources:remove',
+  'sources:list', 'sources:cancel-auth', 'sources:remove',
   'sources:rtsp-test', 'sources:rtsp-add', 'sources:onvif-discover', 'sources:onvif-inspect', 'sources:onvif-add',
-  'sources:plugin-connect', 'sources:plugin-verify', 'sources:bridge-inspect', 'sources:bridge-add',
+  'sources:plugin-connect', 'sources:plugin-verify', 'sources:plugin-renew', 'sources:plugin-renew-verify', 'sources:bridge-inspect', 'sources:bridge-add',
   'plugins:list', 'plugins:install-zip', 'plugins:install-folder', 'plugins:install-url', 'plugins:uninstall',
   'cameras:refresh', 'stream:open', 'stream:close', 'stream:error', 'stream:webrtc-offer', 'stream:webrtc-close', 'stream:snapshot', 'dvr:start', 'dvr:status', 'dvr:stop',
   'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',

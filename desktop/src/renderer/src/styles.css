@@ -581,9 +581,10 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
   line-height: 16px; white-space: nowrap; vertical-align: middle; backdrop-filter: blur(6px); transition: color .15s, border-color .15s; }
 .source-tag-glyph { font-size: 10px; opacity: .85; }
 .source-tag-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.source-tag.vivint .source-tag-glyph { color: var(--accent); }
+.source-tag.plugin .source-tag-glyph { color: var(--accent); }
 .source-tag.rtsp .source-tag-glyph { color: #c9b6ff; }
 .source-tag.onvif .source-tag-glyph { color: #9fe6c0; }
+.source-tag.bridge .source-tag-glyph { color: #ffd59e; }
 .tile:hover .source-tag, .tile:focus-visible .source-tag, .tile.selected .source-tag { color: var(--accent-strong); border-color: rgba(163, 221, 255, .45); }
 .tile .name .source-tag { max-width: 42%; }
 .grid.nine .tile .name .source-tag, .grid.six .tile .name .source-tag { max-width: 36%; font-size: 10.5px; }

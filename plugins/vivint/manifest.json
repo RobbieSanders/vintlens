@@ -1,0 +1,10 @@
+{
+  "id": "vivint",
+  "name": "Vivint",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "index.cjs",
+  "description": "Independent, unofficial community Vivint camera connector plugin (local RTSP, 2FA, cloud history & real-time doorbell alerts).",
+  "author": "@1TickRob",
+  "capabilities": ["rtsp", "history", "pushEvents"]
+}

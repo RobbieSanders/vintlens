@@ -1,4 +1,4 @@
-// Camera-access state machine (decoupled from any camera provider / Vivint auth).
+// Camera-access state machine (decoupled from any camera provider or cloud account).
 // Grants live in the main process and are backed solely by AppLockVault.
 import { SafeError, safe } from './core/errors'
 import { selectStream, type Camera } from './core/provider'

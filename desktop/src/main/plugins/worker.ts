@@ -1,9 +1,9 @@
 // Isolated plugin worker process.
 // Runs inside Electron utilityProcess (or Node child_process.fork during tests).
-// Loads a single external camera plugin and proxies scoped SecretStore writes back to the core host.
+// Loads a single external camera plugin and proxies scoped SecretStore writes and push events back to the core host.
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import type { SecretStore } from '../core/provider'
+import type { Alert, History, SecretStore } from '../core/provider'
 import type {
   HostRequestMessage,
   HostSecretResponseMessage,
@@ -148,12 +148,61 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         result = await plugin.fetchSnapshot(instanceId, cameraKey, secrets)
         break
       }
-      case 'fetchHistory': {
+      case 'fetchOverview': {
         if (!plugin) throw new Error('Plugin not initialized.')
-        if (!plugin.fetchHistory) { result = []; break }
+        if (!plugin.fetchOverview) { result = { arm: 'Unknown', dvr: false, historyAvailable: false, events: [] }; break }
         const instanceId = String(p.instanceId ?? '')
+        const localTime = !!p.localTime
+        const label = typeof p.label === 'string' ? p.label : undefined
         const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
-        result = await plugin.fetchHistory(instanceId, secrets)
+        result = await plugin.fetchOverview(instanceId, localTime, secrets, label)
+        break
+      }
+      case 'pollAlerts': {
+        if (!plugin) throw new Error('Plugin not initialized.')
+        if (!plugin.pollAlerts) { result = { cameraArms: {}, events: [], historyResponses: 0, historyFailures: 0, report: '' }; break }
+        const instanceId = String(p.instanceId ?? '')
+        const localTime = !!p.localTime
+        const label = typeof p.label === 'string' ? p.label : undefined
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        result = await plugin.pollAlerts(instanceId, localTime, secrets, label)
+        break
+      }
+      case 'resolveClipUrl': {
+        if (!plugin) throw new Error('Plugin not initialized.')
+        if (!plugin.resolveClipUrl) throw new Error('This plugin does not support recorded clip playback.')
+        const instanceId = String(p.instanceId ?? '')
+        const event = p.event as History
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        result = await plugin.resolveClipUrl(instanceId, event, secrets)
+        break
+      }
+      case 'fetchThumbnail': {
+        if (!plugin) throw new Error('Plugin not initialized.')
+        if (!plugin.fetchThumbnail) { result = null; break }
+        const instanceId = String(p.instanceId ?? '')
+        const event = p.event as History
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        result = await plugin.fetchThumbnail(instanceId, event, secrets)
+        break
+      }
+      case 'subscribeEvents': {
+        if (!plugin) throw new Error('Plugin not initialized.')
+        if (!plugin.subscribeEvents) { result = { ok: false }; break }
+        const instanceId = String(p.instanceId ?? '')
+        const label = typeof p.label === 'string' ? p.label : undefined
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        await plugin.subscribeEvents(instanceId, secrets, {
+          onAlert: alert => post({ kind: 'push-alert', instanceId, alert: alert as Alert }),
+          onCameraHint: (cameraKey, time) => post({ kind: 'push-hint', instanceId, cameraKey, time }),
+          onStatus: status => post({ kind: 'push-status', instanceId, status })
+        }, label)
+        result = { ok: true }
+        break
+      }
+      case 'unsubscribeEvents': {
+        if (plugin?.unsubscribeEvents) await plugin.unsubscribeEvents(String(p.instanceId ?? ''))
+        result = { ok: true }
         break
       }
       case 'disconnect': {

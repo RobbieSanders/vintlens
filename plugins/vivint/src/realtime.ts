@@ -1,17 +1,16 @@
 // Port of RealtimeSubscriber: read-only PubNub Subscribe V2 long-poll for doorbell rings
 // (subscribe key documented by vivintpy; the account channel comes only from authuser).
-import { fresh, numericId, type Ding, type RealtimeConfig } from './core/vivint'
-import { readLimited } from './core/vivint'
-import { isObject, objectAt, optArray, optInt, optObject, optString, parseObject, type Json } from './core/json'
-import type { SessionVault } from './vault'
+import { fresh, numericId, type Ding, type RealtimeConfig } from './vivint'
+import { readLimited } from './vivint'
+import { isObject, objectAt, optArray, optInt, optObject, optString, parseObject, type Json } from './json'
 
 const SUBSCRIBE_KEY = 'sub-c-6fb03d68-6a78-11e2-ae8f-12313f022c90'
 
 export interface RealtimeListener {
   status(message: string): void
   signals(messages: number, dings: number, visitorHints: number): void
-  doorbell(source: RealtimeSubscriber, config: RealtimeConfig, session: string, ding: Ding): void
-  cameraHint(source: RealtimeSubscriber, session: string, panel: string, device: string, time: number): void
+  doorbell(source: RealtimeSubscriber, config: RealtimeConfig, ding: Ding): void
+  cameraHint(source: RealtimeSubscriber, panel: string, device: string, time: number): void
 }
 
 export function activeFlag(value: unknown): boolean {
@@ -44,7 +43,10 @@ export class RealtimeSubscriber {
   private pending: AbortController | null = null
   private wake: (() => void) | null = null
 
-  constructor(private readonly vault: SessionVault, private readonly listener: RealtimeListener, readonly instanceId?: string) {}
+  constructor(
+    private readonly loadConfig: () => Promise<RealtimeConfig>,
+    private readonly listener: RealtimeListener
+  ) {}
 
   start(): void { void this.run() }
 
@@ -61,7 +63,6 @@ export class RealtimeSubscriber {
     })
   }
 
-  private liveSession(marker: string): boolean { return !this.closed && marker === this.vault.sessionMarker() }
   private status(value: string): void { if (!this.closed) this.listener.status(value) }
 
   private async run(): Promise<void> {
@@ -69,12 +70,10 @@ export class RealtimeSubscriber {
     while (!this.closed) {
       try {
         this.status('Discovering account subscription')
-        const marker = this.vault.sessionMarker()
-        if (!marker) { this.status('Session unavailable; history fallback'); await this.sleep(30000); continue }
-        const config = await this.vault.use(c => c.realtimeConfig(), this.instanceId)
-        if (!this.liveSession(marker)) break
+        const config = await this.loadConfig()
+        if (this.closed) break
         let cursor = '0', region = 0
-        while (this.liveSession(marker)) {
+        while (!this.closed) {
           const url = `https://ps.pndsn.com/v2/subscribe/${SUBSCRIBE_KEY}/${encodeURIComponent(config.channel)}/0?uuid=${encodeURIComponent(config.uuid)}&tt=${cursor}&tr=${region}`
           const controller = new AbortController()
           this.pending = controller
@@ -95,7 +94,7 @@ export class RealtimeSubscriber {
           } finally {
             this.pending = null
           }
-          if (!this.liveSession(marker)) break
+          if (this.closed) break
           const next = optObject(body, 't')
           const nextCursor = next ? optString(next, 't', '') : ''
           const nextRegion = next ? optInt(next, 'r', -1) : -1
@@ -103,7 +102,7 @@ export class RealtimeSubscriber {
           const initial = cursor === '0'
           cursor = nextCursor; region = nextRegion; failures = 0
           this.status('Connected; waiting for real-time events')
-          if (!initial) this.dispatch(body, config, marker)
+          if (!initial) this.dispatch(body, config)
           if (performance.now() - began < 500) await this.sleep(500)
         }
       } catch {
@@ -116,7 +115,7 @@ export class RealtimeSubscriber {
     }
   }
 
-  private dispatch(body: Json, config: RealtimeConfig, marker: string): void {
+  private dispatch(body: Json, config: RealtimeConfig): void {
     const messages = optArray(body, 'm')
     let total = 0, dings = 0, visitors = 0
     if (messages) for (let i = 0; i < Math.min(messages.length, 256); i++) {
@@ -137,8 +136,8 @@ export class RealtimeSubscriber {
         if (activeFlag(d.vdt)) visitors++
         if (activeFlag(d.dng)) {
           dings++
-          if (!this.closed) this.listener.doorbell(this, config, marker, { panel, partition, device: optString(d, '_id'), time })
-        } else if (cameraHint(d) && !this.closed) this.listener.cameraHint(this, marker, panel, optString(d, '_id'), time)
+          if (!this.closed) this.listener.doorbell(this, config, { panel, partition, device: optString(d, '_id'), time })
+        } else if (cameraHint(d) && !this.closed) this.listener.cameraHint(this, panel, optString(d, '_id'), time)
       }
     }
     if (total > 0) this.listener.signals(total, dings, visitors)

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { Readable } from 'node:stream'
-import { trusted } from '../core/eventClip'
+import { trustedClipUrl as trusted } from '../recordings'
 import type { LiveStreamHub } from './liveStreams'
 
 export const SCHEME = 'vlmedia'

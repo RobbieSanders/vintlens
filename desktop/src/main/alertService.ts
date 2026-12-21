@@ -7,10 +7,8 @@ import type { AccessController } from './access'
 import * as AlertLogic from './core/alertLogic'
 import { AlertWindow } from './core/alertLogic'
 import { SafeError } from './core/errors'
-import { safeError, thumbnailUrl } from './core/eventClip'
 import * as EventTimestamp from './core/eventTimestamp'
-import { makeCameraKey, selectStream, type Camera } from './core/provider'
-import type { Alert, Ding, RealtimeConfig } from './core/vivint'
+import { selectStream, type Alert, type Camera } from './core/provider'
 import type { LiveStreamHub } from './media/liveStreams'
 import type { MediaRegistry } from './media/registry'
 import { FRAME_HEIGHT, FRAME_WIDTH } from './media/timeShift'
@@ -20,7 +18,6 @@ import { LocalClipHandoff } from './motion/logic'
 import { LocalMotionMonitor } from './motion/monitor'
 import { PersonDetector } from './motion/personDetector'
 import type { PopupManager } from './popup'
-import { RealtimeSubscriber, crossSourceDuplicate, fresh } from './realtime'
 import * as Recordings from './recordings'
 import type { SourceManager } from './sources'
 import type { Store } from './store'
@@ -76,9 +73,7 @@ export class AlertService {
   private failedPolls = 0
   private nextPollAllowed = 0
   private lastPollFinished = -1
-  private realtimes = new Map<string, RealtimeSubscriber>()
-  private validatingDing = false
-  private lastDingCheck = -10000
+  private pushUnsubs = new Map<string, () => void>()
   private cameraHintAt = 0
   private lastHintPoll = -10000
   private lastBackgroundKeep = 0
@@ -310,89 +305,58 @@ export class AlertService {
     else this.showEvent({ key: cameraKey ? `test:${cameraKey}` : 'test', camera, kind: 'Test notification', arm: 'Demo', time: Date.now(), history: null })
   }
 
-  // ---- Real-time (one subscriber per active Vivint source) ----
+  // ---- Real-time push events (generic across all push-capable plugins) ----
   private refreshRealtime(): void {
     if (!this.running || !this.options.enabled() || !this.options.realtime() || !this.deps.awake() || !this.deps.vault.appLock.exists()) {
       this.stopRealtime()
       return
     }
-    const activeIds = new Set(this.deps.sources.activeVivintSourceIds())
-    for (const [id, sub] of [...this.realtimes]) {
-      if (!activeIds.has(id)) { sub.close(); this.realtimes.delete(id) }
+    const activeIds = new Set(this.deps.sources.activePushSources().map(s => s.instanceId))
+    for (const [id, unsub] of [...this.pushUnsubs]) {
+      if (!activeIds.has(id)) { unsub(); this.pushUnsubs.delete(id) }
     }
     if (!activeIds.size) {
-      this.diag('realtimeState', 'No active cloud push sources')
+      this.diag('realtimeState', 'No active push event sources')
       return
     }
     for (const instanceId of activeIds) {
-      if (this.realtimes.has(instanceId)) continue
-      const source: RealtimeSubscriber = new RealtimeSubscriber(this.deps.vault, {
-        status: message => { if (this.running && this.options.realtime()) this.diag('realtimeState', message) },
-        signals: (messages, dings, visitors) => {
-          if (!this.running || !this.options.realtime()) return
-          this.d.setMany({
-            realtimeMessages: this.d.num('realtimeMessages', 0) + messages,
-            realtimeDings: this.d.num('realtimeDings', 0) + dings,
-            realtimeVisitors: this.d.num('realtimeVisitors', 0) + visitors,
-            realtimeLast: Date.now()
-          })
-        },
-        doorbell: (src, config, session, ding) => this.queueDing(instanceId, src, config, session, ding),
-        cameraHint: (src, session, panel, device, time) => {
-          if (this.realtimes.get(instanceId) !== src || !this.running || !this.options.realtime() || !fresh(time, Date.now()) || session !== this.deps.vault.sessionMarker()) return
+      if (this.pushUnsubs.has(instanceId)) continue
+      // Mark slot immediately so concurrent refreshes don't double-subscribe.
+      let cancelled = false
+      this.pushUnsubs.set(instanceId, () => { cancelled = true })
+      this.diag('realtimeState', 'Starting push subscription')
+      void this.deps.sources.subscribePushForSource(instanceId, {
+        onStatus: msg => { if (this.running && this.options.realtime()) this.diag('realtimeState', msg) },
+        onCameraHint: (cameraKey, time) => {
+          if (!this.running || !this.options.realtime() || Math.abs(Date.now() - time) > 45000) return
           this.cameraHintAt = Math.max(this.cameraHintAt, performance.now() + 1)
           this.diag('realtimeDecision', 'Camera update received; expedited history verification pending')
-          void this.prewarmCameraKey(makeCameraKey('vivint', instanceId, `${panel}:${device}`), false)
+          void this.prewarmCameraKey(cameraKey, false)
+        },
+        onAlert: a => {
+          const received = Date.now()
+          if (!this.running || !this.options.realtime() || !this.deps.awake()) return
+          if (Math.abs(received - a.time) > 45000 || a.time < this.started) return
+          if (!this.options.matches(a)) { this.diag('realtimeDecision', 'Push alert filtered by preferences'); return }
+          if (this.crossDuplicate(a, true) || !this.deps.extras.first(a.key, received)) { this.diag('realtimeDecision', 'Push alert already seen'); return }
+          this.diag('realtimeDecision', 'Authorized push alert; submitting popup')
+          this.deliverReal(a, received, received, 0, 0, 'Push')
         }
-      }, instanceId)
-      this.realtimes.set(instanceId, source)
-      this.diag('realtimeState', 'Starting subscription')
-      source.start()
+      }).then(unsub => {
+        if (cancelled || !this.running) unsub()
+        else this.pushUnsubs.set(instanceId, unsub)
+      }).catch(() => {
+        this.pushUnsubs.delete(instanceId)
+        this.diag('realtimeState', 'Push subscription unavailable; history fallback')
+      })
     }
   }
 
   private stopRealtime(): void {
     this.cameraHintAt = 0
-    for (const sub of this.realtimes.values()) sub.close()
-    this.realtimes.clear()
+    for (const unsub of this.pushUnsubs.values()) unsub()
+    this.pushUnsubs.clear()
     this.diag('realtimeState', this.options.realtime() ? 'Paused; history fallback' : 'Disabled; history polling')
-  }
-
-  private queueDing(instanceId: string, source: RealtimeSubscriber, config: RealtimeConfig, session: string, ding: Ding): void {
-    if (this.realtimes.get(instanceId) !== source || !this.running || this.validatingDing) return
-    this.validatingDing = true
-    void (async () => {
-      try {
-        const now = performance.now()
-        if (this.realtimes.get(instanceId) !== source || !this.running || !this.options.realtime() || !this.deps.awake() || now < this.nextPollAllowed || now - this.lastDingCheck < 5000
-          || !fresh(ding.time, Date.now()) || session !== this.deps.vault.sessionMarker()) return
-        this.lastDingCheck = now
-        const camKey = makeCameraKey('vivint', instanceId, `${ding.panel}:${ding.device}`)
-        void this.prewarmCameraKey(camKey, false)
-        const requested = Date.now(), startedAt = performance.now()
-        const raw = await this.deps.vault.use(client => client.realtimeDoorbell(config, ding), instanceId)
-        const received = Date.now(), duration = Math.round(performance.now() - startedAt)
-        if (!raw) { this.diag('realtimeDecision', 'Doorbell signal could not be matched to a current authorized camera'); return }
-        const recLabel = this.deps.vault.sources.get(instanceId)?.label ?? 'Vivint'
-        const a: Alert = {
-          ...raw,
-          key: `vivint:${instanceId}:${raw.key}`,
-          sourceId: instanceId,
-          cameraKey: camKey,
-          history: raw.history ? { ...raw.history, sourceId: instanceId, sourceName: recLabel, cameraKey: camKey } : null
-        }
-        if (this.realtimes.get(instanceId) !== source || session !== this.deps.vault.sessionMarker() || !fresh(a.time, received) || a.time < this.started) return
-        if (!this.options.matches(a)) { this.diag('realtimeDecision', 'Doorbell signal filtered by preferences'); return }
-        if (this.crossDuplicate(a, true) || !this.deps.extras.first(a.key, received)) { this.diag('realtimeDecision', 'Doorbell already seen in history or real time'); return }
-        this.diag('realtimeDecision', 'Authorized doorbell signal; submitting popup')
-        if (this.realtimes.get(instanceId) === source && this.options.realtime()) this.deliverReal(a, requested, received, duration, 0, 'PubNub')
-      } catch (e) {
-        if (AlertLogic.rateLimited(e)) this.backoff()
-        this.diag('realtimeDecision', 'Validation failed; history fallback')
-      } finally {
-        this.validatingDing = false
-      }
-    })()
   }
 
   private crossDuplicate(a: Alert, push: boolean): boolean {
@@ -403,7 +367,7 @@ export class AlertService {
     const now = Date.now()
     for (const map of [own, other]) for (const [k, v] of map) if (now - v > 600000) map.delete(k)
     const previous = other.get(key)
-    const duplicate = previous !== undefined && crossSourceDuplicate(previous, a.time)
+    const duplicate = previous !== undefined && Math.abs(previous - a.time) <= 45000
     if (!duplicate) own.set(key, a.time)
     return duplicate
   }
@@ -432,7 +396,7 @@ export class AlertService {
   private async poll(pushHint: boolean): Promise<void> {
     if (!this.running) return
     if (!this.options.enabled() || !this.deps.vault.appLock.usable() || !this.deps.sources.hasAnyEnabledSource()) { this.stop(); return }
-    if (!this.deps.sources.activeVivintSourceIds().length) {
+    if (!this.deps.sources.activeHistorySources().length) {
       this.diag('pollState', 'Idle: no active cloud history sources')
       return
     }
@@ -441,18 +405,18 @@ export class AlertService {
     try {
       const requestedAt = Date.now(), requestStart = performance.now()
       const previousSuccess = this.d.num('lastSuccess', 0)
-      this.d.setMany({ lastAttempt: requestedAt, pollState: pushHint ? 'Checking history after PubNub camera update' : 'Checking history' })
+      this.d.setMany({ lastAttempt: requestedAt, pollState: pushHint ? 'Checking history after push camera update' : 'Checking history' })
       const motionSession = this.deps.vault.sessionMarker()
-      const batch = await this.deps.sources.pollVivintAlerts(this.options.get('historyLocalTime', false))
+      const batch = await this.deps.sources.pollAllAlerts(this.options.get('historyLocalTime', false))
       const receivedAt = Date.now(), requestMs = Math.round(performance.now() - requestStart)
       this.localArms = new Map(batch.cameraArms); this.localArmsSession = motionSession; this.localArmsAt = performance.now()
       if (!this.running || !this.deps.vault.appLock.exists()) return
-      const info: Record<string, string | number> = { pollReport: batch.stats.report(), lastRequestMs: requestMs,
-        pollState: batch.stats.historyResponses === 0 ? 'No compatible history response' : batch.stats.historyFailures > 0 ? 'Partial history response' : 'History retrieved' }
-      if (batch.stats.historyResponses > 0) info.lastSuccess = receivedAt
+      const info: Record<string, string | number> = { pollReport: batch.report, lastRequestMs: requestMs,
+        pollState: batch.historyResponses === 0 ? 'No compatible history response' : batch.historyFailures > 0 ? 'Partial history response' : 'History retrieved' }
+      if (batch.historyResponses > 0) info.lastSuccess = receivedAt
       this.d.setMany(info)
-      if (batch.stats.historyResponses === 0) { this.backoff(); return }
-      if (batch.stats.historyFailures > 0) this.backoff()
+      if (batch.historyResponses === 0) { this.backoff(); return }
+      if (batch.historyFailures > 0) this.backoff()
       else { this.failedPolls = 0; this.nextPollAllowed = 0; this.diag('retryDelay', 'None') }
       const events = [...batch.events].sort((a, b) => a.time - b.time)
       let newest: Alert | null = null
@@ -462,8 +426,6 @@ export class AlertService {
         if (!this.deps.extras.first(a.key, Date.now())) { duplicates++; continue }
         if (!this.options.matches(a)) { blocked++; this.deps.extras.record(a.kind, 'Suppressed by notification settings', a.camera); continue }
         if (this.crossDuplicate(a, false)) { duplicates++; continue }
-        // Suppress duplicate Vivint popup when Local AI already alerted for this camera within 60 s.
-        // Doorbell rings always break through. Vivint still logs everything in Activity.
         const camKey = a.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : '')
         const localAt = camKey ? this.recentLocalAlerts.get(camKey) : undefined
         if (a.kind !== 'Doorbell pressed' && localAt !== undefined && Date.now() - localAt <= 60000) {
@@ -477,9 +439,9 @@ export class AlertService {
         else this.deps.extras.record(a.kind, 'Grouped under higher-priority or newer event', a.camera)
       }
       this.d.setMany({ eligible, filterReport: `Recent matched: ${events.length} · duplicates: ${duplicates} · before start: ${beforeStart} · blocked by settings: ${blocked} · other eligible events grouped: ${Math.max(0, eligible - 1)}` })
-      if (newest) this.deliverReal(newest, requestedAt, receivedAt, requestMs, previousSuccess, pushHint ? 'PubNub-triggered history' : 'History')
+      if (newest) this.deliverReal(newest, requestedAt, receivedAt, requestMs, previousSuccess, pushHint ? 'Push-triggered history' : 'History')
     } catch (e) {
-      this.d.setMany({ pollState: AlertLogic.rateLimited(e) ? 'Vivint rate limit; retry with backoff' : 'History request failed; retry with backoff', eligible: 0 })
+      this.d.setMany({ pollState: AlertLogic.rateLimited(e) ? 'Provider rate limit; retry with backoff' : 'History request failed; retry with backoff', eligible: 0 })
       this.backoff()
       if (!this.deps.vault.appLock.exists()) this.stop()
     }
@@ -942,13 +904,13 @@ export class AlertService {
     const session = this.deps.vault.sessionMarker()
     const allowed = (): boolean => this.activeAlert === a && session === this.deps.vault.sessionMarker() && this.popupAllowed()
     try {
-      const url = await Recordings.link(this.deps.vault, a.history, allowed, message => this.deps.popups.send('popup:status', message), () => {})
+      const url = await Recordings.link(this.deps.sources, () => this.deps.vault.sessionMarker(), a.history, allowed, message => this.deps.popups.send('popup:status', message), () => {})
       if (!allowed()) throw new Error('Playback canceled')
       const token = this.deps.media.registerRemote(url, sender)
       return { url: this.deps.media.remoteUrl(token), token }
     } catch (e) {
-      this.diag('previewState', safeError(e))
-      throw new SafeError(safeError(e))
+      this.diag('previewState', Recordings.safeClipError(e))
+      throw new SafeError(Recordings.safeClipError(e))
     }
   }
 
@@ -960,13 +922,12 @@ export class AlertService {
     const session = this.deps.vault.sessionMarker()
     const active = (): boolean => this.activeAlert === a && session === this.deps.vault.sessionMarker() && this.popupAllowed()
     const began = performance.now()
-    let authorized = false, image: string | null = null
+    let image: string | null = null
     try {
-      if (active()) authorized = await this.deps.vault.use(c => c.recordingCameraAllowed(a.history!), a.history.sourceId)
-      if (authorized && active() && thumbnailUrl(a.history.storageProvider, a.history.thumbnail)) image = await Recordings.thumbnail(a.history, active)
+      if (active()) image = await this.deps.sources.fetchEventThumbnail(a.history)
     } catch { /* snapshot is optional */ }
     if (image) this.d.setMany({ previewSource: 'Event snapshot', previewState: `Snapshot loaded · ${Math.round(performance.now() - began)} ms` })
-    return { image: active() ? image : null, allowed: authorized }
+    return { image: active() ? image : null, allowed: !!image }
   }
 
   popupDiagnostic(sender: number, key: string, value: string | number): void {

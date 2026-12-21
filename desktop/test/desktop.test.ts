@@ -14,7 +14,7 @@ import { authorization } from '../src/main/media/rtspRelay'
 import { MediaRegistry } from '../src/main/media/registry'
 import { LiveStreamHub } from '../src/main/media/liveStreams'
 import { AppSession } from '../src/main/session'
-import { EventStats, selectStream } from '../src/main/core/vivint'
+import { selectStream } from '../src/main/core/provider'
 import { cameraView } from '../src/main/access'
 import { setHdStatus } from '../src/main/media/ffmpeg'
 import { LocalEventStore } from '../src/main/motion/localEvents'
@@ -269,7 +269,7 @@ describe('AppSession thumbnail disk cache and pruning', () => {
     expect(s2.cachedThumb(e1, 'other-sess')).toBeNull()
 
     // Overview refresh drops e1, keeping only e2: e1's disk file is pruned automatically.
-    s2.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e2], stats: new EventStats() }, 'sess-1')
+    s2.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e2] }, 'sess-1')
     const s3 = new AppSession(dir)
     expect(s3.cachedThumb(e1, 'sess-1')).toBeNull()
     expect(s3.cachedThumb(e2, 'sess-1')).toBe(sample)
@@ -283,10 +283,10 @@ describe('AppSession thumbnail disk cache and pruning', () => {
     const session = new AppSession()
     const e1 = { kind: 'Person seen', camera: 'Front Door', time: 1700000001000, panel: '1', device: '10', clip: '', thumbnail: '', storageProvider: 'wasabi', clipAuth: '', hdAuth: '', historyId: 'h-1' }
     const e2 = { ...e1, time: 1700000002000, historyId: 'h-2' }
-    const first = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e1], stats: new EventStats() })
-    const second = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e1, e2], stats: new EventStats() })
+    const first = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e1] })
+    const second = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e1, e2] })
     expect(second.events[0].id).toBe(first.events[0].id)
-    const third = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e2], stats: new EventStats() })
+    const third = session.overview({ arm: 'Disarmed', dvr: false, historyAvailable: true, events: [e2] })
     // Event removed in the newest poll is still resolvable for one refresh cycle so mid-refresh clicks succeed.
     expect(session.event(first.events[0].id)?.historyId).toBe('h-1')
     expect(third.events[0].id).toBe(second.events[1].id)

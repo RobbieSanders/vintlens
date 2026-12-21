@@ -198,9 +198,16 @@ describe('AccessController + SourceCoordinator (Phase 1 decoupled flows)', () =>
     const security = new Store(join(dir, 'security.json'))
     const alerts = new Store(join(dir, 'alerts.json'))
     const sent: string[] = []
+    const coordinator = new SourceCoordinator(sessionVault, {
+      onCamerasLoaded: vi.fn(),
+      onSourcesChanged: vi.fn(),
+      startAlerts: vi.fn(),
+      stopAlerts: vi.fn(),
+      alertsEnabled: () => false
+    }, () => now)
 
     const access = new AccessController(appLock, security, alerts, {
-      loadCameras: force => sessionVault.cameraInventory(force),
+      loadCameras: force => coordinator.listAllCameras(force),
       startAlerts: vi.fn(),
       stopAlerts: vi.fn(),
       alertsEnabled: () => false,
@@ -274,9 +281,9 @@ describe('AccessController + SourceCoordinator (Phase 1 decoupled flows)', () =>
     expect(expiring.daysRemaining).toBe(2)
     expect(coordinator.expiringSources()).toHaveLength(1)
 
-    // Day 31 -> Vivint source expired, but AppLockVault stays intact and cameraInventory returns []
+    // Day 31 -> cloud source expired, but AppLockVault stays intact and listAllCameras returns []
     now += 3 * 86400000
-    const cams = await sessionVault.cameraInventory(true)
+    const cams = await coordinator.listAllCameras(true)
     expect(cams).toEqual([])
     expect(appLock.exists()).toBe(true)
     expect(appLock.usable()).toBe(true)
@@ -303,7 +310,7 @@ describe('AccessController + SourceCoordinator (Phase 1 decoupled flows)', () =>
     }, () => now)
 
     const access = new AccessController(appLock, security, alerts, {
-      loadCameras: force => sessionVault.cameraInventory(force),
+      loadCameras: force => coordinator.listAllCameras(force),
       startAlerts: vi.fn(),
       stopAlerts: vi.fn(),
       alertsEnabled: () => false,

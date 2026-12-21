@@ -8,10 +8,13 @@ import { SafeError } from '../core/errors'
 import {
   defaultCapabilities,
   makeCameraKey,
+  type AlertBatch,
   type Camera,
   type CameraProvider,
   type ConnectResult,
-  type ProviderEvent,
+  type History,
+  type Overview,
+  type PushEventCallbacks,
   type SecretStore,
   type SetupField
 } from '../core/provider'
@@ -19,6 +22,7 @@ import type { SourceVault } from '../vault'
 import type {
   HostToWorkerMessage,
   PluginManifest,
+  SerializedAlertBatch,
   WorkerMethod,
   WorkerSecretRequestMessage,
   WorkerToHostMessage
@@ -94,6 +98,7 @@ export class PluginHost implements CameraProvider {
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
   private cachedSchema: SetupField[] = []
   private activeSecretStores = new Map<string, SecretStore>()
+  private pushListeners = new Map<string, PushEventCallbacks>()
   private state: 'stopped' | 'running' | 'crashed' = 'stopped'
   private lastCrashError = ''
 
@@ -169,6 +174,7 @@ export class PluginHost implements CameraProvider {
       this.pending.delete(id)
     }
     this.activeSecretStores.clear()
+    this.pushListeners.clear()
     proc?.kill()
   }
 
@@ -184,6 +190,12 @@ export class PluginHost implements CameraProvider {
       else waiter.resolve(msg.result)
     } else if (msg.kind === 'secret-req') {
       void this.handleSecretRequest(msg)
+    } else if (msg.kind === 'push-alert') {
+      this.pushListeners.get(msg.instanceId)?.onAlert(msg.alert)
+    } else if (msg.kind === 'push-hint') {
+      this.pushListeners.get(msg.instanceId)?.onCameraHint(msg.cameraKey, msg.time)
+    } else if (msg.kind === 'push-status') {
+      this.pushListeners.get(msg.instanceId)?.onStatus?.(msg.status)
     }
   }
 
@@ -266,7 +278,6 @@ export class PluginHost implements CameraProvider {
     try {
       const raw = await this.rpc<Camera[]>('listCameras', { instanceId, label, secrets: secrets.getAll() })
       if (!Array.isArray(raw)) return []
-      // Enforce core namespace & capability invariants on every camera returned by an external plugin.
       return raw
         .filter(c => c && typeof c.name === 'string' && Array.isArray(c.streams))
         .map((c, idx) => {
@@ -319,18 +330,76 @@ export class PluginHost implements CameraProvider {
     }
   }
 
-  async fetchHistory(instanceId: string, secrets: SecretStore): Promise<ProviderEvent[]> {
+  async fetchOverview(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<Overview> {
+    if (!this.manifest.capabilities.includes('history')) {
+      return { arm: 'Unknown', dvr: false, historyAvailable: false, events: [] }
+    }
     await this.ensureRunning()
     this.activeSecretStores.set(instanceId, secrets)
     try {
-      const events = await this.rpc<ProviderEvent[]>('fetchHistory', { instanceId, secrets: secrets.getAll() })
-      return Array.isArray(events) ? events : []
+      const ov = await this.rpc<Overview>('fetchOverview', { instanceId, localTime, label, secrets: secrets.getAll() })
+      return ov && Array.isArray(ov.events) ? ov : { arm: 'Unknown', dvr: false, historyAvailable: false, events: [] }
     } finally {
       this.activeSecretStores.delete(instanceId)
     }
   }
 
+  async pollAlerts(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<AlertBatch> {
+    if (!this.manifest.capabilities.includes('history')) {
+      return { cameraArms: new Map(), events: [], historyResponses: 0, historyFailures: 0, report: '' }
+    }
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      const raw = await this.rpc<SerializedAlertBatch>('pollAlerts', { instanceId, localTime, label, secrets: secrets.getAll() })
+      return {
+        cameraArms: new Map(Object.entries(raw?.cameraArms ?? {})),
+        events: Array.isArray(raw?.events) ? raw.events : [],
+        historyResponses: Number(raw?.historyResponses) || 0,
+        historyFailures: Number(raw?.historyFailures) || 0,
+        report: typeof raw?.report === 'string' ? raw.report : ''
+      }
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async resolveClipUrl(instanceId: string, event: History, secrets: SecretStore): Promise<string> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      return await this.rpc<string>('resolveClipUrl', { instanceId, event, secrets: secrets.getAll() })
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async fetchThumbnail(instanceId: string, event: History, secrets: SecretStore): Promise<string | null> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      const data = await this.rpc<string | null>('fetchThumbnail', { instanceId, event, secrets: secrets.getAll() })
+      return typeof data === 'string' ? data : null
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async subscribePush(instanceId: string, secrets: SecretStore, callbacks: PushEventCallbacks, label?: string): Promise<() => void> {
+    if (!this.manifest.capabilities.includes('pushEvents')) return () => {}
+    await this.ensureRunning()
+    this.pushListeners.set(instanceId, callbacks)
+    await this.rpc('subscribeEvents', { instanceId, label, secrets: secrets.getAll() })
+    return () => {
+      this.pushListeners.delete(instanceId)
+      if (this.proc && this.state === 'running') {
+        void this.rpc('unsubscribeEvents', { instanceId }).catch(() => {})
+      }
+    }
+  }
+
   async disconnect(instanceId: string): Promise<void> {
+    this.pushListeners.delete(instanceId)
     if (!this.proc || this.state !== 'running') return
     try { await this.rpc('disconnect', { instanceId }) } catch { /* best effort */ }
   }

@@ -4,7 +4,6 @@ import { Updates } from './updates'
 import { AccessController, cameraView } from './access'
 import { AlertExtras, AlertPreferences } from './alertPrefs'
 import { AlertService } from './alertService'
-import { closeChannel } from './core/historyClipApi'
 import { registerIpc } from './ipc'
 import { LiveStreamHub } from './media/liveStreams'
 import { MediaRegistry, SCHEME } from './media/registry'
@@ -505,7 +504,6 @@ app.whenReady().then(async () => {
     webrtc.closeAll()
     snapshots.clear()
     releaseMainMedia()
-    closeChannel()
     relay.stop()
     updates.stop()
     closePopouts()

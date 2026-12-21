@@ -150,7 +150,7 @@ export function App(): React.JSX.Element {
         const fallback = sourcesRef.current.find(s => s.status === 'expired') ?? sourcesRef.current.find(s => s.status === 'expiring')
         const instanceId = typeof p?.instanceId === 'string' && p.instanceId ? p.instanceId : fallback?.instanceId
         if (!instanceId) return
-        const label = (typeof p?.label === 'string' && p.label) || sourcesRef.current.find(s => s.instanceId === instanceId)?.label || 'Vivint'
+        const label = (typeof p?.label === 'string' && p.label) || sourcesRef.current.find(s => s.instanceId === instanceId)?.label || 'Camera source'
         go({ name: 'renew', instanceId, label, step: 'login', message: '', returnTo: 'grid' })
       }),
       api.on('sources:updated', payload => { if (Array.isArray(payload)) setSources(payload as SourceSummary[]) }),

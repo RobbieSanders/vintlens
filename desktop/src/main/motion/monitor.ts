@@ -5,9 +5,8 @@ import { cpus, freemem, totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { AlertPreferences } from '../alertPrefs'
 import * as AlertLogic from '../core/alertLogic'
-import { selectStream, type Camera, type Stream } from '../core/provider'
+import { selectStream, type Alert, type Camera, type Stream } from '../core/provider'
 import * as SecurityPolicy from '../core/securityPolicy'
-import type { Alert } from '../core/vivint'
 import type { AiHardwareProfile, CameraAiStatus } from '../../shared/types'
 import { FfmpegProcess, hdStatus, needsConversion, rtspInput } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
@@ -277,7 +276,7 @@ export class LocalMotionMonitor {
     const usingLive = wantLive && !this.liveFallback
     if (!personMode && this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     const arm = arms.get(key)
-    const panelLess = !key.startsWith('vivint:') && !/^[0-9]+:/.test(key)
+    const panelLess = key.startsWith('rtsp:') || key.startsWith('onvif:') || key.startsWith('bridge:')
     const bypassAlarmMode = alwaysAlert || panelLess
     const effectiveArm = arm ?? (bypassAlarmMode ? 'Disarmed' : undefined)
     const eligibleArm = effectiveArm !== undefined && (bypassAlarmMode || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
@@ -300,7 +299,7 @@ export class LocalMotionMonitor {
     if (!this.recorder) {
       if (now < this.retryAt) { this.report(`Retrying camera in ${Math.ceil((this.retryAt - now) / 1000)}s`); return null }
       try {
-        const inventory = this.ctx.listCameras ? await this.ctx.listCameras() : await this.ctx.vault.cameraInventory(false)
+        const inventory = this.ctx.listCameras ? await this.ctx.listCameras() : []
         this.camera = inventory.find(c => c.key === key) ?? null
         if (!this.camera || !this.current(marker, key)) { this.pause('Selected camera unavailable or session changed'); this.retryAt = now + 15000; return null }
         if (!this.camera.capabilities.localAiSupported) { this.pause('Camera does not support 24/7 local AI'); return null }

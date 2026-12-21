@@ -1,13 +1,10 @@
-// Ports of the Android unit tests (SecurityPolicy, AlertWindow, AlertTiming, AlertExtras,
-// EventTimestamp, EventClip, RecordingLoader, HistoryClipApi, RealtimeSubscriber).
+// Core security policy, alert priority window, timing, timestamp, and generic clip validation tests.
 import { describe, expect, it } from 'vitest'
 import * as AlertLogic from '../src/main/core/alertLogic'
 import { AlertWindow } from '../src/main/core/alertLogic'
-import * as EventClip from '../src/main/core/eventClip'
 import * as EventTimestamp from '../src/main/core/eventTimestamp'
-import * as HistoryClipApi from '../src/main/core/historyClipApi'
 import * as SecurityPolicy from '../src/main/core/securityPolicy'
-import { activeFlag, crossSourceDuplicate, fresh, numericId, publishMillis } from '../src/main/realtime'
+import { retryableClipError, trustedClipUrl } from '../src/main/recordings'
 
 describe('SecurityPolicy', () => {
   it('remembered access expires and never exceeds session', () => {
@@ -194,83 +191,20 @@ describe('EventTimestamp', () => {
   })
 })
 
-describe('EventClip', () => {
-  it('recognizes authorization formats without values', () => {
-    expect(EventClip.signatureShape('X-Amz-Credential=example&X-Amz-Signature=example')).toBe('S3 signature v4 fields')
-    expect(EventClip.signatureShape('AWSAccessKeyId=example&Signature=example')).toBe('S3 signature v2 fields')
-    expect(EventClip.signatureShape('abc.def.ghi')).toBe('Three-part token-shaped value')
-    expect(EventClip.signatureShape('https://example.com/image.jpg')).toBe('URL without query')
+describe('Generic Recordings clip URL & retry validation', () => {
+  it('accepts only clean default-port HTTPS clip URLs without credentials or fragments', () => {
+    expect(trustedClipUrl('https://cdn.example.com/clip.mp4?sig=abc')).toBe('https://cdn.example.com/clip.mp4?sig=abc')
+    expect(trustedClipUrl('http://cdn.example.com/clip.mp4')).toBeNull()
+    expect(trustedClipUrl('https://cdn.example.com:8443/clip.mp4')).toBeNull()
+    expect(trustedClipUrl('https://user:pw@cdn.example.com/clip.mp4')).toBeNull()
+    expect(trustedClipUrl('https://cdn.example.com/clip.mp4#frag')).toBeNull()
   })
-  it('accepts only allowed media origins', () => {
-    expect(EventClip.thumbnailUrl('wasabi', 'https://s3.wasabisys.com/example/image.jpg')).not.toBeNull()
-    expect(EventClip.thumbnailUrl('other', 'https://s3.wasabisys.com/example/image.jpg')).toBeNull()
-    expect(EventClip.thumbnailUrl('wasabi', 'https://wasabisys.com.example.com/image.jpg')).toBeNull()
-    expect(EventClip.trusted('https://s3.wasabisys.com/example/movie.mp4')).toBeNull()
-    expect(EventClip.trusted('https://s3.wasabisys.com/example/image.jpg?X-Amz-Credential=test&X-Amz-Signature=test')).toBeNull()
-    expect(EventClip.trusted('https://s3.wasabisys.com/example/movie.mp4?X-Amz-Credential=test&X-Amz-Signature=test')).not.toBeNull()
-  })
-  it('refuses non-default ports, credentials and fragments', () => {
-    const signed = '?X-Amz-Credential=test&X-Amz-Signature=test'
-    expect(EventClip.trusted('https://s3.wasabisys.com:8443/example/movie.mp4' + signed)).toBeNull()
-    expect(EventClip.trusted('https://user:pw@s3.wasabisys.com/example/movie.mp4' + signed)).toBeNull()
-    expect(EventClip.trusted('https://s3.wasabisys.com/example/movie.mp4' + signed + '#x')).toBeNull()
-    expect(EventClip.trusted('http://www.vivintsky.com/clip.mp4')).toBeNull()
-    expect(EventClip.trusted('https://evilvivint.com/clip.mp4')).toBeNull()
-    expect(EventClip.trusted('https://media.vivint.com/clip')).not.toBeNull()
-  })
-})
 
-describe('RecordingLoader', () => {
-  it('retries transient only', () => {
+  it('retries only transient clip errors', () => {
     const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' })
-    expect(EventClip.retryable(timeout)).toBe(true)
-    expect(EventClip.retryable(new Error('Clip gRPC: UNAVAILABLE'))).toBe(true)
-    expect(EventClip.retryable(new Error('Clip HTTP 503 (no redirect or credential forwarding)'))).toBe(true)
-    expect(EventClip.retryable(new Error('Clip HTTP 403 (no redirect or credential forwarding)'))).toBe(false)
-    expect(EventClip.retryable(new Error('Clip gRPC: PERMISSION_DENIED'))).toBe(false)
-    expect(EventClip.retryable(new Error('Camera authorization or privacy check failed'))).toBe(false)
-    expect(EventClip.retryable(new Error('Clip HTTP 429 (no redirect or credential forwarding)'))).toBe(false)
-  })
-})
-
-describe('HistoryClipApi', () => {
-  it('request encodes history id', () => {
-    const bytes = HistoryClipApi.request('event-id')
-    expect(bytes[0]).toBe(10)
-    expect(bytes[1]).toBe(8)
-    expect(bytes.subarray(2).toString('utf8')).toBe('event-id')
-    expect(HistoryClipApi.validId('../event')).toBe(false)
-  })
-  it('response reads clip field', () => {
-    const url = 'https://s3.wasabisys.com/example/movie.mp4?X-Amz-Credential=test&X-Amz-Signature=test'
-    const body = Buffer.from(url, 'utf8')
-    const bytes = Buffer.concat([Buffer.from([0x0a, 0x00, 0x12, body.length]), body])
-    expect(HistoryClipApi.response(bytes)).toBe(url)
-  })
-  it('refuses unknown media host', () => {
-    const body = Buffer.from('https://example.com/movie.mp4', 'utf8')
-    expect(() => HistoryClipApi.response(Buffer.concat([Buffer.from([0x12, body.length]), body]))).toThrow()
-  })
-})
-
-describe('RealtimeSubscriber', () => {
-  it('validates published times and flags', () => {
-    expect(publishMillis('17959000000000000')).toBe(1795900000000)
-    expect(publishMillis('invalid')).toBe(-1)
-    expect(fresh(100000, 145000)).toBe(true)
-    expect(fresh(100000, 145001)).toBe(false)
-    expect(fresh(160000, 145000)).toBe(false)
-    expect(activeFlag(true)).toBe(true)
-    expect(activeFlag(1)).toBe(true)
-    expect(activeFlag(false)).toBe(false)
-    expect(activeFlag('0')).toBe(false)
-    expect(activeFlag('arbitrary')).toBe(false)
-    expect(numericId('12')).toBe(true)
-    expect(numericId('../12')).toBe(false)
-  })
-  it('correlates only nearby cross-source times', () => {
-    expect(crossSourceDuplicate(100000, 145000)).toBe(true)
-    expect(crossSourceDuplicate(100000, 145001)).toBe(false)
-    expect(crossSourceDuplicate(0, 10000)).toBe(false)
+    expect(retryableClipError(timeout)).toBe(true)
+    expect(retryableClipError(new Error('Clip HTTP 503'))).toBe(true)
+    expect(retryableClipError(new Error('Clip HTTP 403'))).toBe(false)
+    expect(retryableClipError(new Error('Clip HTTP 429'))).toBe(false)
   })
 })

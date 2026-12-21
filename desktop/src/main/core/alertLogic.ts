@@ -111,8 +111,8 @@ export function quiet(minute: number, start: number, end: number): boolean {
 /**
  * Extracts the panel/source scope prefix from a camera key or alert key.
  * - Legacy numeric keys (`12:34`, `12:1700000:front door:Doorbell`) -> `'12'`
- * - Namespaced Vivint keys (`vivint:work:12:34`, `vivint:work:12:1700000:...`) -> `'vivint:work:12'`
- * - Other namespaced keys (`rtsp:home:driveway`, `onvif:office:cam1:local-motion:...`) -> `'rtsp:home'` / `'onvif:office'`
+ * - Panel-scoped plugin keys (`<provider>:<instance>:<panelId>:<deviceId>`) -> `'<provider>:<instance>:<panelId>'`
+ * - Source-scoped keys (`rtsp:home:driveway`, `onvif:office:cam1:local-motion:...`) -> `'rtsp:home'` / `'onvif:office'`
  */
 export function panel(key: string): string {
   const i = key.indexOf(':')
@@ -123,8 +123,11 @@ export function panel(key: string): string {
   if (j <= i + 1) return first
   const prefix = key.substring(0, j)
   const k = key.indexOf(':', j + 1)
-  const third = k > j + 1 ? key.substring(j + 1, k) : key.substring(j + 1)
-  if (first === 'vivint' && /^[0-9]+$/.test(third)) return `${prefix}:${third}`
+  if (k > j + 1) {
+    const third = key.substring(j + 1, k)
+    const afterThird = key.substring(k + 1)
+    if (/^[0-9]+$/.test(third) && !afterThird.startsWith('local-motion:')) return `${prefix}:${third}`
+  }
   return prefix
 }
 

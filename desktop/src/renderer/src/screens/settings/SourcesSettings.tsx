@@ -4,11 +4,10 @@ import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, Progress, Toggle } from '../../components/ui'
 import { useApp } from '../../state'
 import type { BridgeAddInput, BridgeInspectResult, BridgeKind, InstalledPluginInfo, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary, PluginCapability, PluginSetupField, RtspCameraInput, SourceAuthResult, SourceSummary, StreamProbeResult } from '../../../../shared/types'
-import { SourceBadge } from '../Cameras'
+import { SourceBadge, canRenew } from '../Cameras'
 import { SettingsCard, Subhead } from './kit'
 
 const PROVIDERS: Record<string, { name: string; icon: string }> = {
-  vivint: { name: 'Vivint', icon: '🏠' },
   rtsp: { name: 'RTSP / Stream URL', icon: '🔗' },
   onvif: { name: 'ONVIF', icon: '🛰️' },
   bridge: { name: 'Stream Bridge', icon: '🔀' }
@@ -85,7 +84,7 @@ export function SourcesSettings(): React.JSX.Element {
                 {s.detail && <div className="source-detail">{s.detail}</div>}
               </div>
               <div className="source-actions">
-                {s.providerId === 'vivint' && <Button className="small" primary={s.status === 'expired' || s.status === 'expiring'} disabled={busyId === s.instanceId}
+                {canRenew(s) && <Button className="small" primary={s.status === 'expired' || s.status === 'expiring'} disabled={busyId === s.instanceId}
                   onClick={() => app.go({ name: 'renew', instanceId: s.instanceId, label: s.label, step: 'login', message: '', returnTo: 'settings' })}>Renew</Button>}
                 <Button className="small danger" disabled={busyId === s.instanceId} onClick={() => setRemoving(s)}>{busyId === s.instanceId ? 'Removing…' : 'Remove'}</Button>
               </div>
@@ -105,19 +104,18 @@ export function SourcesSettings(): React.JSX.Element {
   </>
 }
 
-type BuiltInKind = 'rtsp' | 'onvif' | 'bridge' | 'vivint'
+type BuiltInKind = 'rtsp' | 'onvif' | 'bridge'
 const PICKER: { id: BuiltInKind; icon: string; title: string; sub: string }[] = [
   { id: 'rtsp', icon: '🔗', title: 'RTSP / Stream URL', sub: 'Any IP camera, NVR or bridge by its stream address.' },
   { id: 'onvif', icon: '🛰️', title: 'ONVIF Auto-Discovery', sub: 'Find compatible cameras on your local network.' },
-  { id: 'bridge', icon: '🔀', title: 'Stream Bridge', sub: 'Import every camera from go2rtc, Frigate or Home Assistant.' },
-  { id: 'vivint', icon: '🏠', title: 'Vivint', sub: 'Sign in with your Vivint email and password.' }
+  { id: 'bridge', icon: '🔀', title: 'Stream Bridge', sub: 'Import every camera from go2rtc, Frigate or Home Assistant.' }
 ]
 const pluginKind = (id: string): string => `plugin:${id}`
 const BUILT_IN_IDS = new Set<string>(PICKER.map(p => p.id))
 
 function AddSource(props: { plugins: InstalledPluginInfo[] }): React.JSX.Element {
   const [kind, setKind] = useState<string | null>(null)
-  // Built-in ids already have a card; a plugin sharing one (e.g. `vivint`) just badges it instead of duplicating.
+  // Built-in ids already have a card; a plugin sharing one just badges it instead of duplicating.
   const external = props.plugins.filter(p => p.status === 'running' && !BUILT_IN_IDS.has(p.id))
   const pluginBacked = new Set(props.plugins.filter(p => BUILT_IN_IDS.has(p.id)).map(p => p.id))
   const cards = [
@@ -145,14 +143,13 @@ function AddSource(props: { plugins: InstalledPluginInfo[] }): React.JSX.Element
       {kind === 'rtsp' && <RtspForm key="rtsp" onDone={done} />}
       {kind === 'onvif' && <OnvifForm key="onvif" onDone={done} />}
       {kind === 'bridge' && <BridgeForm key="bridge" onDone={done} />}
-      {kind === 'vivint' && <VivintForm key="vivint" onDone={done} />}
       {activePlugin && <PluginForm key={activePlugin.id} plugin={activePlugin} onDone={done} />}
     </SettingsCard>
   )
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const fieldInvalid = (f: PluginSetupField, raw: string): string => {
+export const fieldInvalid = (f: PluginSetupField, raw: string): string => {
   const v = raw.trim()
   if (!v) return f.required ? 'required' : ''
   if (f.type === 'email' && !EMAIL_RE.test(v)) return 'Enter a valid email address.'
@@ -160,7 +157,7 @@ const fieldInvalid = (f: PluginSetupField, raw: string): string => {
   if (f.type === 'number' && !Number.isFinite(Number(v))) return 'Enter a number.'
   return ''
 }
-const isSecret = (f: PluginSetupField): boolean => f.type === 'password' || !!f.secret
+export const isSecret = (f: PluginSetupField): boolean => f.type === 'password' || !!f.secret
 
 /** Native sign-in form generated from a connector plugin's declarative `setupSchema`, with the shared 2-step verify flow. */
 function PluginForm(props: { plugin: InstalledPluginInfo; onDone: () => void }): React.JSX.Element {
@@ -307,7 +304,7 @@ function PluginsCard(props: { plugins: InstalledPluginInfo[]; loaded: boolean; o
     <SettingsCard icon={PLUGIN_ICON} title="Connector plugins"
       description={count ? `${plural(count, 'plugin')} installed · ${props.plugins.filter(p => p.status === 'running').length} running` : 'Add support for more camera brands with community connectors.'}>
       {props.loaded && count === 0 && <div className="onvif-empty">
-        No external plugins installed. Built-in RTSP, ONVIF, Stream Bridge, and Vivint are ready above — install additional brand connectors via .zip, folder, or HTTPS release URL.
+        No external plugins installed. Built-in RTSP, ONVIF, and Stream Bridge (go2rtc / Frigate / Home Assistant) are ready above — install additional connector plugins via .zip, folder, or HTTPS release URL.
       </div>}
       {count > 0 && <div className="source-list">
         {props.plugins.map(p => {
@@ -732,80 +729,5 @@ function BridgeForm(props: { onDone: () => void }): React.JSX.Element {
       </div>
       <Hint>Every camera on the bridge is added in one step and stays in sync. {ha ? 'The access token' : 'Passwords'} are encrypted on this PC with Windows DPAPI and never leave it.</Hint>
     </div>
-  )
-}
-
-function VivintForm(props: { onDone: () => void }): React.JSX.Element {
-  const app = useApp()
-  const [step, setStep] = useState<'login' | 'mfa'>('login')
-  const [label, setLabel] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [code, setCode] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [status, setStatus] = useState('')
-  // Leaving Settings mid-sign-in must not keep a pending Vivint login alive.
-  const stepRef = useRef(step)
-  stepRef.current = step
-  useEffect(() => () => { if (stepRef.current === 'mfa') void api.cancelSourceAuth() }, [])
-
-  // Unmounting while on the MFA step cancels the pending login (see effect above).
-  const cancel = (): void => props.onDone()
-  const canSubmit = !busy && (step === 'login' ? !!email.trim() && !!password : /^[0-9]{4,10}$/.test(code.trim()))
-  const submit = async (): Promise<void> => {
-    if (!canSubmit) return
-    setBusy(true); setStatus('Connecting to Vivint…')
-    try {
-      const result = step === 'login' ? await api.vivintLogin(email.trim(), password, label.trim() || undefined) : await api.vivintVerify(code.trim())
-      setPassword(''); setCode('')
-      if (result.status === 'mfa_required') { setBusy(false); setStep('mfa'); setStatus(result.prompt || 'Enter the code from your latest Vivint message.'); return }
-      app.setAllCameras(result.cameras)
-      void app.refreshSources()
-      const added = result.cameras.length
-      app.setStatus(`${result.source.label} connected${added ? ` · ${added} camera${added === 1 ? '' : 's'} available` : ''}.`)
-      app.toast(`✓ ${result.source.label} connected.`)
-      stepRef.current = 'login' // signed in — nothing left to cancel on unmount
-      props.onDone()
-    } catch (e) {
-      setPassword(''); setCode(''); setBusy(false)
-      setStatus(message(e))
-      if (step === 'mfa') setStep('login')
-    }
-  }
-
-  return (
-      <div className="source-form" onKeyDown={e => { if (e.key === 'Enter') void submit(); if (e.key === 'Escape') { e.stopPropagation(); cancel() } }}>
-        <div className="source-steps" aria-hidden="true">
-          <span className={step === 'login' ? 'on' : 'done'}>1 · Sign in</span>
-          <span className={step === 'mfa' ? 'on' : ''}>2 · Verify</span>
-        </div>
-        <div className="status" role="status">{status || (step === 'mfa' ? 'Vivint sent a verification code to your phone or email.' : 'Add more than one Vivint account if you have several homes.')}</div>
-        {busy && <Progress />}
-        {step === 'login' ? <>
-          <label className="source-field">
-            <span>Name <em>(optional)</em></span>
-            <input className="field" placeholder="Home Vivint" maxLength={40} spellCheck={false} value={label} disabled={busy} autoFocus onChange={e => setLabel(e.target.value)} />
-          </label>
-          <label className="source-field">
-            <span>Vivint email</span>
-            <input className="field" type="email" placeholder="you@example.com" autoComplete="off" spellCheck={false} value={email} disabled={busy} onChange={e => setEmail(e.target.value)} />
-          </label>
-          <label className="source-field">
-            <span>Vivint password</span>
-            <input className="field" type="password" placeholder="Password" autoComplete="off" value={password} disabled={busy} onChange={e => setPassword(e.target.value)} />
-          </label>
-        </> : (
-          <label className="source-field">
-            <span>Verification code</span>
-            <input className="field code" inputMode="numeric" placeholder="123456" maxLength={10} value={code} disabled={busy} autoFocus autoComplete="one-time-code"
-              onChange={e => setCode(e.target.value.replace(/[^0-9]/g, ''))} />
-          </label>
-        )}
-        <div className="action-row">
-          <Button primary disabled={!canSubmit} onClick={() => void submit()}>{busy ? 'Connecting…' : step === 'mfa' ? 'Verify & connect' : 'Connect Vivint  ›'}</Button>
-          <Button disabled={busy && step === 'login'} onClick={cancel}>Cancel</Button>
-        </div>
-        <Hint>Your Vivint password is used once to sign in and is never saved. The sign-in lasts 30 days and can be renewed here.</Hint>
-      </div>
   )
 }

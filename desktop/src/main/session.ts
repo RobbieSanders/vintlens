@@ -3,10 +3,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { thumbnailUrl, trusted } from './core/eventClip'
-import { validId } from './core/historyClipApi'
-import { makeCameraKey, type Camera } from './core/provider'
-import type { History, Overview } from './core/vivint'
+import { makeCameraKey, type Camera, type History, type Overview } from './core/provider'
 import type { HistoryView, OverviewView } from '../shared/types'
 
 export class AppSession {
@@ -44,7 +41,7 @@ export class AppSession {
 
   static eventCameraKey(event: History): string {
     if (event.cameraKey) return event.cameraKey
-    if (event.sourceId) return makeCameraKey('vivint', event.sourceId, `${event.panel}:${event.device}`)
+    if (event.sourceId) return makeCameraKey('plugin', event.sourceId, `${event.panel}:${event.device}`)
     return `${event.panel}:${event.device}`
   }
 
@@ -61,6 +58,8 @@ export class AppSession {
       const system = event.kind.startsWith('System ')
       const camKey = AppSession.eventCameraKey(event)
       const target = this.camera(camKey)
+      const playable = !!target && !system && (event.playable ?? (!!event.clip || !!event.historyId))
+      const hasThumbnail = !!target && !system && (event.hasThumbnail ?? !!event.thumbnail)
       return {
         id,
         kind: event.kind,
@@ -72,12 +71,12 @@ export class AppSession {
         panel: event.panel,
         device: event.device,
         system,
-        playable: !!target && !system && (trusted(event.clip) !== null || validId(event.historyId)),
-        hasThumbnail: !!target && !system && thumbnailUrl(event.storageProvider, event.thumbnail) !== null
+        playable,
+        hasThumbnail
       }
     })
     if (value.historyAvailable && sessionMarker) this.pruneThumbs(value.events, sessionMarker)
-    const signature = JSON.stringify([value.historyAvailable, value.stats.report(), value.events.map(e => [e.sourceId ?? '', e.time, e.kind, e.camera])])
+    const signature = JSON.stringify([value.historyAvailable, value.report ?? '', value.events.map(e => [e.sourceId ?? '', e.time, e.kind, e.camera])])
     return { arm: value.arm, dvr: value.dvr, historyAvailable: value.historyAvailable, events, signature }
   }
 
@@ -141,7 +140,6 @@ export class AppSession {
     if (old) this.thumbBytes -= old.length
     this.thumbs.set(key, data)
     this.thumbBytes += data.length
-    // Bounded in-memory cache (~12 MB of encoded images, at most 128 entries).
     while ((this.thumbBytes > 12 * 1024 * 1024 || this.thumbs.size > 128) && this.thumbs.size) {
       const [first, value] = this.thumbs.entries().next().value as [string, string]
       this.thumbs.delete(first)

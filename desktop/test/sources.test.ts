@@ -11,9 +11,10 @@ import {
   type Camera,
   type CameraProvider,
   type ConnectResult,
+  type History,
+  type Overview,
   type SecretStore
 } from '../src/main/core/provider'
-import { EventStats, type History, type Overview } from '../src/main/core/vivint'
 import { AppSession } from '../src/main/session'
 import { SourceManager } from '../src/main/sources'
 import { Store } from '../src/main/store'
@@ -192,7 +193,7 @@ describe('Phase 2 AppSession & AlertPreferences capability / namespaced matching
     }
     const evHome: History = { ...evWork, sourceId: 'home', sourceName: 'Home Vivint', cameraKey: 'vivint:home:12:34' }
 
-    const ov: Overview = { arm: 'Armed Stay', dvr: false, historyAvailable: true, events: [evWork, evHome], stats: new EventStats() }
+    const ov: Overview = { arm: 'Armed Stay', dvr: false, historyAvailable: true, events: [evWork, evHome] }
     const view = session.overview(ov, 'session-1')
 
     expect(view.events).toHaveLength(2)

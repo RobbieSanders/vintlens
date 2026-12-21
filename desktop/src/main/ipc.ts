@@ -11,9 +11,6 @@ import type { AlertExtras, AlertPreferences } from './alertPrefs'
 import type { AlertService } from './alertService'
 import { cameraKey, panel } from './core/alertLogic'
 import { SafeError, safe } from './core/errors'
-import { safeError, thumbnailUrl } from './core/eventClip'
-import { validId } from './core/historyClipApi'
-import { trusted } from './core/eventClip'
 import { selectStream } from './core/provider'
 import type { LiveStreamHub } from './media/liveStreams'
 import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatus } from './media/ffmpeg'
@@ -134,29 +131,6 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireView()
     return sources.listSummaries()
   })
-  handle('sources:vivint-login', (_e, email: unknown, password: unknown, label?: unknown) => {
-    access.requireSettings()
-    const u = str(email, 320).trim(), p = str(password, 1024)
-    const cleanLabel = typeof label === 'string' ? str(label, 64).trim() : ''
-    if (!u || !p) throw new SafeError('Enter your email and password.')
-    return sources.vivintLogin(u, p, cleanLabel || 'Vivint')
-  })
-  handle('sources:vivint-verify', (_e, code: unknown) => {
-    access.requireSettings()
-    return sources.vivintVerify(str(code, 16).trim())
-  })
-  handle('sources:vivint-renew-login', (_e, instanceId: unknown, email: unknown, password: unknown) => {
-    access.requireView()
-    const id = str(instanceId, 128).trim()
-    const u = str(email, 320).trim(), p = str(password, 1024)
-    if (!id) throw new SafeError('Select a source to renew.')
-    if (!u || !p) throw new SafeError('Enter your email and password.')
-    return sources.vivintRenewLogin(id, u, p)
-  })
-  handle('sources:vivint-renew-verify', (_e, instanceId: unknown, code: unknown) => {
-    access.requireView()
-    return sources.vivintRenewVerify(str(instanceId, 128).trim(), str(code, 16).trim())
-  })
   handle('sources:cancel-auth', () => sources.cancelAuth())
   handle('sources:remove', (_e, instanceId: unknown) => {
     access.requireSettings()
@@ -221,6 +195,20 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('sources:plugin-verify', (_e, pluginId: unknown, code: unknown) => {
     access.requireSettings()
     return sources.verifyPluginSource(str(pluginId, 64).trim().toLowerCase(), str(code, 32).trim())
+  })
+  handle('sources:plugin-renew', (_e, instanceId: unknown, rawConfig: unknown) => {
+    access.requireView()
+    const id = str(instanceId, 128).trim()
+    if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) throw new SafeError('Invalid renewal settings.')
+    const config: Record<string, string> = {}
+    for (const [k, v] of Object.entries(rawConfig as Record<string, unknown>).slice(0, 32)) {
+      if (typeof v === 'string') config[str(k, 64)] = str(v, 2048)
+    }
+    return sources.renewPluginSource(id, config)
+  })
+  handle('sources:plugin-renew-verify', (_e, instanceId: unknown, code: unknown) => {
+    access.requireView()
+    return sources.renewVerifyPluginSource(str(instanceId, 128).trim(), str(code, 32).trim())
   })
   const parseBridgeKind = (v: unknown): 'go2rtc' | 'frigate' | 'homeassistant' => {
     if (v === 'go2rtc' || v === 'frigate' || v === 'homeassistant') return v
@@ -530,8 +518,8 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!stream) throw new SafeError('No compatible camera stream')
     for (const [id, entry] of recorders) if (entry.owner === event.sender.id) { entry.recorder.close(); media.unregisterDir(entry.token); recorders.delete(id) }
     let recorder: TimeShiftRecorder
-    // Vivint cameras allow one stream at a time per camera: the page's live connection (and any
-    // warm connection to this camera) must be fully closed before the recorder connects.
+    // Some single-session IP cameras allow one stream at a time per camera: the page's live
+    // connection (and any warm connection to this camera) must close before the recorder connects.
     await live.releaseCamera(camera.key, event.sender.id)
     access.requireView()
     try {
@@ -563,10 +551,10 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   const bufferMinutes = (): number => { const v = stores.security.num('dvrRetentionMinutes', 5); return [5, 10, 15, 30, 60].includes(v) ? v : 5 }
 
-  // ---- History, thumbnails and recordings ----
+  // ---- History, thumbnails and recordings (provider-agnostic) ----
   handle('history:overview', async () => {
     access.requireView()
-    if (!sources.activeVivintSourceIds().length) return { arm: 'Unknown', dvr: false, historyAvailable: false, events: [], signature: 'no-sources' }
+    if (!sources.activeHistorySources().length) return { arm: 'Unknown', dvr: false, historyAvailable: false, events: [], signature: 'no-sources' }
     const value = await sources.fetchAllOverviews(options.get('historyLocalTime', false))
     return session.overview(value, vault.sessionMarker())
   })
@@ -576,7 +564,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const request = ++thumbnailRequest
     const sessionMarker = vault.sessionMarker()
     const active = (): boolean => request === thumbnailRequest && sessionMarker !== '' && sessionMarker === vault.sessionMarker() && access.canView()
-    const events = ids.slice(0, 8).map(id => [id, session.event(String(id))] as const).filter(([, e]) => e && thumbnailUrl(e.storageProvider, e.thumbnail))
+    const events = ids.slice(0, 8).map(id => [id, session.event(String(id))] as const).filter(([, e]) => !!e && (e.hasThumbnail ?? !!e.thumbnail))
     if (!events.length) return {}
     const out: Record<string, string> = {}
     const missing: (readonly [unknown, NonNullable<(typeof events)[number][1]>])[] = []
@@ -586,27 +574,12 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
       else missing.push([id, e!])
     }
     if (!missing.length) return active() ? out : {}
-    const bySource = new Map<string, (readonly [unknown, NonNullable<(typeof events)[number][1]>])[]>()
-    for (const entry of missing) {
-      const sid = entry[1].sourceId ?? ''
-      const list = bySource.get(sid) ?? []
-      list.push(entry)
-      bySource.set(sid, list)
-    }
-    await Promise.all([...bySource.entries()].map(async ([sid, group]) => {
-      let allowed: Set<string>
+    await Promise.all(missing.map(async ([id, e]) => {
+      if (!active()) return
       try {
-        allowed = await vault.use(c => c.recordingCamerasAllowed(group.map(([, e]) => e)), sid || undefined)
-      } catch {
-        return
-      }
-      await Promise.all(group.map(async ([id, e]) => {
-        if (!active() || !allowed.has(`${e.panel}:${e.device}`)) return
-        try {
-          const data = await Recordings.thumbnail(e, active, true)
-          if (active()) { session.storeThumb(e, sessionMarker, data); out[String(id)] = data }
-        } catch { /* thumbnail is optional */ }
-      }))
+        const data = await sources.fetchEventThumbnail(e)
+        if (data && active()) { session.storeThumb(e, sessionMarker, data); out[String(id)] = data }
+      } catch { /* thumbnail is optional */ }
     }))
     return active() ? out : {}
   })
@@ -614,7 +587,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireView()
     const event = session.event(str(id, 64))
     if (!event) throw new SafeError('Recording unavailable')
-    if (trusted(event.clip) === null && !validId(event.historyId)) throw new SafeError('No supported recording reference')
+    if (event.playable === false && !event.clip && !event.historyId) throw new SafeError('No supported recording reference')
     return event
   }
   handle('history:stream', async (event, id: unknown) => {
@@ -623,15 +596,15 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const d = stores.diagnostics
     const timings: string[] = []
     try {
-      const url = await Recordings.link(vault, history, () => request === clipRequest && access.canView(),
+      const url = await Recordings.link(sources, () => vault.sessionMarker(), history, () => request === clipRequest && access.canView(),
         label => { d.set('clipRequestState', label); event.sender.send('clip:status', label) },
         line => { timings.push(line); d.set('clipTiming', timings.join('\n')) })
       if (request !== clipRequest || !access.canView()) throw new Error('Playback canceled')
       const token = media.registerRemote(url, event.sender.id)
       return { url: media.remoteUrl(token), token, timings: timings.join('\n') }
     } catch (e) {
-      d.set('clipRequestState', safeError(e))
-      throw new SafeError(safeError(e))
+      d.set('clipRequestState', Recordings.safeClipError(e))
+      throw new SafeError(Recordings.safeClipError(e))
     }
   })
   handle('history:download', async (event, id: unknown) => {
@@ -641,7 +614,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const timings: string[] = []
     const began = performance.now()
     try {
-      const file = await Recordings.load(vault, history, join(deps.cacheRoot, 'event-clips'), () => request === clipRequest && access.canView(),
+      const file = await Recordings.load(sources, () => vault.sessionMarker(), history, join(deps.cacheRoot, 'event-clips'), () => request === clipRequest && access.canView(),
         label => { d.set('clipRequestState', label); event.sender.send('clip:status', label) },
         line => { timings.push(line); d.set('clipTiming', timings.join('\n')) })
       if (request !== clipRequest || !access.canView()) { rmSync(file, { force: true }); throw new Error('Playback canceled') }
@@ -650,13 +623,13 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
       files.set(token, { path: file, temporary: true })
       return { url: media.fileUrl(token), token }
     } catch (e) {
-      d.set('clipRequestState', safeError(e))
-      throw new SafeError(safeError(e))
+      d.set('clipRequestState', Recordings.safeClipError(e))
+      throw new SafeError(Recordings.safeClipError(e))
     }
   })
   handle('history:save-clip', async (event, id: unknown, token: unknown) => {
     const history = clipEvent(id)
-    const folder = join(app.getPath('videos'), 'VintLens')
+    const folder = join(app.getPath('videos'), 'ArgusView')
     mkdirSync(folder, { recursive: true })
     const win = BrowserWindow.fromWebContents(event.sender)
     const label = safeName(`${history.camera} ${history.kind}`)
@@ -671,11 +644,11 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     }
     let temp: string | null = null
     try {
-      temp = await Recordings.load(vault, history, join(deps.cacheRoot, 'event-clips'), () => access.canView(), () => {}, () => {})
+      temp = await Recordings.load(sources, () => vault.sessionMarker(), history, join(deps.cacheRoot, 'event-clips'), () => access.canView(), () => {}, () => {})
       copyFileSync(temp, result.filePath)
       return basename(result.filePath)
     } catch (e) {
-      throw new SafeError(safeError(e))
+      throw new SafeError(Recordings.safeClipError(e))
     } finally {
       if (temp) rmSync(temp, { force: true })
     }
@@ -901,7 +874,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const camera = session.camera(str(cameraKey, 128))
     const stream = camera && selectStream(camera.streams, false)
     if (!camera || !stream) throw new SafeError('Camera unavailable.')
-    // Release any lingering/warm connection so single-session Vivint cameras accept the frame grab.
+    // Release any lingering/warm connection so single-session IP cameras accept the frame grab.
     await live.releaseCamera(camera.key, -1)
     const pixels = await grabCameraFrame(stream)
     return pixels ? { width: FRAME_WIDTH, height: FRAME_HEIGHT, pixels } : null
@@ -915,13 +888,18 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('diag:report', async (_e, kind: unknown) => {
     access.requireSettings()
     const localTime = options.get('historyLocalTime', false)
+    const active = sources.activeHistorySources()
+    if (!active.length) return 'No cloud history plugin sources connected. Local RTSP, ONVIF, and Bridge cameras use local TimeShift DVR and Local AI archive.'
+    const ov = await sources.fetchAllOverviews(localTime)
     switch (kind) {
-      case 'recording-health': return vault.use(c => c.recordingDiagnostics())
-      case 'event-capability': return (await vault.use(c => c.overview(localTime))).stats.recordingFields.report()
-      case 'retrieval': return (await vault.use(c => c.overview(localTime))).stats.recordingFields.retrievalReport()
-      case 'smart-drive': return (await vault.use(c => c.overview(localTime))).dvr
-        ? 'Smart Drive service found. Secure recorded playback still requires implementation.'
-        : 'No compatible Smart Drive service reported by Vivint. Live video is available.'
+      case 'recording-health':
+      case 'event-capability':
+      case 'retrieval':
+        return ov.report || `Cloud history sources: ${active.length} · events: ${ov.events.length}`
+      case 'smart-drive':
+        return ov.dvr
+          ? 'External cloud DVR service reported by connected plugin.'
+          : 'No external cloud DVR service reported. Live video and local TimeShift DVR are available.'
       default: throw new SafeError('Invalid request.')
     }
   })

@@ -58,7 +58,7 @@ export interface AppContext {
   showSingle(camera: CameraView, hd: boolean, returnTo: 'grid' | 'list' | 'exit', fullscreen?: boolean): void
   leaveSingle(returnTo: 'grid' | 'list' | 'exit'): void
   transcode: boolean
-  /** Every saved camera source (Vivint accounts and, later, RTSP/ONVIF). */
+  /** Every saved camera source (RTSP, ONVIF, stream bridges and connector plugins). */
   sources: SourceSummary[]
   setSources(sources: SourceSummary[]): void
   refreshSources(): Promise<void>

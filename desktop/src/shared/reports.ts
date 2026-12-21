@@ -41,9 +41,9 @@ export function notificationReport(d: DiagnosticsSnapshot): string {
     + `\nLast real-time signal: ${display(n(d, 'realtimeLast'))}\nReal-time decision: ${v(d, 'realtimeDecision', 'None')}`
     + `\n\nTIMING\nLast delivered source: ${v(d, 'eventSource', 'None')}\nEvent-to-notification latency: ${v(d, 'eventLatency', 'None')}\n${v(d, 'eventTiming', 'No real event timing yet')}`
     + `\nLast history request duration: ${n(d, 'lastRequestMs')} ms\nRetry backoff: ${v(d, 'retryDelay', 'None')}\nLast real preview source: ${v(d, 'previewSource', 'None')}`
-    + `\nQuiet hours currently: ${d.quietNow ? 'Active' : 'Inactive'}\nTimezone-free timestamps: ${d.historyLocalTime ? 'Computer local time' : 'UTC'} (assumption; compare latest received time with Vivint).`
+    + `\nQuiet hours currently: ${d.quietNow ? 'Active' : 'Inactive'}\nTimezone-free timestamps: ${d.historyLocalTime ? 'Computer local time' : 'UTC'}.`
     + `\nNormal polling: ${d.pollSeconds} seconds after the previous check completes, while the computer is unlocked. Failed requests back off.`
-    + '\nCounts are from the existing panel history endpoint, not all Vivint recordings. No raw event data or account details are stored.'
+    + '\nCounts are from connected cloud history plugins. No raw event data or account details are stored.'
 }
 
 export function clipReport(d: DiagnosticsSnapshot): string {

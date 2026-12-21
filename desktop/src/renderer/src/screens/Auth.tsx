@@ -72,7 +72,7 @@ export function SetupPin(props: { first: string | null; message: string }): Reac
         ? <Button disabled={busy} onClick={() => app.go({ name: 'setupPin', first: null, message: '' })}>Back</Button>
         : <Button disabled={busy} onClick={() => void api.hide()}>Exit</Button>}
       <div className="hint setup-note">
-        This PIN protects camera access on this PC only — it isn’t tied to any camera account. Next, you can add camera sources like Vivint from Settings.
+        This PIN protects camera access on this PC only — it isn’t tied to any camera account. Next, you can add camera sources — RTSP, ONVIF, stream bridges or connector plugins — from Settings.
       </div>
     </AuthShell>
   )
@@ -95,7 +95,7 @@ export function PinScreen(props: { message: string }): React.JSX.Element {
         back={<Button disabled={busy} onClick={() => setConfirm(true)}>Reset app / Forgot PIN</Button>}
         extra={<Button disabled={busy} onClick={() => void api.hide()}>Exit</Button>} />
       {confirm && <ConfirmDialog title="Reset ArgusView on this PC?" confirm="Reset app"
-        message="This clears your local PIN and removes every saved camera source from this PC. You’ll create a new PIN and can add your camera sources again. Your Vivint and other camera accounts aren’t changed."
+        message="This clears your local PIN and removes every saved camera source from this PC. You’ll create a new PIN and can add your camera sources again. Your cameras and camera accounts themselves aren’t changed."
         onClose={() => setConfirm(false)}
         onConfirm={() => {
           setConfirm(false)

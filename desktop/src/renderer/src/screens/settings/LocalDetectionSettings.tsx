@@ -189,7 +189,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     <SettingsCard tone="hero" icon="✨" title={enabled ? 'Smart detection is on' : 'Smart detection is off'}
       description="ArgusView watches your cameras right here on this computer and can tell people, vehicles and animals apart from shadows, bugs and swaying trees. Nothing is uploaded anywhere.">
       <Toggle label="Use smart detection" checked={enabled} onChange={v => kit.set('alerts', 'localDetectionEnabled', v)}
-        description={enabled ? 'On — you’ll get fast alerts for the cameras you choose below.' : 'Off — you’ll only get the alerts the Vivint app sends.'} />
+        description={enabled ? 'On — you’ll get fast alerts for the cameras you choose below.' : 'Off — you’ll only get the alerts your camera sources send.'} />
       {enabled && (
         <div className="status-chips">
           <span className="status-chip good">🎯 {hardware ? QUALITY_NAME[effectiveModel] : 'Checking your computer…'}</span>
@@ -197,7 +197,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <span className="status-chip">📷 {watching} of {ordered.length} camera{ordered.length === 1 ? '' : 's'} watched</span>
         </div>
       )}
-      <Hint>These settings only affect ArgusView. They don’t change anything in your Vivint app.</Hint>
+      <Hint>These settings only affect ArgusView. They don’t change anything on your cameras or in their own apps.</Hint>
     </SettingsCard>
 
     {enabled && (
@@ -215,7 +215,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
                   {cam.name}
                   {badge && <span className={`ai-status-pill ${badge.tone}`} title={badge.detail || undefined}>{badge.text}</span>}
                 </div>
-                <div className="manage-meta">{multiSource && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}{active ? cameraSummary(cam.key) : 'Not watched · you’ll still get Vivint’s own alerts'}</div>
+                <div className="manage-meta">{multiSource && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}{active ? cameraSummary(cam.key) : 'Not watched · you’ll still get its source’s own alerts'}</div>
               </div>
               <div className="manage-actions" onClick={e => e.stopPropagation()}>
                 {snoozed && <Button className="small" onClick={() => { void api.snoozeCamera(cam.key, 0).then(app.setPrefs) }}>Unsnooze</Button>}
@@ -403,7 +403,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && (
       <SettingsCard icon="🔔" title="Alerts & schedule" description="How smart detection alerts look, and when it takes a break.">
-        <SettingRow icon="🪟" title="Popup shows" subtitle="Shared with Vivint alerts. Change it under Alert popups."
+        <SettingRow icon="🪟" title="Popup shows" subtitle="Shared with camera source alerts. Change it under Alert popups."
           value={previewLabel(previewMode(a))}
           onClick={() => app.setSettingsCategory('Popups')} />
         <Toggle icon="⏸️" label="Pause every day at set times" checked={bool(a, 'localQuietEnabled', false)} onChange={v => kit.set('alerts', 'localQuietEnabled', v)}
@@ -447,7 +447,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     {motionTest && currentCam && <MotionTest cameraKey={currentCam.key} camera={currentCam.name} zoneRaw={zoneFor(currentCam.key)} onClose={() => setMotionTest(false)} />}
     {engine && <EngineDiagnostics onClose={() => setEngine(false)} />}
     {clearArchive && <ConfirmDialog title="Delete all saved clips?" confirm="Delete clips"
-      message="This deletes every smart detection photo and clip saved on this computer. Your Vivint cloud history isn’t affected."
+      message="This deletes every smart detection photo and clip saved on this computer. Cloud history from your camera sources isn’t affected."
       onClose={() => setClearArchive(false)}
       onConfirm={() => { setClearArchive(false); void api.clearLocalEvents().then(() => app.setStatus('All saved clips deleted.'), e => app.setStatus(message(e))) }} />}
   </>

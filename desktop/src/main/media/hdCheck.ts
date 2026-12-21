@@ -1,6 +1,6 @@
 // Background HD check: finds out, without anyone pressing HD, whether a camera's HD stream
-// plays in the normal player, needs TV-style playback, or does not work at all. Vivint cameras
-// allow one stream at a time, so a check runs only for a camera that has no open connection,
+// plays in the normal player, needs TV-style playback, or does not work at all. Single-session
+// cameras allow one stream at a time, so a check runs only for a camera with no open connection,
 // one camera at a time, and stops immediately when that camera is wanted.
 import type { Stream } from '../core/provider'
 import { FfmpegProcess, isFormatError, markLongProbe, rtspInput, type HdStatus } from './ffmpeg'

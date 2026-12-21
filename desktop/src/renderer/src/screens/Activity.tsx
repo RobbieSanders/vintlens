@@ -9,7 +9,7 @@ import { bool, cameraForEvent, display, eventTime, hasMultipleSources, hourMinut
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
 import { addMaskedBox } from '../../../shared/zones'
 
-const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'vivint' as 'vivint' | 'local' }
+const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud' as 'cloud' | 'local' }
 const TYPES = ['All events', 'Doorbell pressed', 'Person lingering', 'Person seen', 'Vehicle seen', 'Animal seen', 'Motion detected', 'System events']
 const DATES = ['All recent', 'Today', 'Last 24 hours']
 
@@ -126,7 +126,7 @@ export function Activity(): React.JSX.Element {
 
   const visibleIdsKey = visible.filter(e => e.hasThumbnail).map(e => e.id).join(',')
   useEffect(() => {
-    if (filters.tab !== 'vivint' || !thumbsEnabled || !pageRef.current) return
+    if (filters.tab !== 'cloud' || !thumbsEnabled || !pageRef.current) return
     inView.current.clear()
     const rows = pageRef.current.querySelectorAll<HTMLElement>('[data-thumb-id]')
     if (!rows.length) return
@@ -208,13 +208,13 @@ export function Activity(): React.JSX.Element {
         return
       }
       if (e.key === 'Escape') { app.go({ name: 'grid' }); return }
-      const count = filters.tab === 'vivint' ? visible.length : visibleLocal.length
+      const count = filters.tab === 'cloud' ? visible.length : visibleLocal.length
       if (!count) return
       if (e.key === 'ArrowDown') { e.preventDefault(); setFocusIdx(i => Math.min(count - 1, i + 1)) }
       else if (e.key === 'ArrowUp') { e.preventDefault(); setFocusIdx(i => Math.max(0, i - 1)) }
       else if (e.key === 'Enter' && focusIdx >= 0 && focusIdx < count) {
         e.preventDefault()
-        if (filters.tab === 'vivint') {
+        if (filters.tab === 'cloud') {
           const ev = visible[focusIdx]
           if (ev?.playable) app.go({ name: 'event', event: ev, download: false })
         } else {
@@ -236,7 +236,7 @@ export function Activity(): React.JSX.Element {
 
   // Daily summary filter chips for Today's events.
   const todayStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() })()
-  const todaySource = filters.tab === 'vivint' ? (overview?.events ?? []) : localItems
+  const todaySource = filters.tab === 'cloud' ? (overview?.events ?? []) : localItems
   const todayCounts = {
     doorbell: todaySource.filter(e => e.time >= todayStart && e.kind === 'Doorbell pressed').length,
     person: todaySource.filter(e => e.time >= todayStart && (e.kind === 'Person seen' || e.kind === 'Person lingering')).length,
@@ -256,10 +256,10 @@ export function Activity(): React.JSX.Element {
     <div className="page scroll" ref={pageRef}>
       <Heading title="Recent activity" status={error || app.status || summary} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }), onMouseEnter: app.prewarmDashboard }} />
       <div className="cam-tabs" role="tablist" aria-label="Activity source">
-        <button type="button" role="tab" aria-selected={filters.tab === 'vivint'}
-          className={`cam-tab${filters.tab === 'vivint' ? ' active' : ''}`}
-          onClick={() => { filters.tab = 'vivint'; setFocusIdx(-1); setFilterTick(t => t + 1) }}>
-          Vivint history ({overview?.events.length ?? 0})
+        <button type="button" role="tab" aria-selected={filters.tab === 'cloud'}
+          className={`cam-tab${filters.tab === 'cloud' ? ' active' : ''}`}
+          onClick={() => { filters.tab = 'cloud'; setFocusIdx(-1); setFilterTick(t => t + 1) }}>
+          Cloud history ({overview?.events.length ?? 0})
         </button>
         <button type="button" role="tab" aria-selected={filters.tab === 'local'}
           className={`cam-tab${filters.tab === 'local' ? ' active' : ''}`}
@@ -312,7 +312,7 @@ export function Activity(): React.JSX.Element {
         <Button onClick={() => app.go({ name: 'grid' })} onMouseEnter={app.prewarmDashboard}>Back to cameras</Button>
       </div>
 
-      {filters.tab === 'vivint' ? <>
+      {filters.tab === 'cloud' ? <>
         {overview && <div className="hint">Select an event to play its recording (or use ↑/↓ and Enter)</div>}
         {overview && !overview.historyAvailable && <div className="hint">History unavailable for one or more panels. Refresh to try again.</div>}
         {overview && overview.historyAvailable && overview.events.length === 0 && <div className="hint">No recent recognized camera or alarm events.</div>}
@@ -424,8 +424,8 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
       if (!active) return
       const error = message(e)
       setFailed(true)
-      if (error === 'Clip gRPC: INVALID_ARGUMENT' || error === 'Clip gRPC: NOT_FOUND') {
-        setRetryable(false); setText('No compatible recording returned'); setStatus('Vivint rejected this event recording request. Other events may still work.')
+      if (/\b(INVALID_ARGUMENT|NOT_FOUND)\b/.test(error)) {
+        setRetryable(false); setText('No compatible recording returned'); setStatus('The camera source rejected this event recording request. Other events may still work.')
       } else if (error === 'No supported recording reference') {
         setRetryable(false); setText('No supported recording reference'); setStatus('This event does not provide a usable recording reference.')
       } else { setText('Recording unavailable'); setStatus(`${error}. Select Retry.`) }
@@ -635,7 +635,7 @@ export function Recordings(props: { from?: 'settings' }): React.JSX.Element {
   }
   return (
     <div className="page scroll">
-      <Heading title="Imported recordings" status={error || 'Play existing clips exported from the Vivint app. Not direct camera DVR access.'}
+      <Heading title="Imported recordings" status={error || 'Play existing clips exported from a camera app. Not direct camera DVR access.'}
         back={{ label: props.from === 'settings' ? 'Settings' : 'Activity', onClick: () => app.go(props.from === 'settings' ? { name: 'settings' } : { name: 'activity' }) }} />
       <div className="hint">Copy an exported MP4 into this folder:</div>
       <div className="hint" style={{ color: 'var(--accent)', userSelect: 'text' }}>{folder}</div>

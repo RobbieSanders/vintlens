@@ -15,3 +15,5 @@ desktop/resources/models/
 desktop/resources/*.png
 desktop/resources/*.ico
 desktop/*.tsbuildinfo
+plugins/*/node_modules/
+plugins/*/dist/

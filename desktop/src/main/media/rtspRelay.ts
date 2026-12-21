@@ -169,7 +169,7 @@ export class RtspRelay {
       let uri = m[2]
       if (uri.startsWith(proxyBase)) uri = cameraBase + uri.substring(proxyBase.length)
       else if (uri !== '*') {
-        // Cameras often describe themselves with a different address than the one Vivint
+        // Cameras often describe themselves with a different address than the one advertised in their stream URL.
         // returned (e.g. panel vs camera IP). The URI is only request text; it always goes
         // to the same camera connection, so any rtsp:// URI is forwarded unchanged.
         if (!/^rtsps?:\/\//i.test(uri)) return null

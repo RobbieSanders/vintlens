@@ -1,8 +1,7 @@
 // Encrypted local storage split into:
 // 1. AppLockVault  — 6-digit app PIN verifier, lockout counter, and local session ID (zero cloud dependencies).
 // 2. SourceVault   — encrypted multi-source account/credential storage with per-source SecretStore isolation.
-// 3. SessionVault  — Phase 1 compatibility facade bridging Vivint token operations to SourceVault while
-//                    delegating PIN/lock state to AppLockVault.
+// 3. SessionVault  — lightweight provider-agnostic wrapper pairing AppLockVault + SourceVault.
 // All secrets are encrypted with the OS credential store (Electron safeStorage → Windows DPAPI).
 import { pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,12 +9,10 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { SafeError } from './core/errors'
 import { Mutex } from './core/mutex'
-import { defaultCapabilities, makeCameraKey, type Camera, type SecretStore } from './core/provider'
+import type { SecretStore } from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
-import { VivintClient, type Camera as RawVivintCamera } from './core/vivint'
 
 const derive = promisify(pbkdf2)
-const CAMERA_CACHE_MS = 5 * 60000
 
 export interface SecretBox {
   available(): boolean
@@ -369,11 +366,9 @@ export class SourceVault {
   }
 }
 
-// ---- 3. SessionVault (Phase 1 compatibility facade for Vivint consumers) ----
+// ---- 3. SessionVault (provider-agnostic pairing of AppLockVault + SourceVault) ----
 
 export class SessionVault {
-  private readonly network = new Mutex()
-  private inventory: { session: string; sourceVersion: string; until: number; cameras: Camera[] } | null = null
   onSourceChanged: (() => void) | null = null
 
   constructor(
@@ -382,140 +377,27 @@ export class SessionVault {
     private readonly now: () => number = Date.now
   ) {}
 
-  private vivintSources(): SourceRecord[] {
-    return this.sources.byProvider('vivint').filter(s => s.enabled)
-  }
+  exists(): boolean { return this.appLock.exists() }
+  usable(): boolean { return this.appLock.usable() }
+  hasAnySource(): boolean { return this.sources.list().length > 0 }
+  sessionMarker(): string { return this.appLock.sessionMarker() }
+  rememberedUntil(mode: string, hours: number): number { return this.appLock.rememberedUntil(mode, hours) }
+  notificationUntil(): number { return this.appLock.notificationUntil() }
 
-  private isRecordValid(record: SourceRecord): boolean {
-    const now = this.now()
-    const issued = record.issuedAt ?? 0
-    const lastSeen = record.lastSeenAt ?? issued
-    return !!record.secrets.refresh && SecurityPolicy.valid(issued, lastSeen, now)
-  }
-
-  private activeVivintRecords(): SourceRecord[] {
-    return this.vivintSources().filter(r => this.isRecordValid(r))
-  }
-
-  /** All enabled Vivint source records whose 30-day session is currently valid. */
-  activeVivintSources(): SourceRecord[] {
-    return this.activeVivintRecords()
-  }
-
-  private toProviderCamera(record: SourceRecord, raw: RawVivintCamera): Camera {
-    return {
-      key: makeCameraKey('vivint', record.instanceId, raw.key),
-      sourceId: record.instanceId,
-      sourceName: record.label,
-      providerId: 'vivint',
-      name: raw.name,
-      streams: raw.streams.map(s => ({ ...s, transport: 'rtsp' as const })),
-      capabilities: defaultCapabilities({ cloudHistory: true, pushEvents: true })
-    }
-  }
-
-  /** Fetches namespaced ProviderCameras for a single Vivint source record. */
-  async vivintCamerasFor(instanceId: string): Promise<Camera[]> {
-    const rec = this.sources.get(instanceId)
-    if (!rec || rec.providerId !== 'vivint' || !rec.enabled) return []
-    if (!this.isRecordValid(rec)) {
-      if (rec.secrets.refresh || rec.metadata.status !== 'expired') {
-        await this.markSourceExpired(rec.instanceId, '30-day Vivint session expired. Renew to reconnect.')
-      }
-      return []
-    }
-    const rawCameras = await this.use(client => client.cameras(), rec.instanceId)
-    const fresh = this.sources.get(rec.instanceId)
-    if (fresh && (fresh.metadata.status !== 'connected' || fresh.metadata.error)) {
-      await this.sources.update(rec.instanceId, r => { r.metadata.status = 'connected'; r.metadata.error = '' })
-      this.onSourceChanged?.()
-    }
-    return rawCameras.map(c => this.toProviderCamera(rec, c))
-  }
-
-  private sourceVersion(): string {
-    return this.vivintSources().map(s => `${s.instanceId}:${s.issuedAt ?? 0}:${s.updatedAt}`).join('|')
-  }
-
-  /** True when the local PIN is configured AND at least one valid Vivint source is connected. */
-  exists(): boolean {
-    return this.appLock.exists() && this.activeVivintRecords().length > 0
-  }
-
-  usable(): boolean {
-    return this.appLock.usable() && this.activeVivintRecords().length > 0
-  }
-
-  hasAnySource(): boolean {
-    return this.sources.list().length > 0
-  }
-
-  sessionMarker(): string {
-    return this.appLock.sessionMarker()
-  }
-
-  rememberedUntil(mode: string, hours: number): number {
-    return this.appLock.rememberedUntil(mode, hours)
-  }
-
-  notificationUntil(): number {
-    return this.appLock.notificationUntil()
-  }
-
-  /** Earliest Vivint 30-day expiry across active Vivint sources (0 when no active Vivint source). */
+  /** Earliest active cloud source expiry timestamp across all expiring sources (0 when none). */
   sessionEnd(): number {
-    const active = this.activeVivintRecords()
-    if (!active.length) return 0
-    return Math.min(...active.map(r => (r.issuedAt ?? 0) + SecurityPolicy.SESSION_MS))
+    const now = this.now()
+    const expiring = this.sources.list()
+      .filter(s => s.enabled && typeof s.expiresAt === 'number' && s.expiresAt > now)
+      .map(s => s.expiresAt!)
+    return expiring.length ? Math.min(...expiring) : 0
   }
 
-  revokeAccess(): void {
-    this.inventory = null
-    this.appLock.revokeAccess()
-  }
+  revokeAccess(): void { this.appLock.revokeAccess() }
 
   clear(): void {
-    this.inventory = null
     this.sources.clearSync()
     this.appLock.clear()
-  }
-
-  async saveVivintSource(client: VivintClient, label = 'Vivint', instanceId?: string): Promise<SourceRecord> {
-    if (!client.refresh()) throw new SafeError('Vivint did not issue a renewable session. Sign in again.')
-    const now = this.now()
-    const id = instanceId || `vivint-${randomBytes(6).toString('hex')}`
-    const existing = this.sources.get(id)
-    const record: SourceRecord = {
-      instanceId: id,
-      providerId: 'vivint',
-      label: label.trim() || existing?.label || 'Vivint',
-      enabled: true,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      issuedAt: now,
-      lastSeenAt: now,
-      expiresAt: now + SecurityPolicy.SESSION_MS,
-      metadata: {
-        ...(existing?.metadata ?? {}),
-        status: 'connected',
-        error: ''
-      },
-      secrets: {
-        access: client.access() ?? '',
-        refresh: client.refresh() ?? '',
-        accessUntil: String(client.accessUntil())
-      }
-    }
-    const saved = await this.sources.upsert(record)
-    this.inventory = null
-    this.onSourceChanged?.()
-    return saved
-  }
-
-  async renewVivintSource(instanceId: string, client: VivintClient): Promise<SourceRecord> {
-    const existing = this.sources.get(instanceId)
-    if (!existing || existing.providerId !== 'vivint') throw new SafeError('Vivint source not found.')
-    return this.saveVivintSource(client, existing.label, instanceId)
   }
 
   async markSourceExpired(instanceId: string, detail: string): Promise<void> {
@@ -524,7 +406,6 @@ export class SessionVault {
       rec.metadata.status = 'expired'
       rec.metadata.error = detail
     })
-    this.inventory = null
     this.onSourceChanged?.()
   }
 
@@ -538,133 +419,7 @@ export class SessionVault {
 
   async removeSource(instanceId: string): Promise<boolean> {
     const removed = await this.sources.remove(instanceId)
-    if (removed) {
-      this.inventory = null
-      this.onSourceChanged?.()
-    }
+    if (removed) this.onSourceChanged?.()
     return removed
-  }
-
-  /** Cached camera inventory for popup previews; never blocks behind queued network work on a cache hit. */
-  async previewInventory(): Promise<{ cameras: Camera[]; cached: boolean }> {
-    const id = this.appLock.sessionMarker()
-    if (!id) return { cameras: [], cached: true }
-    const ver = this.sourceVersion()
-    const cache = this.inventory
-    if (cache && cache.session === id && cache.sourceVersion === ver && this.now() < cache.until) {
-      return { cameras: [...cache.cameras], cached: true }
-    }
-    return { cameras: await this.cameraInventory(false), cached: false }
-  }
-
-  /**
-   * Loads cameras across all active Vivint sources. Returns [] cleanly when zero sources are
-   * connected or all cloud sources are expired, without clearing the local AppLockVault.
-   */
-  cameraInventory(force: boolean): Promise<Camera[]> {
-    return this.network.run(async () => {
-      const id = this.appLock.sessionMarker()
-      if (!id) return []
-      const ver = this.sourceVersion()
-      const cache = this.inventory
-      if (!force && cache && cache.session === id && cache.sourceVersion === ver && this.now() < cache.until) {
-        return [...cache.cameras]
-      }
-      this.inventory = null
-      const vivintRecords = this.vivintSources()
-      if (!vivintRecords.length) return []
-
-      const combined: Camera[] = []
-      const seenKeys = new Set<string>()
-      for (const rec of vivintRecords) {
-        if (!this.isRecordValid(rec)) {
-          if (rec.secrets.refresh || rec.metadata.status !== 'expired') {
-            await this.markSourceExpired(rec.instanceId, '30-day Vivint session expired. Renew to reconnect.')
-          }
-          continue
-        }
-        try {
-          const rawCams = await this.useRecordUnlocked(rec.instanceId, client => client.cameras())
-          for (const raw of rawCams) {
-            const c = this.toProviderCamera(rec, raw)
-            if (seenKeys.has(c.key)) continue
-            seenKeys.add(c.key)
-            combined.push(c)
-          }
-          if (rec.metadata.status !== 'connected' || rec.metadata.error) {
-            await this.sources.update(rec.instanceId, r => { r.metadata.status = 'connected'; r.metadata.error = '' })
-            this.onSourceChanged?.()
-          }
-        } catch (e) {
-          const msg = e instanceof SafeError ? e.message : 'Could not load cameras from Vivint.'
-          const latest = this.sources.get(rec.instanceId)
-          if (latest && latest.metadata.status !== 'expired') {
-            await this.markSourceError(rec.instanceId, msg)
-          }
-        }
-      }
-      if (id !== this.appLock.sessionMarker()) throw new SafeError('Session changed. Try again.')
-      this.inventory = { session: id, sourceVersion: this.sourceVersion(), until: this.now() + CAMERA_CACHE_MS, cameras: [...combined] }
-      return combined
-    })
-  }
-
-  invalidateCameraInventory(): void { this.inventory = null }
-
-  use<T>(operation: (client: VivintClient) => Promise<T>, instanceId?: string): Promise<T> {
-    return this.network.run(() => {
-      const target = instanceId
-        ? this.sources.get(instanceId)
-        : this.activeVivintRecords()[0] ?? null
-      if (!target || target.providerId !== 'vivint') throw new SafeError('Connect a Vivint source first.')
-      return this.useRecordUnlocked(target.instanceId, operation)
-    })
-  }
-
-  private async useRecordUnlocked<T>(instanceId: string, operation: (client: VivintClient) => Promise<T>): Promise<T> {
-    const marker = this.appLock.sessionMarker()
-    if (!marker) throw new SafeError('Unlock the app first.')
-    const record = this.sources.get(instanceId)
-    if (!record || record.providerId !== 'vivint') throw new SafeError('Vivint source unavailable.')
-
-    const now = this.now()
-    const issued = record.issuedAt ?? 0
-    const lastSeen = record.lastSeenAt ?? issued
-    if (!record.secrets.refresh || !SecurityPolicy.valid(issued, lastSeen, now)) {
-      await this.markSourceExpired(instanceId, '30-day Vivint session expired. Renew to reconnect.')
-      throw new SafeError('30-day Vivint session expired. Renew this source in Settings.')
-    }
-    if (now - lastSeen > 60000) {
-      await this.sources.update(instanceId, r => { r.lastSeenAt = now })
-    }
-
-    const client = new VivintClient()
-    try {
-      const accessUntil = Number(record.secrets.accessUntil ?? '0') || 0
-      client.restore(record.secrets.access ?? '', record.secrets.refresh ?? '', accessUntil)
-      if (client.accessUntil() <= this.now() + 60000) {
-        try {
-          await client.renew()
-        } catch {
-          // Refresh tokens rotate. Never replay an uncertain refresh; expire only this source.
-          await this.markSourceExpired(instanceId, 'Vivint session renewal could not be confirmed. Renew to reconnect.')
-          throw new SafeError('Vivint session renewal could not be confirmed. Renew this source in Settings.')
-        }
-        if (marker !== this.appLock.sessionMarker()) throw new SafeError('Session changed. Try again.')
-        await this.sources.update(instanceId, r => {
-          r.secrets.access = client.access() ?? ''
-          r.secrets.refresh = client.refresh() ?? ''
-          r.secrets.accessUntil = String(client.accessUntil())
-          r.lastSeenAt = this.now()
-          r.metadata.status = 'connected'
-          r.metadata.error = ''
-        })
-      }
-      const result = await operation(client)
-      if (marker !== this.appLock.sessionMarker()) throw new SafeError('Session changed. Try again.')
-      return result
-    } finally {
-      client.clear()
-    }
   }
 }

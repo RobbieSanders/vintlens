@@ -4,7 +4,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { SafeError } from '../core/errors'
-import type { Camera, ConnectResult, ProviderEvent, SetupField } from '../core/provider'
+import type { Alert, Camera, ConnectResult, History, Overview, PushEventCallbacks, SecretStore, SetupField } from '../core/provider'
 import type { PluginCapability } from '../../shared/types'
 
 export const PLUGIN_API_VERSION = 1
@@ -99,7 +99,12 @@ export type WorkerMethod =
   | 'listCameras'
   | 'offerWebRtc'
   | 'fetchSnapshot'
-  | 'fetchHistory'
+  | 'fetchOverview'
+  | 'pollAlerts'
+  | 'resolveClipUrl'
+  | 'fetchThumbnail'
+  | 'subscribeEvents'
+  | 'unsubscribeEvents'
   | 'disconnect'
 
 export interface HostRequestMessage {
@@ -132,64 +137,53 @@ export interface HostSecretResponseMessage {
   error?: string
 }
 
-export interface WorkerEventMessage {
-  kind: 'event'
+export interface WorkerPushAlertMessage {
+  kind: 'push-alert'
   instanceId: string
-  event: ProviderEvent
+  alert: Alert
+}
+
+export interface WorkerPushHintMessage {
+  kind: 'push-hint'
+  instanceId: string
+  cameraKey: string
+  time: number
+}
+
+export interface WorkerPushStatusMessage {
+  kind: 'push-status'
+  instanceId: string
+  status: string
 }
 
 export type HostToWorkerMessage = HostRequestMessage | HostSecretResponseMessage
-export type WorkerToHostMessage = WorkerResponseMessage | WorkerSecretRequestMessage | WorkerEventMessage
+export type WorkerToHostMessage =
+  | WorkerResponseMessage
+  | WorkerSecretRequestMessage
+  | WorkerPushAlertMessage
+  | WorkerPushHintMessage
+  | WorkerPushStatusMessage
+
+export interface SerializedAlertBatch {
+  cameraArms: Record<string, string>
+  events: Alert[]
+  historyResponses: number
+  historyFailures: number
+  report: string
+}
 
 export interface PluginModuleExport {
   setupSchema?(): SetupField[] | Promise<SetupField[]>
-  connect(instanceId: string, config: Record<string, string>, secrets: {
-    get(key: string): string | undefined
-    getAll(): Record<string, string>
-    set(key: string, value: string): Promise<void>
-    setMany(values: Record<string, string>): Promise<void>
-    delete(key: string): Promise<void>
-    clear(): Promise<void>
-  }): Promise<ConnectResult>
-  verify?(instanceId: string, code: string, secrets: {
-    get(key: string): string | undefined
-    getAll(): Record<string, string>
-    set(key: string, value: string): Promise<void>
-    setMany(values: Record<string, string>): Promise<void>
-    delete(key: string): Promise<void>
-    clear(): Promise<void>
-  }): Promise<ConnectResult>
-  listCameras(instanceId: string, secrets: {
-    get(key: string): string | undefined
-    getAll(): Record<string, string>
-    set(key: string, value: string): Promise<void>
-    setMany(values: Record<string, string>): Promise<void>
-    delete(key: string): Promise<void>
-    clear(): Promise<void>
-  }, label?: string): Promise<Camera[]>
-  offerWebRtc?(instanceId: string, cameraKey: string, sdpOffer: string, secrets: {
-    get(key: string): string | undefined
-    getAll(): Record<string, string>
-    set(key: string, value: string): Promise<void>
-    setMany(values: Record<string, string>): Promise<void>
-    delete(key: string): Promise<void>
-    clear(): Promise<void>
-  }): Promise<string>
-  fetchSnapshot?(instanceId: string, cameraKey: string, secrets: {
-    get(key: string): string | undefined
-    getAll(): Record<string, string>
-    set(key: string, value: string): Promise<void>
-    setMany(values: Record<string, string>): Promise<void>
-    delete(key: string): Promise<void>
-    clear(): Promise<void>
-  }): Promise<string | null>
-  fetchHistory?(instanceId: string, secrets: {
-    get(key: string): string | undefined
-    getAll(): Record<string, string>
-    set(key: string, value: string): Promise<void>
-    setMany(values: Record<string, string>): Promise<void>
-    delete(key: string): Promise<void>
-    clear(): Promise<void>
-  }): Promise<ProviderEvent[]>
+  connect(instanceId: string, config: Record<string, string>, secrets: SecretStore): Promise<ConnectResult>
+  verify?(instanceId: string, code: string, secrets: SecretStore): Promise<ConnectResult>
+  listCameras(instanceId: string, secrets: SecretStore, label?: string): Promise<Camera[]>
+  offerWebRtc?(instanceId: string, cameraKey: string, sdpOffer: string, secrets: SecretStore): Promise<string>
+  fetchSnapshot?(instanceId: string, cameraKey: string, secrets: SecretStore): Promise<string | null>
+  fetchOverview?(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<Overview>
+  pollAlerts?(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<SerializedAlertBatch>
+  resolveClipUrl?(instanceId: string, event: History, secrets: SecretStore): Promise<string>
+  fetchThumbnail?(instanceId: string, event: History, secrets: SecretStore): Promise<string | null>
+  subscribeEvents?(instanceId: string, secrets: SecretStore, emitter: PushEventCallbacks, label?: string): Promise<void>
+  unsubscribeEvents?(instanceId: string): Promise<void>
   disconnect?(instanceId: string): Promise<void>
 }

@@ -1,8 +1,8 @@
 // Ports of AlertPreferences and AlertExtras (persistent dedup + local decision history).
 import * as AlertLogic from './core/alertLogic'
 import * as EventTimestamp from './core/eventTimestamp'
+import type { Alert } from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
-import type { Alert } from './core/vivint'
 import type { Store } from './store'
 
 const minuteOfDay = (): number => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() }
@@ -200,7 +200,8 @@ export class AlertPreferences {
     const local = AlertPreferences.isLocalMotion(a)
     const camKey = local ? a.key.split(':local-motion:')[0] : a.cameraKey ?? (a.history?.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : ''))
     if (camKey && this.cameraSnoozedNow(camKey)) return false
-    const always = local && (this.localAlwaysAlertFor(camKey) || (!!camKey && !camKey.startsWith('vivint:') && !/^[0-9]+:/.test(camKey)))
+    const builtInPanelLess = camKey.startsWith('rtsp:') || camKey.startsWith('onvif:') || camKey.startsWith('bridge:')
+    const always = local && (this.localAlwaysAlertFor(camKey) || builtInPanelLess)
     return SecurityPolicy.permitted(a.kind, a.arm, always || this.get('stay', true), always || this.get('away', true), always || this.get('disarmed', false),
       this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
   }

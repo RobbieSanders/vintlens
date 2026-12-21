@@ -33,15 +33,20 @@ export function Hint(props: { children: ReactNode }): React.JSX.Element {
   return <div className="hint">{props.children}</div>
 }
 
-const PROVIDER_GLYPH: Record<string, string> = { vivint: '☁', rtsp: '⌁', onvif: '◎', bridge: '⇄' }
+// Built-in open-standard providers get their own glyph; every external connector plugin shares one.
+const PROVIDER_GLYPH: Record<string, string> = { rtsp: '⌁', onvif: '◎', bridge: '⇄' }
+const PLUGIN_GLYPH = '✦'
 
 /** Compact, low-key pill naming the camera source (shown only when more than one source exists). */
 export function SourceTag(props: { name: string; providerId?: string; className?: string }): React.JSX.Element | null {
   if (!props.name) return null
   const provider = (props.providerId ?? '').toLowerCase()
+  const builtIn = provider in PROVIDER_GLYPH
+  // Plugin ids are arbitrary, so they never become class names (avoids clashing with app CSS).
+  const kind = builtIn ? provider : provider ? 'plugin' : ''
   return (
-    <span className={`source-tag${provider ? ' ' + provider : ''}${props.className ? ' ' + props.className : ''}`} title={`Source: ${props.name}`}>
-      <span className="source-tag-glyph" aria-hidden="true">{PROVIDER_GLYPH[provider] ?? '•'}</span>
+    <span className={`source-tag${kind ? ' ' + kind : ''}${props.className ? ' ' + props.className : ''}`} title={`Source: ${props.name}`}>
+      <span className="source-tag-glyph" aria-hidden="true">{builtIn ? PROVIDER_GLYPH[provider] : provider ? PLUGIN_GLYPH : '•'}</span>
       <span className="source-tag-text">{props.name}</span>
     </span>
   )

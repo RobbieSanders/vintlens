@@ -1,6 +1,6 @@
-// Provider-agnostic camera, stream, capability, and plugin contract.
-// Built-in sources (RTSP/ONVIF) and external connector plugins (Vivint, Ring, etc.)
-// all expose cameras and events through these interfaces.
+// Provider-agnostic camera, stream, history, alert, capability, and plugin contract.
+// Built-in open-standard sources (RTSP, ONVIF, Stream Bridge) and external connector
+// plugins all communicate with the core app exclusively through these neutral interfaces.
 import type { CameraCapabilities } from '../../shared/types'
 
 export type { CameraCapabilities }
@@ -22,9 +22,9 @@ export interface ProviderCamera {
   key: string
   /** Source account / group instanceId that owns this camera. */
   sourceId: string
-  /** Display label for the owning source (e.g. "Work Vivint", "Home RTSP"). */
+  /** Display label for the owning source (e.g. "Home NVR", "Office Bridge"). */
   sourceName: string
-  /** Provider type identifier (e.g. "vivint", "rtsp", "onvif", "ring"). */
+  /** Provider type identifier (e.g. "rtsp", "onvif", "bridge", or an installed plugin id). */
   providerId: string
   name: string
   streams: ProviderStream[]
@@ -34,6 +34,58 @@ export interface ProviderCamera {
 /** Neutral aliases for media/motion pipelines (provider-agnostic). */
 export type Stream = ProviderStream
 export type Camera = ProviderCamera
+
+export interface History {
+  kind: string
+  camera: string
+  time: number
+  panel: string
+  device: string
+  clip: string
+  thumbnail: string
+  storageProvider: string
+  clipAuth: string
+  hdAuth: string
+  historyId: string
+  sourceId?: string
+  sourceName?: string
+  cameraKey?: string
+  playable?: boolean
+  hasThumbnail?: boolean
+}
+
+export interface Alert {
+  key: string
+  camera: string
+  kind: string
+  arm: string
+  time: number
+  history: History | null
+  cameraKey?: string
+  sourceId?: string
+}
+
+export interface Overview {
+  arm: string
+  dvr: boolean
+  historyAvailable: boolean
+  events: History[]
+  report?: string
+}
+
+export interface AlertBatch {
+  cameraArms: Map<string, string>
+  events: Alert[]
+  historyResponses: number
+  historyFailures: number
+  report: string
+}
+
+export interface PushEventCallbacks {
+  onAlert(alert: Alert): void
+  onCameraHint(cameraKey: string, time: number): void
+  onStatus?(status: string): void
+}
 
 export interface SetupField {
   name: string
@@ -84,12 +136,20 @@ export interface CameraProvider {
   verify?(instanceId: string, code: string, secrets: SecretStore): Promise<ConnectResult>
   listCameras(instanceId: string, secrets: SecretStore, label?: string): Promise<ProviderCamera[]>
   resolveStream?(cameraKey: string, quality: 'SD' | 'HD'): Promise<ProviderStream>
-  /** Optional custom WebRTC SDP offer -> answer exchange for cloud camera plugins (Ring, Nest, etc.). */
+  /** Optional custom WebRTC SDP offer -> answer exchange for cloud camera plugins. */
   offerWebRtc?(instanceId: string, cameraKey: string, sdpOffer: string, secrets: SecretStore): Promise<string>
   /** Optional snapshot fetcher (`data:image/jpeg;base64,...`) for sleeping battery/cloud cameras. */
   fetchSnapshot?(instanceId: string, cameraKey: string, secrets: SecretStore): Promise<string | null>
-  fetchHistory?(instanceId: string, secrets: SecretStore): Promise<ProviderEvent[]>
-  subscribeEvents?(instanceId: string, secrets: SecretStore, onEvent: (e: ProviderEvent) => void): () => void
+  /** Optional cloud event history overview. */
+  fetchOverview?(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<Overview>
+  /** Optional cloud alert polling batch. */
+  pollAlerts?(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<AlertBatch>
+  /** Optional authorized recorded clip HTTPS URL resolution (stays strictly in main process). */
+  resolveClipUrl?(instanceId: string, event: History, secrets: SecretStore): Promise<string>
+  /** Optional authorized event thumbnail data URL (`data:image/...;base64,...`). */
+  fetchThumbnail?(instanceId: string, event: History, secrets: SecretStore): Promise<string | null>
+  /** Optional real-time push event subscription (returns unsubscribe callback). */
+  subscribePush?(instanceId: string, secrets: SecretStore, callbacks: PushEventCallbacks, label?: string): Promise<() => void>
   disconnect(instanceId: string): Promise<void>
 }
 
