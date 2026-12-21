@@ -449,6 +449,10 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
   )
 }
 
+// Defer token release briefly so React StrictMode's dev mount->cleanup->remount cycle
+// does not destroy a recording's remote proxy or downloaded temp file before playback starts.
+const pendingClipReleases = new Map<string, number>()
+
 export function Recorded(props: { title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number }): React.JSX.Element {
   const app = useApp()
   const video = useRef<HTMLVideoElement>(null)
@@ -485,6 +489,11 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   }, [fullscreen])
 
   useEffect(() => {
+    const cancelled = pendingClipReleases.get(props.token)
+    if (cancelled !== undefined) {
+      window.clearTimeout(cancelled)
+      pendingClipReleases.delete(props.token)
+    }
     const v = video.current!
     const timer = window.setInterval(() => setTick(t => t + 1), 500)
     const onFrame = (): void => {
@@ -512,9 +521,13 @@ export function Recorded(props: { title: string; detail: string; url: string; to
       v.removeEventListener('timeupdate', onFrame)
       v.removeEventListener('error', onError)
       v.removeAttribute('src'); v.load()
-      void api.release(props.token)
+      const token = props.token
+      pendingClipReleases.set(token, window.setTimeout(() => {
+        pendingClipReleases.delete(token)
+        void api.release(token)
+      }, 150))
     }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [props.token]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const v = video.current
   const duration = v && Number.isFinite(v.duration) ? v.duration * 1000 : 0
@@ -596,7 +609,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   )
 
   return (
-    <div className={`page${fullscreen ? ' fullscreen' : ''}`}>
+    <div className={`page player-page${fullscreen ? ' fullscreen' : ''}`}>
       {!fullscreen && <Heading title={props.title} status={problem && props.streaming ? problem : props.detail} back={{ label: 'Back', onClick: back }} />}
       <div ref={stage} className={`player stage${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`}
         onWheel={e => { zp.onWheel(e) }} onMouseDown={zp.onMouseDown}

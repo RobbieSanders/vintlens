@@ -79,7 +79,7 @@ export function Settings(): React.JSX.Element {
               <p>{active.subtitle}</p>
             </div>
           </div>
-          <div className="settings-cards">
+          <div className={`settings-cards${active.id === 'Sources' || active.id === 'AI camera settings' ? ' single' : ''}`}>
             {content()}
           </div>
         </div>

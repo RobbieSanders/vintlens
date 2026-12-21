@@ -4,7 +4,7 @@ import { Button, ConfirmDialog, Hint, SourceTag, Toggle } from '../../components
 import { bool, hasMultipleSources, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
 import type { AiHardwareProfile, CameraAiStatus, PrefValue } from '../../../../shared/types'
-import { MoreOptions, SegmentRow, SettingRow, SettingsCard, Subhead, previewLabel, previewMode, type Kit } from './kit'
+import { MoreOptions, SegmentRow, SettingRow, SettingsCard, SettingsTabs, Subhead, previewLabel, previewMode, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { EngineDiagnostics, MotionTest } from './tools'
 
@@ -28,10 +28,12 @@ const CONFIRM = [
 const COOLDOWNS = [0, 15, 30, 60, 120, 300]
 const cooldownLabel = (sec: number): string => (sec <= 0 ? 'Smart' : sec < 60 ? `${sec} seconds` : sec === 60 ? '1 minute' : `${sec / 60} minutes`)
 const QUALITY_NAME = { accurate: 'Best accuracy', fast: 'Light & fast' } as const
+type SdTab = 'cameras' | 'speed' | 'clips'
 
 export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const a = kit.a
+  const [tab, setTab] = useState<SdTab>('cameras')
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [activeKey, setActiveKey] = useState('')
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
@@ -185,259 +187,294 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     return { text: 'Paused', tone: 'paused', detail: st.status }
   }
 
+  const tabs: { value: SdTab; label: string; icon: string; badge?: string }[] = [
+    { value: 'cameras', label: 'Cameras', icon: '📷', badge: `${watching}/${ordered.length}` },
+    { value: 'speed', label: 'Speed & hardware', icon: '⚡' },
+    { value: 'clips', label: 'Schedule & clips', icon: '🎞️' }
+  ]
+
   return <>
-    <SettingsCard tone="hero" icon="✨" title={enabled ? 'Smart detection is on' : 'Smart detection is off'}
-      description="ArgusView watches your cameras right here on this computer and can tell people, vehicles and animals apart from shadows, bugs and swaying trees. Nothing is uploaded anywhere.">
-      <Toggle label="Use smart detection" checked={enabled} onChange={v => kit.set('alerts', 'localDetectionEnabled', v)}
-        description={enabled ? 'On — you’ll get fast alerts for the cameras you choose below.' : 'Off — you’ll only get the alerts your camera sources send.'} />
-      {enabled && (
-        <div className="status-chips">
-          <span className="status-chip good">🎯 {hardware ? QUALITY_NAME[effectiveModel] : 'Checking your computer…'}</span>
-          {hardware && <span className="status-chip">{effectiveGpu ? '⚡ Using your graphics card' : '🖥️ Using your processor'}</span>}
-          <span className="status-chip">📷 {watching} of {ordered.length} camera{ordered.length === 1 ? '' : 's'} watched</span>
+    <div className={`sd-master${enabled ? ' on' : ''}`}>
+      <span className="sd-master-icon" aria-hidden="true">✨</span>
+      <div className="sd-master-text">
+        <div className="sd-master-title">
+          Smart detection
+          <span className={`sd-state${enabled ? ' on' : ''}`}>{enabled ? 'On' : 'Off'}</span>
         </div>
-      )}
-      <Hint>These settings only affect ArgusView. They don’t change anything on your cameras or in their own apps.</Hint>
-    </SettingsCard>
+        <div className="sd-master-desc">
+          Tells people, vehicles and animals apart from shadows, bugs and swaying trees — right here on this computer. Nothing is uploaded anywhere.
+        </div>
+        {enabled && (
+          <div className="status-chips sd-master-chips">
+            <span className="status-chip good">🎯 {hardware ? QUALITY_NAME[effectiveModel] : 'Checking your computer…'}</span>
+            {hardware && <span className="status-chip">{effectiveGpu ? '⚡ Using your graphics card' : '🖥️ Using your processor'}</span>}
+            <span className="status-chip">📷 {watching} of {ordered.length} camera{ordered.length === 1 ? '' : 's'} watched</span>
+          </div>
+        )}
+      </div>
+      <div className="sd-master-toggle" role="switch" aria-checked={enabled} aria-label="Use smart detection" tabIndex={0}
+        title={enabled ? 'On — you’ll get fast alerts for the cameras you choose below.' : 'Off — you’ll only get the alerts your camera sources send.'}
+        onClick={() => kit.set('alerts', 'localDetectionEnabled', !enabled)}
+        onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); kit.set('alerts', 'localDetectionEnabled', !enabled) } }}>
+        <span className="sd-master-toggle-text">
+          <span className="toggle-label">Use smart detection</span>
+          <span className="toggle-sub">{enabled ? 'On — fast alerts for the cameras you choose.' : 'Off — only your camera sources’ own alerts.'}</span>
+        </span>
+        <span className={`switch${enabled ? ' on' : ''}`} />
+      </div>
+    </div>
 
-    {enabled && (
-      <SettingsCard icon="📷" title="Your cameras" description="Choose which cameras to watch (up to 6). Click a camera to fine-tune it.">
-        {ordered.map(cam => {
-          const active = selectedKeys.includes(cam.key)
-          const selected = currentCam?.key === cam.key
-          const badge = statusBadge(cam.key)
-          const snoozed = num(a, 'snoozeCam:' + cam.key, 0) > Date.now()
-          return (
-            <div key={cam.key} className={`manage-row clickable${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
-              onClick={() => setActiveKey(cam.key)}>
-              <div className="manage-info">
-                <div className="manage-name">
-                  {cam.name}
-                  {badge && <span className={`ai-status-pill ${badge.tone}`} title={badge.detail || undefined}>{badge.text}</span>}
+    {enabled && <SettingsTabs label="Smart detection sections" value={tab} tabs={tabs} onChange={setTab} />}
+
+    {enabled && tab === 'cameras' && (
+      <div className="sd-split" role="tabpanel" aria-labelledby="stab-cameras">
+        <SettingsCard icon="📷" title="Watched cameras" description="Turn on the cameras to watch (up to 6). Click one to adjust it."
+          actions={<span className="card-count" title={`${watching} of ${ordered.length} watched`}>{watching}/{ordered.length}</span>}>
+          {ordered.map(cam => {
+            const active = selectedKeys.includes(cam.key)
+            const selected = currentCam?.key === cam.key
+            const badge = statusBadge(cam.key)
+            const snoozed = num(a, 'snoozeCam:' + cam.key, 0) > Date.now()
+            return (
+              <div key={cam.key} className={`manage-row clickable sd-cam-row${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
+                role="button" tabIndex={0} aria-pressed={selected}
+                onClick={() => setActiveKey(cam.key)}
+                onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setActiveKey(cam.key) } }}>
+                <span className={`cam-dot${active ? ' on' : ''}`} aria-hidden="true" />
+                <div className="manage-info">
+                  <div className="manage-name">
+                    {cam.name}
+                    {badge && <span className={`ai-status-pill ${badge.tone}`} title={badge.detail || undefined}>{badge.text}</span>}
+                  </div>
+                  <div className="manage-meta" title={active ? cameraSummary(cam.key) : undefined}>
+                    {multiSource && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}
+                    {active ? cameraSummary(cam.key) : 'Not watched · you’ll still get its source’s own alerts'}
+                  </div>
                 </div>
-                <div className="manage-meta">{multiSource && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}{active ? cameraSummary(cam.key) : 'Not watched · you’ll still get its source’s own alerts'}</div>
+                <div className="manage-actions" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+                  {snoozed && <Button className="small" onClick={() => { void api.snoozeCamera(cam.key, 0).then(app.setPrefs) }}>Unsnooze</Button>}
+                  <span className={`switch${active ? ' on' : ''}`} role="switch" aria-checked={active} aria-label={`Watch ${cam.name}`} tabIndex={0}
+                    onClick={() => toggleCamera(cam.key)}
+                    onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleCamera(cam.key) } }} />
+                </div>
               </div>
-              <div className="manage-actions" onClick={e => e.stopPropagation()}>
-                {snoozed && <Button className="small" onClick={() => { void api.snoozeCamera(cam.key, 0).then(app.setPrefs) }}>Unsnooze</Button>}
-                <span className={`switch${active ? ' on' : ''}`} role="switch" aria-checked={active} aria-label={`Watch ${cam.name}`} tabIndex={0}
-                  onClick={() => toggleCamera(cam.key)}
-                  onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleCamera(cam.key) } }} />
-              </div>
+            )
+          })}
+          {!ordered.length && !unsupported.length && <Hint>No cameras yet. Use Settings › Cameras › Refresh camera list.</Hint>}
+          {unsupported.length > 0 && (
+            <div className="capability-hint" role="note">
+              <span aria-hidden="true">🔋</span>
+              <span>
+                <b>{unsupported.length === 1 ? unsupported[0].name : `${unsupported.length} cameras`}</b>
+                {unsupported.length === 1 ? ' isn’t' : ' aren’t'} listed because battery and on-demand cameras only wake up when something happens, so they can’t run smart detection around the clock. You’ll still get {unsupported.length === 1 ? 'its' : 'their'} own motion alerts.
+              </span>
             </div>
-          )
-        })}
-        {!ordered.length && !unsupported.length && <Hint>No cameras yet. Use Settings › Cameras › Refresh camera list.</Hint>}
-        {unsupported.length > 0 && (
-          <div className="capability-hint" role="note">
-            <span aria-hidden="true">🔋</span>
-            <span>
-              <b>{unsupported.length === 1 ? unsupported[0].name : `${unsupported.length} cameras`}</b>
-              {unsupported.length === 1 ? ' isn’t' : ' aren’t'} listed because battery and on-demand cameras only wake up when something happens, so they can’t run smart detection around the clock. You’ll still get {unsupported.length === 1 ? 'its' : 'their'} own motion alerts.
-            </span>
-          </div>
+          )}
+        </SettingsCard>
+
+        {currentCam ? (
+          <SettingsCard icon="🎛️" title={`${currentCam.name} settings`} description="Every camera can have its own settings."
+            actions={<Button className="small" primary onClick={() => setMotionTest(true)} title={`Test ${currentCam.name} live`}>▶ Test live</Button>}>
+            {!camActive && (
+              <div className="settings-note">
+                <span>{currentCam.name} isn’t being watched yet. Changes are saved and start working once you turn it on.</span>
+                <Button className="small" primary onClick={() => toggleCamera(ck)}>Turn on</Button>
+              </div>
+            )}
+
+            <SegmentRow title="Alert me about" icon="🔍"
+              subtitle={ai ? 'Recognizes what’s actually there, so rain, shadows and bugs won’t set it off.' : 'Any change in the picture. Simpler, but expect more false alarms.'}
+              value={ai ? 'ai' : 'basic'}
+              options={[{ value: 'ai', label: 'Specific things' }, { value: 'basic', label: 'Any movement' }]}
+              onChange={v => kit.set('alerts', 'localDetectionMode:' + ck, v === 'basic' ? 'Basic motion' : 'AI person')} />
+            {ai && (
+              <div className="object-chips" role="group" aria-label="Things to look for">
+                {([['aiDetectPerson', '🧍', 'People', true], ['aiDetectVehicle', '🚗', 'Vehicles', false], ['aiDetectAnimal', '🐾', 'Animals', false]] as const).map(([field, icon, label, def]) => {
+                  const on = camBool(ck, field, def)
+                  return (
+                    <button key={field} type="button" role="checkbox" aria-checked={on} className={`object-chip${on ? ' on' : ''}`} onClick={() => toggleObjectClass(ck, field)}>
+                      <span className="object-icon" aria-hidden="true">{icon}</span>
+                      <span>{label}</span>
+                      <span className="object-check" aria-hidden="true">{on ? '✓' : ''}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            <SettingRow icon="🗺️" title="Detection area" subtitle="Watch the whole picture, or draw boxes to focus on a spot or ignore a busy street."
+              value={zoneFriendly(zoneFor(ck))} onClick={() => setZoneCamera({ key: ck, name: currentCam.name })} />
+            <SegmentRow title="Sensitivity" icon="📶"
+              subtitle={ai ? 'Higher catches smaller or farther-away things, but may cause more false alarms.' : 'Higher reacts to smaller movements.'}
+              value={sens} options={SENSITIVITY}
+              onChange={v => kit.set('alerts', 'localMotionSensitivity:' + ck, v)} />
+
+            <MoreOptions label="More camera options">
+              {ai && <>
+                <Subhead>Accuracy</Subhead>
+                <SegmentRow title="Double-check before alerting" icon="✅"
+                  subtitle={confirm === 'Responsive' ? 'Alerts the instant something is spotted.' : confirm === 'Strict' ? 'Waits until it’s seen clearly a few times in a row. Hardly ever fooled.' : 'Confirms quickly to avoid one-off mistakes.'}
+                  value={confirm} options={CONFIRM}
+                  onChange={v => kit.set('alerts', 'aiConfirmMode:' + ck, v)} />
+                <Toggle icon="🛋️" label="Ignore things that never move" checked={camBool(ck, 'aiIgnoreStatic', true)} onChange={v => kit.set('alerts', 'aiIgnoreStatic:' + ck, v)}
+                  description="Stops alerts about things that are always in view, like a TV, a poster or a parked car." />
+                <Toggle icon="🌙" label="Improve night vision" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)}
+                  description="Brightens dark night-vision video so people are easier to spot." />
+              </>}
+
+              <Subhead>When it alerts</Subhead>
+              <SegmentRow title="When to alert" icon="🛡️"
+                subtitle={alwaysAlert ? 'Any time, even when your alarm is off.' : 'Follows the alarm modes you picked under Notifications.'}
+                value={alwaysAlert ? 'always' : 'match'}
+                options={[{ value: 'match', label: 'Based on alarm' }, { value: 'always', label: 'Always' }]}
+                onChange={v => kit.set('alerts', 'localAlwaysAlert:' + ck, v === 'always')} />
+              <Toggle icon="🕒" label="Only watch during certain hours" checked={schedEnabled} onChange={v => kit.set('alerts', 'aiScheduleEnabled:' + ck, v)}
+                description={schedEnabled ? `Watching from ${minuteLabel(schedStart)} to ${minuteLabel(schedEnd)}.` : 'Watch around the clock.'} />
+              {schedEnabled && <div className="time-pair">
+                <SettingRow title="From" value={minuteLabel(schedStart)} onClick={() => kit.askTime(`${currentCam.name} · Start watching at`, 'aiScheduleStart:' + ck, schedStart)} />
+                <SettingRow title="Until" value={minuteLabel(schedEnd)} onClick={() => kit.askTime(`${currentCam.name} · Stop watching at`, 'aiScheduleEnd:' + ck, schedEnd)} />
+              </div>}
+              {ai && (
+                <SegmentRow title="Someone hanging around" icon="⏱️" subtitle="Send an extra, urgent alert if a person stays in view this long."
+                  value={lingerSec} options={[{ value: 0, label: 'Off' }, { value: 15, label: '15s' }, { value: 30, label: '30s' }, { value: 60, label: '60s' }]}
+                  onChange={v => kit.set('alerts', 'aiLingerSeconds:' + ck, v)} />
+              )}
+              <SettingRow icon="🔕" title="Wait between alerts" subtitle="How long this camera stays quiet after it alerts you."
+                value={cooldownLabel(cooldownSec)}
+                onClick={() => kit.ask({
+                  title: `${currentCam.name} · Wait between alerts`,
+                  options: COOLDOWNS.map(cooldownLabel),
+                  details: ['Alerts once per visit, then again only after they leave and someone new shows up.', '', '', '', '', ''],
+                  selected: cooldownLabel(cooldownSec),
+                  apply: (_v, i) => kit.set('alerts', 'aiCooldownSeconds:' + ck, COOLDOWNS[i])
+                })} />
+
+              {ai && <>
+                <Subhead>Video</Subhead>
+                <SegmentRow title="Video detail" icon="🎥" disabled={!camHasHd}
+                  subtitle={camHasHd ? 'High helps spot people farther away, but uses more computer power.' : 'This camera only offers standard video.'}
+                  value={quality} options={[{ value: 'SD', label: 'Standard' }, { value: 'HD', label: 'High' }]}
+                  onChange={v => kit.set('alerts', 'aiQuality:' + ck, v)} />
+                <SegmentRow title="Part of the picture to check" icon="🔭" subtitle="Zooming into the center helps with small, far-away subjects on wide cameras."
+                  value={framing} options={[{ value: 'Full view', label: 'Whole picture' }, { value: 'Center zoom', label: 'Zoom into center' }]}
+                  onChange={v => kit.set('alerts', 'aiFraming:' + ck, v)} />
+              </>}
+
+              <div className="action-row">
+                <Button onClick={() => setMotionTest(true)}>▶ Test {currentCam.name} live</Button>
+                {ordered.length > 1 && (
+                  <Button disabled={copying} onClick={() => void copySettingsToAll()}>{copying ? 'Copying…' : 'Use these settings on other cameras'}</Button>
+                )}
+              </div>
+            </MoreOptions>
+          </SettingsCard>
+        ) : (
+          <SettingsCard icon="🎛️" title="Camera settings" description="Pick a camera on the left to adjust it.">
+            <Hint>Once you have a camera that supports smart detection, its settings show up here.</Hint>
+          </SettingsCard>
         )}
-      </SettingsCard>
+      </div>
     )}
 
-    {enabled && currentCam && (
-      <SettingsCard icon="🎛️" title={`${currentCam.name} settings`} description="Every camera can have its own settings.">
-        {ordered.length > 1 && (
-          <div className="cam-tabs" role="tablist" aria-label="Choose camera to adjust">
-            {ordered.map(cam => (
-              <button key={cam.key} type="button" role="tab" aria-selected={cam.key === currentCam.key}
-                className={`cam-tab${cam.key === currentCam.key ? ' active' : ''}`}
-                onClick={() => setActiveKey(cam.key)}>
-                <span className={`cam-dot${selectedKeys.includes(cam.key) ? ' on' : ''}`} aria-hidden="true" />{cam.name}
-              </button>
-            ))}
-          </div>
-        )}
-        {!camActive && (
-          <div className="settings-note">
-            <span>{currentCam.name} isn’t being watched yet. Changes are saved and start working once you turn it on.</span>
-            <Button className="small" primary onClick={() => toggleCamera(ck)}>Turn on</Button>
-          </div>
-        )}
-
-        <Subhead>What to look for</Subhead>
-        <SegmentRow title="Alert me about" icon="🔍"
-          subtitle={ai ? 'Recognizes what’s actually there, so rain, shadows and bugs won’t set it off.' : 'Any change in the picture. Simpler, but expect more false alarms.'}
-          value={ai ? 'ai' : 'basic'}
-          options={[{ value: 'ai', label: 'Specific things' }, { value: 'basic', label: 'Any movement' }]}
-          onChange={v => kit.set('alerts', 'localDetectionMode:' + ck, v === 'basic' ? 'Basic motion' : 'AI person')} />
-        {ai && (
-          <div className="object-chips" role="group" aria-label="Things to look for">
-            {([['aiDetectPerson', '🧍', 'People', true], ['aiDetectVehicle', '🚗', 'Vehicles', false], ['aiDetectAnimal', '🐾', 'Animals', false]] as const).map(([field, icon, label, def]) => {
-              const on = camBool(ck, field, def)
-              return (
-                <button key={field} type="button" role="checkbox" aria-checked={on} className={`object-chip${on ? ' on' : ''}`} onClick={() => toggleObjectClass(ck, field)}>
-                  <span className="object-icon" aria-hidden="true">{icon}</span>
-                  <span>{label}</span>
-                  <span className="object-check" aria-hidden="true">{on ? '✓' : ''}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-        <SettingRow icon="🗺️" title="Detection area" subtitle="Watch the whole picture, or draw boxes to focus on a spot or ignore a busy street."
-          value={zoneFriendly(zoneFor(ck))} onClick={() => setZoneCamera({ key: ck, name: currentCam.name })} />
-
-        <Subhead>How it alerts</Subhead>
-        <SegmentRow title="Sensitivity" icon="📶"
-          subtitle={ai ? 'Higher catches smaller or farther-away things, but may cause more false alarms.' : 'Higher reacts to smaller movements.'}
-          value={sens} options={SENSITIVITY}
-          onChange={v => kit.set('alerts', 'localMotionSensitivity:' + ck, v)} />
-        {ai && <>
-          <SegmentRow title="Double-check before alerting" icon="✅"
-            subtitle={confirm === 'Responsive' ? 'Alerts the instant something is spotted.' : confirm === 'Strict' ? 'Waits until it’s seen clearly a few times in a row. Hardly ever fooled.' : 'Confirms quickly to avoid one-off mistakes.'}
-            value={confirm} options={CONFIRM}
-            onChange={v => kit.set('alerts', 'aiConfirmMode:' + ck, v)} />
-          <Toggle icon="🛋️" label="Ignore things that never move" checked={camBool(ck, 'aiIgnoreStatic', true)} onChange={v => kit.set('alerts', 'aiIgnoreStatic:' + ck, v)}
-            description="Stops alerts about things that are always in view, like a TV, a poster or a parked car." />
-          <Toggle icon="🌙" label="Improve night vision" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)}
-            description="Brightens dark night-vision video so people are easier to spot." />
-        </>}
-        <SegmentRow title="When to alert" icon="🛡️"
-          subtitle={alwaysAlert ? 'Any time, even when your alarm is off.' : 'Follows the alarm modes you picked under Notifications.'}
-          value={alwaysAlert ? 'always' : 'match'}
-          options={[{ value: 'match', label: 'Based on alarm' }, { value: 'always', label: 'Always' }]}
-          onChange={v => kit.set('alerts', 'localAlwaysAlert:' + ck, v === 'always')} />
-        <Toggle icon="🕒" label="Only watch during certain hours" checked={schedEnabled} onChange={v => kit.set('alerts', 'aiScheduleEnabled:' + ck, v)}
-          description={schedEnabled ? `Watching from ${minuteLabel(schedStart)} to ${minuteLabel(schedEnd)}.` : 'Watch around the clock.'} />
-        {schedEnabled && <div className="time-pair">
-          <SettingRow title="From" value={minuteLabel(schedStart)} onClick={() => kit.askTime(`${currentCam.name} · Start watching at`, 'aiScheduleStart:' + ck, schedStart)} />
-          <SettingRow title="Until" value={minuteLabel(schedEnd)} onClick={() => kit.askTime(`${currentCam.name} · Stop watching at`, 'aiScheduleEnd:' + ck, schedEnd)} />
-        </div>}
-
-        <MoreOptions label="More options for this camera">
-          {ai && <>
-            <SegmentRow title="Video detail" disabled={!camHasHd}
-              subtitle={camHasHd ? 'High helps spot people farther away, but uses more computer power.' : 'This camera only offers standard video.'}
-              value={quality} options={[{ value: 'SD', label: 'Standard' }, { value: 'HD', label: 'High' }]}
-              onChange={v => kit.set('alerts', 'aiQuality:' + ck, v)} />
-            <SegmentRow title="Part of the picture to check" subtitle="Zooming into the center helps with small, far-away subjects on wide cameras."
-              value={framing} options={[{ value: 'Full view', label: 'Whole picture' }, { value: 'Center zoom', label: 'Zoom into center' }]}
-              onChange={v => kit.set('alerts', 'aiFraming:' + ck, v)} />
-            <SegmentRow title="Someone hanging around" subtitle="Send an extra, urgent alert if a person stays in view this long."
-              value={lingerSec} options={[{ value: 0, label: 'Off' }, { value: 15, label: '15s' }, { value: 30, label: '30s' }, { value: 60, label: '60s' }]}
-              onChange={v => kit.set('alerts', 'aiLingerSeconds:' + ck, v)} />
-          </>}
-          <SettingRow title="Wait between alerts" subtitle="How long this camera stays quiet after it alerts you."
-            value={cooldownLabel(cooldownSec)}
+    {enabled && tab === 'speed' && (
+      <div role="tabpanel" aria-labelledby="stab-speed" className="sd-panel">
+        <SettingsCard icon="⚡" title="Speed & accuracy" description="ArgusView picks what works best for your computer. Most people should leave these on Automatic.">
+          {hardware ? (
+            <div className="hw-profile-box">
+              <div className="hw-profile-title">🖥️ Your computer: {hardware.summary}</div>
+              <div className="hw-profile-reason">{hardware.reason}</div>
+            </div>
+          ) : <Hint>Checking your computer…</Hint>}
+          <SettingRow icon="🎯" title="Detection quality"
+            subtitle={effectiveModel === 'accurate' ? 'Fewest false alarms, even in busy rooms.' : 'Light on your computer; may be fooled a bit more often.'}
+            value={qualityValue}
             onClick={() => kit.ask({
-              title: `${currentCam.name} · Wait between alerts`,
-              options: COOLDOWNS.map(cooldownLabel),
-              details: ['Alerts once per visit, then again only after they leave and someone new shows up.', '', '', '', '', ''],
-              selected: cooldownLabel(cooldownSec),
-              apply: (_v, i) => kit.set('alerts', 'aiCooldownSeconds:' + ck, COOLDOWNS[i])
+              title: 'Detection quality',
+              options: ['Automatic (recommended)', QUALITY_NAME.accurate, QUALITY_NAME.fast],
+              details: [
+                hardware
+                  ? `Right now that’s ${QUALITY_NAME[hardware.recommendedModel]} for your computer. If your computer gets busy, it switches to Light & fast on its own.`
+                  : 'Picks the best option for your computer and adjusts on its own if your computer gets busy.',
+                'Fewest false alarms. Recognizes people even in tricky scenes with TVs, posters or furniture. Uses more computer power.',
+                'Uses very little computer power. Great for older or smaller PCs, but may be fooled a little more often.'
+              ],
+              selected: modelMode === 'Accurate' ? QUALITY_NAME.accurate : modelMode === 'Fast' ? QUALITY_NAME.fast : 'Automatic (recommended)',
+              apply: (_v, i) => kit.set('alerts', 'aiModelMode', ['Auto', 'Accurate', 'Fast'][i])
             })} />
-        </MoreOptions>
-
-        <div className="action-row">
-          <Button primary onClick={() => setMotionTest(true)}>▶ Test {currentCam.name} live</Button>
-          {ordered.length > 1 && (
-            <Button disabled={copying} onClick={() => void copySettingsToAll()}>{copying ? 'Copying…' : 'Use these settings on other cameras'}</Button>
-          )}
-        </div>
-      </SettingsCard>
+          <SettingRow icon="🎮" title="Use graphics card"
+            subtitle={effectiveGpu ? 'Detection runs on your graphics card, keeping your processor free.' : 'Detection runs on your processor.'}
+            value={gpuValue}
+            onClick={() => kit.ask({
+              title: 'Use graphics card',
+              options: ['Automatic (recommended)', 'Always', 'Never'],
+              details: [
+                hardware?.hasCapableGpu
+                  ? `Uses your ${hardware.gpuName} so detection is faster and your computer stays responsive.`
+                  : 'No suitable graphics card was found, so ArgusView uses your processor.',
+                'Always try the graphics card. If it doesn’t work, ArgusView switches back to the processor by itself.',
+                'Only use the processor. Pick this if you notice problems in games or other apps.'
+              ],
+              selected: gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : 'Automatic (recommended)',
+              apply: (_v, i) => kit.set('alerts', 'aiGpuMode', ['Auto', 'On', 'Off'][i])
+            })} />
+          <Toggle icon="🖼️" label="Keep watching while the dashboard is open" checked={bool(a, 'localRunOnDashboard', false)} onChange={v => kit.set('alerts', 'localRunOnDashboard', v)}
+            description="Normally detection takes a break while you’re looking at your cameras. Turn on if you keep the dashboard open on a second screen." />
+          <MoreOptions label="Technical details">
+            <SegmentRow title="Video capture method" subtitle="Only switch to Compatibility if detection keeps stopping on its own."
+              value={str(a, 'detectionEngine', 'Live')} options={[{ value: 'Live', label: 'Real-time' }, { value: 'Buffered', label: 'Compatibility' }]}
+              onChange={v => kit.set('alerts', 'detectionEngine', v)} />
+            <div className="tech-note">
+              <div><b>Detector:</b> {effectiveModel === 'accurate' ? 'D-FINE-M transformer (COCO 55.1 mAP)' : 'YOLOX-s (COCO 40.5 mAP)'} · ONNX Runtime</div>
+              <div><b>Acceleration:</b> {effectiveGpu ? 'DirectML (GPU), CPU fallback' : 'CPU'}</div>
+              {hardware && <div><b>Hardware:</b> {hardware.cpuModel} · {hardware.cpuThreads} threads · {hardware.totalRamGb} GB RAM · {hardware.gpuName}</div>}
+              <div><b>Pipeline:</b> motion-gated · up to 6 cameras on one shared AI worker</div>
+            </div>
+            <div className="action-row">
+              <Button className="small" onClick={() => setEngine(true)}>Show live engine details</Button>
+            </div>
+          </MoreOptions>
+        </SettingsCard>
+      </div>
     )}
 
-    {enabled && (
-      <SettingsCard icon="⚡" title="Speed & accuracy" description="ArgusView picks what works best for your computer. Most people should leave these on Automatic.">
-        {hardware && (
-          <div className="hw-profile-box">
-            <div className="hw-profile-title">🖥️ Your computer: {hardware.summary}</div>
-            <div className="hw-profile-reason">{hardware.reason}</div>
-          </div>
-        )}
-        <SettingRow icon="🎯" title="Detection quality"
-          subtitle={effectiveModel === 'accurate' ? 'Fewest false alarms, even in busy rooms.' : 'Light on your computer; may be fooled a bit more often.'}
-          value={qualityValue}
-          onClick={() => kit.ask({
-            title: 'Detection quality',
-            options: ['Automatic (recommended)', QUALITY_NAME.accurate, QUALITY_NAME.fast],
-            details: [
-              hardware
-                ? `Right now that’s ${QUALITY_NAME[hardware.recommendedModel]} for your computer. If your computer gets busy, it switches to Light & fast on its own.`
-                : 'Picks the best option for your computer and adjusts on its own if your computer gets busy.',
-              'Fewest false alarms. Recognizes people even in tricky scenes with TVs, posters or furniture. Uses more computer power.',
-              'Uses very little computer power. Great for older or smaller PCs, but may be fooled a little more often.'
-            ],
-            selected: modelMode === 'Accurate' ? QUALITY_NAME.accurate : modelMode === 'Fast' ? QUALITY_NAME.fast : 'Automatic (recommended)',
-            apply: (_v, i) => kit.set('alerts', 'aiModelMode', ['Auto', 'Accurate', 'Fast'][i])
-          })} />
-        <SettingRow icon="🎮" title="Use graphics card"
-          subtitle={effectiveGpu ? 'Detection runs on your graphics card, keeping your processor free.' : 'Detection runs on your processor.'}
-          value={gpuValue}
-          onClick={() => kit.ask({
-            title: 'Use graphics card',
-            options: ['Automatic (recommended)', 'Always', 'Never'],
-            details: [
-              hardware?.hasCapableGpu
-                ? `Uses your ${hardware.gpuName} so detection is faster and your computer stays responsive.`
-                : 'No suitable graphics card was found, so ArgusView uses your processor.',
-              'Always try the graphics card. If it doesn’t work, ArgusView switches back to the processor by itself.',
-              'Only use the processor. Pick this if you notice problems in games or other apps.'
-            ],
-            selected: gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : 'Automatic (recommended)',
-            apply: (_v, i) => kit.set('alerts', 'aiGpuMode', ['Auto', 'On', 'Off'][i])
-          })} />
-        <Toggle icon="🖼️" label="Keep watching while the dashboard is open" checked={bool(a, 'localRunOnDashboard', false)} onChange={v => kit.set('alerts', 'localRunOnDashboard', v)}
-          description="Normally detection takes a break while you’re looking at your cameras. Turn on if you keep the dashboard open on a second screen." />
-        <MoreOptions label="Technical details">
-          <SegmentRow title="Video capture method" subtitle="Only switch to Compatibility if detection keeps stopping on its own."
-            value={str(a, 'detectionEngine', 'Live')} options={[{ value: 'Live', label: 'Real-time' }, { value: 'Buffered', label: 'Compatibility' }]}
-            onChange={v => kit.set('alerts', 'detectionEngine', v)} />
-          <div className="tech-note">
-            <div><b>Detector:</b> {effectiveModel === 'accurate' ? 'D-FINE-M transformer (COCO 55.1 mAP)' : 'YOLOX-s (COCO 40.5 mAP)'} · ONNX Runtime</div>
-            <div><b>Acceleration:</b> {effectiveGpu ? 'DirectML (GPU), CPU fallback' : 'CPU'}</div>
-            {hardware && <div><b>Hardware:</b> {hardware.cpuModel} · {hardware.cpuThreads} threads · {hardware.totalRamGb} GB RAM · {hardware.gpuName}</div>}
-            <div><b>Pipeline:</b> motion-gated · up to 6 cameras on one shared AI worker</div>
-          </div>
+    {enabled && tab === 'clips' && (
+      <div className="sd-split even" role="tabpanel" aria-labelledby="stab-clips">
+        <SettingsCard icon="🔔" title="Alerts & schedule" description="How smart detection alerts look, and when it takes a break.">
+          <SettingRow icon="🪟" title="Popup shows" subtitle="Shared with camera source alerts. Change it under Alert popups."
+            value={previewLabel(previewMode(a))}
+            onClick={() => app.setSettingsCategory('Popups')} />
+          <Toggle icon="⏸️" label="Pause every day at set times" checked={bool(a, 'localQuietEnabled', false)} onChange={v => kit.set('alerts', 'localQuietEnabled', v)}
+            description="Turns smart detection off for all cameras during these hours." />
+          {bool(a, 'localQuietEnabled', false) && <div className="time-pair">
+            <SettingRow title="Pause at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Pause smart detection at', 'localQuietStart', num(a, 'localQuietStart', 1320))} />
+            <SettingRow title="Resume at" value={minuteLabel(num(a, 'localQuietEnd', 420))} onClick={() => kit.askTime('Resume smart detection at', 'localQuietEnd', num(a, 'localQuietEnd', 420))} />
+          </div>}
+          <Hint>Smart detection also follows your quiet hours, snooze and Do Not Disturb from Notifications.</Hint>
+        </SettingsCard>
+
+        <SettingsCard icon="🎞️" title="Saved clips" description="Keep a short video and photo of each detection in Activity. They’re stored only on this computer.">
+          <Toggle label="Save clips of detections" checked={bool(a, 'saveLocalEvents', true)} onChange={v => kit.set('alerts', 'saveLocalEvents', v)} />
+          {bool(a, 'saveLocalEvents', true) && <>
+            <SegmentRow title="Clip length" value={clipSec}
+              options={[{ value: 10, label: '10s' }, { value: 20, label: '20s' }, { value: 30, label: '30s' }]}
+              onChange={v => kit.set('alerts', 'localClipSeconds', v)} />
+            <SegmentRow title="Space to use" subtitle="The oldest clips are deleted automatically to stay under this."
+              value={capMb} options={[{ value: 250, label: '250 MB' }, { value: 500, label: '500 MB' }, { value: 1000, label: '1 GB' }, { value: 2000, label: '2 GB' }]}
+              onChange={v => kit.set('alerts', 'localEventsCapMb', v)} />
+            <SettingRow icon="📁" title="Save location" subtitle={archiveDir?.dir ?? 'ArgusView’s private folder'}
+              value={archiveDir?.custom ? 'Custom folder' : 'Default'}
+              onClick={() => { void api.chooseLocalEventsDir().then(res => { if (res) { setArchiveDir(res); app.setStatus(`Clips will now be saved to ${res.dir}`) } }, e => app.setStatus(message(e))) }} />
+          </>}
           <div className="action-row">
-            <Button className="small" onClick={() => setEngine(true)}>Show live engine details</Button>
+            {archiveDir?.custom && (
+              <Button className="small" onClick={() => { void api.resetLocalEventsDir().then(res => { setArchiveDir(res); app.setStatus('Clips will be saved to the default folder again.') }) }}>Use default folder</Button>
+            )}
+            <Button className="small danger" onClick={() => setClearArchive(true)}>Delete all saved clips</Button>
           </div>
-        </MoreOptions>
-      </SettingsCard>
+        </SettingsCard>
+      </div>
     )}
 
-    {enabled && (
-      <SettingsCard icon="🔔" title="Alerts & schedule" description="How smart detection alerts look, and when it takes a break.">
-        <SettingRow icon="🪟" title="Popup shows" subtitle="Shared with camera source alerts. Change it under Alert popups."
-          value={previewLabel(previewMode(a))}
-          onClick={() => app.setSettingsCategory('Popups')} />
-        <Toggle icon="⏸️" label="Pause every day at set times" checked={bool(a, 'localQuietEnabled', false)} onChange={v => kit.set('alerts', 'localQuietEnabled', v)}
-          description="Turns smart detection off for all cameras during these hours." />
-        {bool(a, 'localQuietEnabled', false) && <div className="time-pair">
-          <SettingRow title="Pause at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Pause smart detection at', 'localQuietStart', num(a, 'localQuietStart', 1320))} />
-          <SettingRow title="Resume at" value={minuteLabel(num(a, 'localQuietEnd', 420))} onClick={() => kit.askTime('Resume smart detection at', 'localQuietEnd', num(a, 'localQuietEnd', 420))} />
-        </div>}
-        <Hint>Smart detection also follows your quiet hours, snooze and Do Not Disturb from Notifications.</Hint>
-      </SettingsCard>
-    )}
-
-    {enabled && (
-      <SettingsCard icon="🎞️" title="Saved clips" description="Keep a short video and photo of each detection in Activity. They’re stored only on this computer.">
-        <Toggle label="Save clips of detections" checked={bool(a, 'saveLocalEvents', true)} onChange={v => kit.set('alerts', 'saveLocalEvents', v)} />
-        {bool(a, 'saveLocalEvents', true) && <>
-          <SegmentRow title="Clip length" value={clipSec}
-            options={[{ value: 10, label: '10s' }, { value: 20, label: '20s' }, { value: 30, label: '30s' }]}
-            onChange={v => kit.set('alerts', 'localClipSeconds', v)} />
-          <SegmentRow title="Space to use" subtitle="The oldest clips are deleted automatically to stay under this."
-            value={capMb} options={[{ value: 250, label: '250 MB' }, { value: 500, label: '500 MB' }, { value: 1000, label: '1 GB' }, { value: 2000, label: '2 GB' }]}
-            onChange={v => kit.set('alerts', 'localEventsCapMb', v)} />
-          <SettingRow icon="📁" title="Save location" subtitle={archiveDir?.dir ?? 'ArgusView’s private folder'}
-            value={archiveDir?.custom ? 'Custom folder' : 'Default'}
-            onClick={() => { void api.chooseLocalEventsDir().then(res => { if (res) { setArchiveDir(res); app.setStatus(`Clips will now be saved to ${res.dir}`) } }, e => app.setStatus(message(e))) }} />
-        </>}
-        <div className="action-row">
-          {archiveDir?.custom && (
-            <Button className="small" onClick={() => { void api.resetLocalEventsDir().then(res => { setArchiveDir(res); app.setStatus('Clips will be saved to the default folder again.') }) }}>Use default folder</Button>
-          )}
-          <Button className="small danger" onClick={() => setClearArchive(true)}>Delete all saved clips</Button>
-        </div>
-      </SettingsCard>
-    )}
+    <Hint>These settings only affect ArgusView. They don’t change anything on your cameras or in their own apps.</Hint>
 
     {zoneCamera && (
       <ZoneEditor cameraKey={zoneCamera.key} cameraName={zoneCamera.name} initialRaw={zoneFor(zoneCamera.key)}

@@ -16,21 +16,51 @@ export const previewMode = (alerts: Record<string, PrefValue>): string => {
   return bool(alerts, 'livePreview', false) ? LIVE : TEXT
 }
 
-/** A settings group with an optional icon, title and one-line plain-language description. */
-export function SettingsCard(props: { children: ReactNode; title?: string; icon?: string; description?: ReactNode; actions?: ReactNode; tone?: 'hero' }): React.JSX.Element {
+/**
+ * A settings group: a distinct header band (icon badge, title, one-line description, optional actions)
+ * that visibly owns the rows nested in the body beneath it.
+ */
+export function SettingsCard(props: { children: ReactNode; title?: string; icon?: string; description?: ReactNode; actions?: ReactNode; tone?: 'hero'; className?: string }): React.JSX.Element {
+  const cls = ['settings-card', 'kit-card', props.tone, props.title ? 'has-head' : '', props.className].filter(Boolean).join(' ')
   return (
-    <div className={`settings-card${props.tone ? ' ' + props.tone : ''}`}>
+    <section className={cls} aria-label={props.title}>
       {props.title && (
-        <div className="card-head">
+        <header className="card-head settings-card-head">
           {props.icon && <span className="card-icon" aria-hidden="true">{props.icon}</span>}
           <div className="card-head-text">
-            <div className="card-title">{props.title}</div>
+            <h3 className="card-title">{props.title}</h3>
             {props.description && <div className="card-desc">{props.description}</div>}
           </div>
           {props.actions && <div className="card-head-actions">{props.actions}</div>}
-        </div>
+        </header>
       )}
-      {props.children}
+      <div className="settings-card-body">{props.children}</div>
+    </section>
+  )
+}
+
+/** Segmented tab bar for splitting a dense settings page into a few calm, focused areas. */
+export function SettingsTabs<T extends string>(props: { value: T; tabs: { value: T; label: string; icon?: string; badge?: string }[]; onChange: (value: T) => void; label: string }): React.JSX.Element {
+  const move = (dir: number): void => {
+    const i = props.tabs.findIndex(t => t.value === props.value)
+    const next = props.tabs[(i + dir + props.tabs.length) % props.tabs.length]
+    props.onChange(next.value)
+    requestAnimationFrame(() => document.getElementById(`stab-${next.value}`)?.focus())
+  }
+  return (
+    <div className="settings-tabs" role="tablist" aria-label={props.label}
+      onKeyDown={e => { if (e.key === 'ArrowRight') { e.preventDefault(); move(1) } else if (e.key === 'ArrowLeft') { e.preventDefault(); move(-1) } }}>
+      {props.tabs.map(t => {
+        const on = t.value === props.value
+        return (
+          <button key={t.value} id={`stab-${t.value}`} type="button" role="tab" aria-selected={on} tabIndex={on ? 0 : -1}
+            className={`settings-tab${on ? ' on' : ''}`} onClick={() => props.onChange(t.value)}>
+            {t.icon && <span className="settings-tab-icon" aria-hidden="true">{t.icon}</span>}
+            <span>{t.label}</span>
+            {t.badge && <span className="settings-tab-badge">{t.badge}</span>}
+          </button>
+        )
+      })}
     </div>
   )
 }

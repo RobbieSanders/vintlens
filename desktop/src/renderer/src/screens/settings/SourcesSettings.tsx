@@ -143,8 +143,11 @@ function ManagePlugins(props: {
   }
 
   return (
-    <div className="sources-secondary">
-      <MoreOptions key={crashed ? 'open' : 'closed'} defaultOpen={crashed} label={count ? `Manage installed plugins (${count})` : 'Install a plugin for another brand'}>
+    <SettingsCard icon="🧩" title={count ? 'Installed plugins' : 'Other camera brands'} className="sources-plugins"
+      description={count
+        ? `${plural(count, 'plugin')} installed${crashed ? ' · one needs attention' : ''} · plugins add support for more camera brands`
+        : 'Install a plugin to connect a camera brand that isn’t built in.'}
+      actions={count > 0 ? <span className="card-count" aria-hidden="true">{count}</span> : undefined}>
         {count > 0 && <div className="source-list">
           {props.plugins.map(p => {
             const st = PLUGIN_STATUS[p.status]
@@ -170,12 +173,15 @@ function ManagePlugins(props: {
           })}
         </div>}
         {error && <div className="field-error" role="alert">{error}</div>}
-        <PluginInstaller onPlugins={props.onPlugins} onReady={props.onInstalled} />
-      </MoreOptions>
+        <div className="sources-secondary">
+          <MoreOptions label={count ? 'Install another plugin' : 'Install a plugin'}>
+            <PluginInstaller onPlugins={props.onPlugins} onReady={props.onInstalled} />
+          </MoreOptions>
+        </div>
 
       {removing && <ConfirmDialog title={`Uninstall ${removing.name}?`} confirm="Uninstall"
         message={`ArgusView will remove ${removing.name} and every account connected through it, along with their cameras on this PC. You can reinstall it any time.`}
         onClose={() => setRemoving(null)} onConfirm={() => uninstall(removing)} />}
-    </div>
+    </SettingsCard>
   )
 }
