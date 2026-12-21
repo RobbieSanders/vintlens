@@ -155,6 +155,51 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireSettings()
     return sources.remove(str(instanceId, 128).trim())
   })
+  const parseRtspInput = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object') throw new SafeError('Invalid camera settings.')
+    const obj = raw as Record<string, unknown>
+    return {
+      name: typeof obj.name === 'string' ? str(obj.name, 120) : '',
+      hdUrl: str(obj.hdUrl, 1024),
+      sdUrl: typeof obj.sdUrl === 'string' && obj.sdUrl.trim() ? str(obj.sdUrl, 1024) : undefined,
+      username: typeof obj.username === 'string' ? str(obj.username, 256) : undefined,
+      password: typeof obj.password === 'string' ? str(obj.password, 512) : undefined,
+      groupLabel: typeof obj.groupLabel === 'string' ? str(obj.groupLabel, 64) : undefined,
+      audio: typeof obj.audio === 'boolean' ? obj.audio : true
+    }
+  }
+  handle('sources:rtsp-test', (_e, input: unknown) => {
+    access.requireSettings()
+    return sources.testRtspStream(parseRtspInput(input))
+  })
+  handle('sources:rtsp-add', (_e, input: unknown) => {
+    access.requireSettings()
+    return sources.addRtspCamera(parseRtspInput(input))
+  })
+  handle('sources:onvif-discover', () => {
+    access.requireSettings()
+    return sources.discoverOnvif()
+  })
+  handle('sources:onvif-inspect', (_e, xaddr: unknown, username?: unknown, password?: unknown) => {
+    access.requireSettings()
+    return sources.inspectOnvif(
+      str(xaddr, 512),
+      typeof username === 'string' ? str(username, 256) : '',
+      typeof password === 'string' ? str(password, 512) : ''
+    )
+  })
+  handle('sources:onvif-add', (_e, raw: unknown) => {
+    access.requireSettings()
+    if (!raw || typeof raw !== 'object') throw new SafeError('Invalid ONVIF camera settings.')
+    const obj = raw as Record<string, unknown>
+    return sources.addOnvifCamera({
+      xaddr: str(obj.xaddr, 512),
+      name: typeof obj.name === 'string' ? str(obj.name, 120) : undefined,
+      username: typeof obj.username === 'string' ? str(obj.username, 256) : undefined,
+      password: typeof obj.password === 'string' ? str(obj.password, 512) : undefined,
+      groupLabel: typeof obj.groupLabel === 'string' ? str(obj.groupLabel, 64) : undefined
+    })
+  })
 
   // ---- Cameras and live streams ----
   handle('cameras:refresh', async () => {

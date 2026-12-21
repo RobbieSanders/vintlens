@@ -4,6 +4,7 @@ const INVOKE = new Set([
   'access:entry', 'access:setup-pin', 'access:unlock', 'access:verify-settings', 'access:change-pin',
   'access:lock', 'access:sign-out', 'access:state', 'access:regrant', 'app:hide', 'app:shown', 'app:version',
   'sources:list', 'sources:vivint-login', 'sources:vivint-verify', 'sources:vivint-renew-login', 'sources:vivint-renew-verify', 'sources:cancel-auth', 'sources:remove',
+  'sources:rtsp-test', 'sources:rtsp-add', 'sources:onvif-discover', 'sources:onvif-inspect', 'sources:onvif-add',
   'cameras:refresh', 'stream:open', 'stream:close', 'stream:error', 'dvr:start', 'dvr:status', 'dvr:stop',
   'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',
   'media:remote-status', 'media:release', 'recordings:list', 'recordings:open-folder', 'recordings:play',

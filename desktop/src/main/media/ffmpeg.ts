@@ -57,7 +57,11 @@ export function markDirect(host: string, reason: string): void {
   if (!directHosts.has(host)) { directHosts.set(host, reason); note(`camera switched to direct connection: ${reason}`) }
 }
 export function usesRelay(stream: Stream): boolean {
-  try { return !!relay?.ready && !directHosts.has(new URL(stream.address).hostname) } catch { return false }
+  try {
+    const u = new URL(stream.address)
+    if (u.protocol !== 'rtsp:') return false
+    return !!relay?.ready && !directHosts.has(u.hostname)
+  } catch { return false }
 }
 export function hostOf(stream: Stream): string {
   try { return new URL(stream.address).hostname } catch { return '' }
@@ -141,8 +145,8 @@ export function rtspUrl(stream: Stream): string {
   }
   if (relay && usesRelay(stream)) return relay.register(stream)
   const url = new URL(stream.address)
-  url.username = stream.username
-  url.password = stream.password
+  if (stream.username) url.username = stream.username
+  if (stream.password) url.password = stream.password
   return url.toString()
 }
 
@@ -210,7 +214,10 @@ export interface InputOptions {
 }
 
 export function rtspInput(stream: Stream, options: InputOptions = {}): string[] {
-  const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-rtsp_transport', 'tcp', '-timeout', '10000000']
+  const isRtsp = /^rtsps?:\/\//i.test(stream.address)
+  const args = ['-hide_banner', '-nostdin', '-loglevel', 'error']
+  if (isRtsp) args.push('-rtsp_transport', 'tcp', '-timeout', '10000000')
+  else args.push('-rw_timeout', '10000000')
   if (options.hardware) args.push('-hwaccel', 'auto')
   // Probing stops as soon as every stream is understood; the limits only matter when a large
   // HD keyframe arrives late. Retries escalate so a big HD stream is not cut off mid-probe.

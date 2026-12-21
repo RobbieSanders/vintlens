@@ -1,0 +1,191 @@
+// Built-in Manual RTSP / Stream URL CameraProvider.
+// Supports local IP cameras and standard stream bridges (go2rtc, Home Assistant, MediaMTX, ring-mqtt).
+// Credentials are stored exclusively in the encrypted SourceVault secrets map.
+import { randomBytes } from 'node:crypto'
+import { SafeError } from '../core/errors'
+import {
+  defaultCapabilities,
+  makeCameraKey,
+  type Camera,
+  type CameraProvider,
+  type ConnectResult,
+  type SecretStore,
+  type SetupField,
+  type Stream,
+  type StreamTransport
+} from '../core/provider'
+import { probeStream, validateStreamUrl } from '../core/streamProbe'
+import type { SourceRecord, SourceVault } from '../vault'
+import type { RtspCameraInput, StreamProbeResult } from '../../shared/types'
+
+export interface StoredRtspCamera {
+  id: string
+  name: string
+  hdUrl: string
+  sdUrl?: string
+  transport: StreamTransport
+  hasAudio: boolean
+}
+
+export function parseStoredRtspCameras(record: SourceRecord | null): StoredRtspCamera[] {
+  if (!record?.metadata.cameras) return []
+  try {
+    const parsed = JSON.parse(record.metadata.cameras)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((c): c is StoredRtspCamera =>
+      !!c && typeof c.id === 'string' && typeof c.name === 'string' && typeof c.hdUrl === 'string'
+    )
+  } catch {
+    return []
+  }
+}
+
+export function buildRtspStreamFromInput(input: RtspCameraInput, subStream = false): Stream {
+  const raw = subStream ? (input.sdUrl ?? '') : input.hdUrl
+  const validated = validateStreamUrl(raw)
+  const username = (input.username?.trim() || validated.embeddedUser || '').slice(0, 256)
+  const password = (input.password || validated.embeddedPass || '').slice(0, 512)
+  return {
+    label: subStream ? 'SD' : 'HD',
+    transport: validated.transport,
+    address: validated.address,
+    username,
+    password
+  }
+}
+
+export class RtspProvider implements CameraProvider {
+  readonly id = 'rtsp'
+  readonly name = 'RTSP / Stream URL'
+
+  constructor(private readonly sourceVault: SourceVault) {}
+
+  setupSchema(): SetupField[] {
+    return [
+      { name: 'name', type: 'text', label: 'Camera name', placeholder: 'Front Driveway', required: true },
+      { name: 'groupLabel', type: 'text', label: 'Site / Group', placeholder: 'Home', required: false },
+      { name: 'hdUrl', type: 'url', label: 'HD stream URL', placeholder: 'rtsp://192.168.1.50:554/stream1', required: true },
+      { name: 'sdUrl', type: 'url', label: 'SD sub-stream URL (optional)', placeholder: 'rtsp://192.168.1.50:554/stream2', required: false },
+      { name: 'username', type: 'text', label: 'Username (optional)', required: false },
+      { name: 'password', type: 'password', label: 'Password (optional)', required: false, secret: true }
+    ]
+  }
+
+  async connect(): Promise<ConnectResult> {
+    return { status: 'connected' }
+  }
+
+  async listCameras(instanceId: string, secrets: SecretStore, label?: string): Promise<Camera[]> {
+    const record = this.sourceVault.get(instanceId)
+    const items = parseStoredRtspCameras(record)
+    const sourceName = label || record?.label || 'RTSP Cameras'
+    return items.map(cam => {
+      const username = secrets.get(`cam:${cam.id}:user`) ?? ''
+      const password = secrets.get(`cam:${cam.id}:pass`) ?? ''
+      const streams: Stream[] = [
+        { label: 'HD', transport: cam.transport, address: cam.hdUrl, username, password }
+      ]
+      if (cam.sdUrl) {
+        streams.push({ label: 'SD', transport: cam.transport, address: cam.sdUrl, username, password })
+      }
+      return {
+        key: makeCameraKey('rtsp', instanceId, cam.id),
+        sourceId: instanceId,
+        sourceName,
+        providerId: 'rtsp',
+        name: cam.name,
+        streams,
+        capabilities: defaultCapabilities({
+          audio: cam.hasAudio,
+          cloudHistory: false,
+          pushEvents: false
+        })
+      }
+    })
+  }
+
+  async testConnection(input: RtspCameraInput): Promise<StreamProbeResult> {
+    const hdStream = buildRtspStreamFromInput(input, false)
+    const hdRes = await probeStream(hdStream)
+    if (!hdRes.ok) return hdRes
+    if (input.sdUrl?.trim()) {
+      const sdStream = buildRtspStreamFromInput(input, true)
+      const sdRes = await probeStream(sdStream)
+      if (!sdRes.ok) {
+        return {
+          ...hdRes,
+          ok: false,
+          detail: `HD stream connected, but SD sub-stream failed: ${sdRes.detail}`
+        }
+      }
+      return {
+        ...hdRes,
+        detail: `HD (${hdRes.resolution ?? hdRes.codec ?? 'OK'}) & SD (${sdRes.resolution ?? sdRes.codec ?? 'OK'}) connected.`
+      }
+    }
+    return hdRes
+  }
+
+  async addCamera(input: RtspCameraInput): Promise<SourceRecord> {
+    const name = input.name.trim()
+    if (!name) throw new SafeError('Enter a camera name.')
+    const hd = validateStreamUrl(input.hdUrl)
+    const sd = input.sdUrl?.trim() ? validateStreamUrl(input.sdUrl) : null
+
+    const username = (input.username?.trim() || hd.embeddedUser || sd?.embeddedUser || '').slice(0, 256)
+    const password = (input.password || hd.embeddedPass || sd?.embeddedPass || '').slice(0, 512)
+    const groupLabel = (input.groupLabel?.trim() || 'RTSP Cameras').slice(0, 64)
+    const hasAudio = input.audio !== false
+
+    // Group cameras sharing the same RTSP site/group label into one source record.
+    const existing = this.sourceVault.byProvider('rtsp').find(s => s.label.toLowerCase() === groupLabel.toLowerCase()) ?? null
+    const now = Date.now()
+    const camId = `cam-${randomBytes(4).toString('hex')}`
+    const newEntry: StoredRtspCamera = {
+      id: camId,
+      name: name.slice(0, 80),
+      hdUrl: hd.address,
+      ...(sd ? { sdUrl: sd.address } : {}),
+      transport: hd.transport,
+      hasAudio
+    }
+
+    if (existing) {
+      const list = parseStoredRtspCameras(existing)
+      list.push(newEntry)
+      const updated = await this.sourceVault.update(existing.instanceId, rec => {
+        rec.metadata.cameras = JSON.stringify(list)
+        rec.metadata.status = 'connected'
+        rec.metadata.error = ''
+        if (username) rec.secrets[`cam:${camId}:user`] = username
+        if (password) rec.secrets[`cam:${camId}:pass`] = password
+      })
+      if (!updated) throw new SafeError('Could not update RTSP source.')
+      return updated
+    }
+
+    const instanceId = `rtsp-${randomBytes(6).toString('hex')}`
+    const secrets: Record<string, string> = {}
+    if (username) secrets[`cam:${camId}:user`] = username
+    if (password) secrets[`cam:${camId}:pass`] = password
+
+    return this.sourceVault.upsert({
+      instanceId,
+      providerId: 'rtsp',
+      label: groupLabel,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+      metadata: {
+        status: 'connected',
+        error: '',
+        cameras: JSON.stringify([newEntry])
+      },
+      secrets
+    })
+  }
+
+  async disconnect(): Promise<void> {
+    // No persistent remote session to tear down.
+  }
+}

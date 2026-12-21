@@ -1,6 +1,6 @@
 import type {
-  AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OverviewView,
-  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamRequest
+  AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
+  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, RtspCameraInput, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamProbeResult, StreamRequest
 } from '../../shared/types'
 
 const bridge = window.vintlens
@@ -29,6 +29,11 @@ export const api = {
   vivintRenewVerify: (instanceId: string, code: string) => call<SourceAuthResult>('sources:vivint-renew-verify', instanceId, code),
   cancelSourceAuth: () => call<void>('sources:cancel-auth'),
   removeSource: (instanceId: string) => call<{ sources: SourceSummary[]; cameras: CameraView[] }>('sources:remove', instanceId),
+  testRtspStream: (input: RtspCameraInput) => call<StreamProbeResult>('sources:rtsp-test', input),
+  addRtspCamera: (input: RtspCameraInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:rtsp-add', input),
+  discoverOnvif: () => call<OnvifDiscoveredDevice[]>('sources:onvif-discover'),
+  inspectOnvif: (xaddr: string, username = '', password = '') => call<OnvifInspectResult>('sources:onvif-inspect', xaddr, username, password),
+  addOnvifCamera: (input: OnvifAddInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:onvif-add', input),
 
   refreshCameras: () => call<CameraView[]>('cameras:refresh'),
   openStream: (request: StreamRequest) => call<StreamHandle>('stream:open', request),

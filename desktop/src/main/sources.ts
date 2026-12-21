@@ -14,8 +14,25 @@ import {
 import * as SecurityPolicy from './core/securityPolicy'
 import { EventStats, VivintClient, type Alert, type AlertBatch, type History, type Overview } from './core/vivint'
 import { cameraView } from './access'
+import {
+  OnvifProvider,
+  discoverOnvifDevices,
+  inspectOnvifDevice,
+  parseStoredOnvifCameras,
+  type OnvifResolvedDevice
+} from './providers/onvif'
+import { RtspProvider, parseStoredRtspCameras } from './providers/rtsp'
 import type { SessionVault, SourceRecord } from './vault'
-import type { CameraView, SourceAuthResult, SourceSummary } from '../shared/types'
+import type {
+  CameraView,
+  OnvifAddInput,
+  OnvifDiscoveredDevice,
+  OnvifInspectResult,
+  RtspCameraInput,
+  SourceAuthResult,
+  SourceSummary,
+  StreamProbeResult
+} from '../shared/types'
 
 export interface SourceManagerHooks {
   onCamerasLoaded(cameras: Camera[]): void
@@ -62,6 +79,9 @@ class BuiltInVivintProvider implements CameraProvider {
 
 export class SourceManager {
   private readonly providers = new Map<string, CameraProvider>()
+  private readonly rtsp: RtspProvider
+  private readonly onvif: OnvifProvider
+  private readonly onvifInspectCache = new Map<string, { resolved: OnvifResolvedDevice; at: number }>()
   private readonly inventoryLock = new Mutex()
   private inventory: { session: string; version: string; until: number; cameras: Camera[] } | null = null
   private pending: PendingAuth | null = null
@@ -71,7 +91,11 @@ export class SourceManager {
     private readonly hooks: SourceManagerHooks,
     private readonly now: () => number = Date.now
   ) {
+    this.rtsp = new RtspProvider(vault.sources)
+    this.onvif = new OnvifProvider(vault.sources)
     this.registerProvider(new BuiltInVivintProvider(vault))
+    this.registerProvider(this.rtsp)
+    this.registerProvider(this.onvif)
     this.vault.onSourceChanged = () => {
       this.inventory = null
       this.hooks.onSourcesChanged(this.listSummaries())
@@ -140,13 +164,19 @@ export class SourceManager {
           : undefined
       }
     }
+    const cameraCount = record.providerId === 'rtsp'
+      ? parseStoredRtspCameras(record).length
+      : record.providerId === 'onvif'
+        ? parseStoredOnvifCameras(record).length
+        : undefined
     return {
       instanceId: record.instanceId,
       providerId: record.providerId,
       label: record.label,
       enabled: record.enabled,
       status: record.metadata.status === 'error' ? 'error' : 'connected',
-      detail: record.metadata.error || undefined
+      ...(cameraCount !== undefined ? { cameraCount } : {}),
+      detail: record.metadata.error || (cameraCount !== undefined ? `${cameraCount} camera${cameraCount === 1 ? '' : 's'}` : undefined)
     }
   }
 
@@ -469,6 +499,58 @@ export class SourceManager {
       active.client.clear()
       if (this.pending === active) this.pending = null
       throw new SafeError(safe(e))
+    }
+  }
+
+  // ---- Built-in Manual RTSP / Stream URL provider ----
+
+  testRtspStream(input: RtspCameraInput): Promise<StreamProbeResult> {
+    return this.rtsp.testConnection(input)
+  }
+
+  async addRtspCamera(input: RtspCameraInput): Promise<{ source: SourceSummary; cameras: CameraView[] }> {
+    const saved = await this.rtsp.addCamera(input)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    this.hooks.onSourcesChanged(this.listSummaries())
+    if (this.hooks.alertsEnabled() && this.hasAnyEnabledSource()) this.hooks.startAlerts()
+    return {
+      source: this.summarize(saved),
+      cameras: cameras.map(cameraView)
+    }
+  }
+
+  // ---- Built-in ONVIF LAN auto-discovery provider ----
+
+  discoverOnvif(timeoutMs = 3000): Promise<OnvifDiscoveredDevice[]> {
+    return discoverOnvifDevices(timeoutMs)
+  }
+
+  async inspectOnvif(xaddr: string, username = '', password = ''): Promise<OnvifInspectResult> {
+    const resolved = await inspectOnvifDevice(xaddr, username, password)
+    const cacheKey = `${resolved.xaddr}|${username.trim()}`
+    this.onvifInspectCache.set(cacheKey, { resolved, at: this.now() })
+    // Never return raw RTSP addresses to renderer windows.
+    const { hdUrl: _hd, sdUrl: _sd, ...safeSummary } = resolved
+    return safeSummary
+  }
+
+  async addOnvifCamera(input: OnvifAddInput): Promise<{ source: SourceSummary; cameras: CameraView[] }> {
+    let cached: OnvifResolvedDevice | undefined
+    for (const [k, v] of this.onvifInspectCache) {
+      if (this.now() - v.at > 120000) { this.onvifInspectCache.delete(k); continue }
+      if (k === `${input.xaddr.trim()}|${(input.username ?? '').trim()}`) cached = v.resolved
+    }
+    const saved = await this.onvif.addCamera(input, cached)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    this.hooks.onSourcesChanged(this.listSummaries())
+    if (this.hooks.alertsEnabled() && this.hasAnyEnabledSource()) this.hooks.startAlerts()
+    return {
+      source: this.summarize(saved),
+      cameras: cameras.map(cameraView)
     }
   }
 

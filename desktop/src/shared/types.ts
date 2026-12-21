@@ -66,12 +66,68 @@ export interface SourceSummary {
   status: SourceStatus
   expiresAt?: number
   daysRemaining?: number
+  cameraCount?: number
   detail?: string
 }
 
 export type SourceAuthResult =
   | { status: 'mfa_required'; prompt: string }
   | { status: 'connected'; source: SourceSummary; cameras: CameraView[] }
+
+export interface StreamProbeResult {
+  ok: boolean
+  codec?: string
+  resolution?: string
+  hasAudio?: boolean
+  latencyMs?: number
+  detail: string
+}
+
+export interface RtspCameraInput {
+  name: string
+  hdUrl: string
+  sdUrl?: string
+  username?: string
+  password?: string
+  groupLabel?: string
+  audio?: boolean
+}
+
+export interface OnvifDiscoveredDevice {
+  xaddr: string
+  host: string
+  port: number
+  name: string
+  hardware?: string
+}
+
+export interface OnvifProfileSummary {
+  token: string
+  name: string
+  width: number
+  height: number
+  encoding: string
+  hasAudio: boolean
+}
+
+export interface OnvifInspectResult {
+  xaddr: string
+  name: string
+  manufacturer?: string
+  model?: string
+  profiles: OnvifProfileSummary[]
+  hasHd: boolean
+  hasSd: boolean
+  hasAudio: boolean
+}
+
+export interface OnvifAddInput {
+  xaddr: string
+  name?: string
+  username?: string
+  password?: string
+  groupLabel?: string
+}
 
 export interface AccessState {
   sessionUntil: number
