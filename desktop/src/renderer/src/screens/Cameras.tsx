@@ -2,10 +2,24 @@ import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, Section, SourceTag, Spinner } from '../components/ui'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
+import { Icon } from '../components/Icon'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
 import { bool, eventTime, hasMultipleSources, num, orderCameras, useApp } from '../state'
 import type { CameraView, HistoryView, LocalAiEvent, SourceStatus, SourceSummary } from '../../../shared/types'
+
+/** Drag-and-drop wiring the dashboard hands to each tile (absent when reordering isn't allowed). */
+interface TileDrag {
+  dragging: boolean
+  dropLabel: string
+  recentlyDragged: () => boolean
+  onDragStart: (e: React.DragEvent) => void
+  onDragEnd: () => void
+  onDragOver: (e: React.DragEvent) => void
+  onDragLeave: (e: React.DragEvent) => void
+  onDrop: (e: React.DragEvent) => void
+}
+const DRAG_MIME = 'application/x-argusview-camera'
 
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
@@ -13,6 +27,7 @@ function Tile(props: {
   onToggleAudio: () => void; onSnapshot: (source: HTMLVideoElement | HTMLCanvasElement | null) => void;
   onPopout: () => void; onOpen: (fullscreen: boolean) => void;
   onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void
+  drag?: TileDrag
 }): React.JSX.Element {
   const app = useApp()
   const frame = useRef<HTMLDivElement>(null)
@@ -23,10 +38,11 @@ function Tile(props: {
   const source = (): HTMLVideoElement | HTMLCanvasElement | null => activeFrameSource(frame.current)
   // Single click opens the camera; double click opens it full screen.
   const click = (): void => {
-    if (clickTimer.current) return
+    if (clickTimer.current || props.drag?.recentlyDragged()) return
     clickTimer.current = window.setTimeout(() => { clickTimer.current = null; props.onOpen(false) }, 230)
   }
   const doubleClick = (): void => {
+    if (props.drag?.recentlyDragged()) return
     if (clickTimer.current) { window.clearTimeout(clickTimer.current); clickTimer.current = null }
     props.onOpen(true)
   }
@@ -71,10 +87,13 @@ function Tile(props: {
   const clock = (s: number): string => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   const snapTime = snap?.capturedAt ? new Date(snap.capturedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''
 
+  const drag = props.drag
+  const dragHint = drag ? ' · drag to reorder' : ''
   return (
-    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}${sleeping ? ' sleeping' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}${sleeping ? ' · On-demand, sleeping' : ''}`}
-      title={sleeping ? 'Click to wake live video · double-click for full screen · right-click for more' : 'Click to open · double-click for full screen · right-click for more'}
-      onClick={sleeping ? () => { if (clickTimer.current) return; clickTimer.current = window.setTimeout(() => { clickTimer.current = null; wake() }, 230) } : click}
+    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}${sleeping ? ' sleeping' : ''}${drag?.dragging ? ' dragging' : ''}${drag?.dropLabel ? ' drop-target' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}${sleeping ? ' · On-demand, sleeping' : ''}`}
+      title={sleeping ? `Click to wake live video · double-click for full screen${dragHint} · right-click for more` : `Click to open · double-click for full screen${dragHint} · right-click for more`}
+      draggable={!!drag} onDragStart={drag?.onDragStart} onDragEnd={drag?.onDragEnd} onDragOver={drag?.onDragOver} onDragLeave={drag?.onDragLeave} onDrop={drag?.onDrop}
+      onClick={sleeping ? () => { if (clickTimer.current || drag?.recentlyDragged()) return; clickTimer.current = window.setTimeout(() => { clickTimer.current = null; wake() }, 230) } : click}
       onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
       onKeyDown={e => { if (e.key === 'Enter') { if (sleeping && !e.altKey) wake(); else props.onOpen(e.altKey) } if (e.key === 'ContextMenu') props.onOptions(source()) }}>
@@ -82,10 +101,10 @@ function Tile(props: {
         {sleeping ? <>
           {snap?.image
             ? <img className="live-video ondemand-still" src={snap.image} alt={`${props.camera.name} snapshot`} draggable={false} />
-            : <div className="ondemand-placeholder" aria-hidden="true"><span className="ondemand-glyph">{snapBusy ? '' : '📷'}</span>{snapBusy ? <Spinner /> : <span>Camera sleeping</span>}</div>}
-          <div className="ondemand-pill" title="Battery-friendly: this camera streams only when you wake it">🔋 {snapTime ? `Snapshot · ${snapTime}` : 'On-demand'}</div>
+            : <div className="ondemand-placeholder" aria-hidden="true"><span className="ondemand-glyph">{snapBusy ? '' : <Icon name="camera" size={28} strokeWidth={1.4} />}</span>{snapBusy ? <Spinner /> : <span>Camera sleeping</span>}</div>}
+          <div className="ondemand-pill" title="Battery-friendly: this camera streams only when you wake it"><Icon name="battery" size={13} /> {snapTime ? `Snapshot · ${snapTime}` : 'On-demand'}</div>
           <div className="ondemand-center" onClick={stop} onDoubleClick={stop}>
-            <button type="button" className="ondemand-wake" onClick={wake} title="Start live video for this camera">▶ Wake live</button>
+            <button type="button" className="ondemand-wake" onClick={wake} title="Start live video for this camera"><Icon name="play" size={14} /> Wake live</button>
           </div>
         </> : <LiveVideo camera={props.camera} hd={false} audio={props.audioOn} mode="grid" transcode={app.transcode} paused={!app.windowVisible} delayMs={props.local * 25}
           onLabel={(text, visible) => { setCaption({ text, visible }); if (visible && text) setLive(false) }} onTiming={props.onTiming}
@@ -100,24 +119,26 @@ function Tile(props: {
             <button type="button" className="ondemand-sleep" onClick={sleep} title="Stop live video and return to snapshots">Sleep</button>
           </div>
         )}
-        {props.alertKind && <div className="tile-alert-pill">● {props.alertKind}</div>}
+        {props.alertKind && <div className="tile-alert-pill"><span className="pill-dot" aria-hidden="true" />{props.alertKind}</div>}
         {!props.alertKind && props.snoozedUntil && props.snoozedUntil > Date.now() && (
-          <div className="tile-snooze-pill">💤 Snoozed until {new Date(props.snoozedUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div>
+          <div className="tile-snooze-pill"><Icon name="bellOff" size={12} /> Snoozed until {new Date(props.snoozedUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div>
         )}
         <div className="tile-actions" onClick={stop} onDoubleClick={stop}>
           {props.canSpotlight && !props.isSpotlightMain && (
-            <button type="button" className="tile-btn" title="Move to Spotlight" onClick={props.onSpotlight}>⤢</button>
+            <button type="button" className="tile-btn" title="Move to Spotlight" onClick={props.onSpotlight}><Icon name="expand" size={14} /></button>
           )}
-          {props.camera.capabilities.audio && <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}>{props.audioOn ? '🔊' : '🔇'}</button>}
-          {sleeping && <button type="button" className={`tile-btn${snapBusy ? ' busy' : ''}`} title="Refresh snapshot now" disabled={snapBusy} onClick={() => loadSnapshot(true)}>↻</button>}
-          {!sleeping && <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}>📷</button>}
-          <button type="button" className="tile-btn" title="Pop out (always on top)" onClick={props.onPopout}>⧉</button>
-          <button type="button" className="tile-btn" title="Open full screen" onClick={() => props.onOpen(true)}>⛶</button>
+          {props.camera.capabilities.audio && <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}><Icon name={props.audioOn ? 'volume' : 'volumeOff'} size={14} /></button>}
+          {sleeping && <button type="button" className={`tile-btn${snapBusy ? ' busy' : ''}`} title="Refresh snapshot now" disabled={snapBusy} onClick={() => loadSnapshot(true)}><Icon name="refresh" size={14} /></button>}
+          {!sleeping && <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}><Icon name="snapshot" size={14} /></button>}
+          <button type="button" className="tile-btn" title="Pop out (always on top)" onClick={props.onPopout}><Icon name="popout" size={14} /></button>
+          <button type="button" className="tile-btn" title="Open full screen" onClick={() => props.onOpen(true)}><Icon name="fullscreen" size={14} /></button>
         </div>
+        {drag?.dropLabel && <div className="tile-drop-hint" aria-hidden="true"><span><Icon name={props.isSpotlightMain ? 'expand' : 'grid'} size={15} />{drag.dropLabel}</span></div>}
       </div>
       <div className="name">
         <span className={`live-dot${live ? ' on' : ''}`} aria-hidden="true" />
-        <span className="tile-label">{favorite ? '★  ' : ''}{props.camera.name}</span>
+        {favorite && <Icon name="star" size={13} className="tile-fav" />}
+        <span className="tile-label">{props.camera.name}</span>
         {props.audioOn && <span className="tile-badge">Audio</span>}
         {props.showSource && <SourceTag name={props.camera.sourceName} providerId={props.camera.providerId} />}
       </div>
@@ -171,11 +192,11 @@ function EmptySources(): React.JSX.Element {
       : 'You’re connected, but no cameras have reported in yet. Check your connections or add another camera.'
   return (
     <div className={`empty-state glass${first ? ' welcome' : ''}`} role="region" aria-label="Cameras">
-      <div className="empty-icon" aria-hidden="true">{first ? '📷' : broken.length ? '⚠️' : '📡'}</div>
+      <div className="empty-icon" aria-hidden="true"><Icon name={first ? 'camera' : broken.length ? 'alert' : 'signal'} size={28} strokeWidth={1.5} /></div>
       <h3>{title}</h3>
       <p>{detail}</p>
       <div className="action-row">
-        <Button primary autoFocus onClick={() => app.openSettings('Sources')}>{first ? 'Add your first camera  ›' : broken.length ? 'Fix connection' : 'Open camera sources'}</Button>
+        <Button primary autoFocus onClick={() => app.openSettings('Sources')}>{first ? <>Add your first camera <Icon name="chevronRight" size={15} /></> : broken.length ? 'Fix connection' : 'Open camera sources'}</Button>
       </div>
       {first && <div className="empty-pills" aria-label="Works with">
         <span className="empty-pill">Local IP &amp; ONVIF cameras</span>
@@ -195,9 +216,10 @@ export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Elemen
     <div className={props.global ? 'app-update-bar' : undefined}>
       <div className="banner update" role="status">
         <span className="banner-title">
-          {u.state === 'available' ? `★  New update available: ArgusView ${u.version}`
-            : u.state === 'downloading' ? `⬇  Downloading ArgusView ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}…`
-            : `★  ArgusView ${u.version} is ready to install!`}
+          <Icon name={u.state === 'downloading' ? 'download' : 'sparkles'} size={15} />
+          {u.state === 'available' ? `New update available: ArgusView ${u.version}`
+            : u.state === 'downloading' ? `Downloading ArgusView ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}…`
+            : `ArgusView ${u.version} is ready to install!`}
         </span>
         <div className="banner-actions">
           {u.state === 'available' && <Button className="update-btn" onClick={() => void api.downloadUpdate()}>Download update</Button>}
@@ -223,6 +245,9 @@ export function Grid(): React.JSX.Element {
   const [audioKey, setAudioKey] = useState<string>('')
   const [patrolPaused, setPatrolPaused] = useState(false)
   const [feedLocal, setFeedLocal] = useState<LocalAiEvent[]>([])
+  const [dragKey, setDragKey] = useState<string | null>(null)
+  const [overKey, setOverKey] = useState<string | null>(null)
+  const dragEndedAt = useRef(0)
   const openedAt = useRef(performance.now())
   const timings = useRef(new Map<string, string>())
   const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
@@ -295,6 +320,66 @@ export function Grid(): React.JSX.Element {
   const localOnDash = bool(app.prefs.alerts, 'localRunOnDashboard', false)
   const aiStatusNote = localAiOn ? (localOnDash ? '  ·  Smart detection on' : '  ·  Smart detection paused while you watch') : ''
   const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 && !isSpotlight ? `  ·  Page ${page + 1} of ${pages}` : ''}${dnd ? '  ·  Do Not Disturb' : ''}${aiStatusNote}`
+  const armState = overview?.arm ?? ''
+  const armTone = /disarm|off/i.test(armState) ? 'idle' : armState ? 'armed' : 'idle'
+
+  // ── Drag-and-drop reordering, straight on the live dashboard ──
+  const canDrag = !app.notificationOnly && cameras.length > 1
+  /** Persist a full camera order (hidden cameras included) and optionally a new Spotlight camera in one write. */
+  const persistOrder = (next: CameraView[], spotlight?: string): void => {
+    const updates: Record<string, string | number> = {}
+    next.forEach((c, i) => { updates['order:' + c.key] = i })
+    if (spotlight) updates.spotlightCamera = spotlight
+    void app.setPrefsMany('layout', updates)
+  }
+  const dropCamera = (fromKey: string, toKey: string): void => {
+    if (!fromKey || fromKey === toKey) return
+    const full = orderCameras(app.allCameras, app.prefs.layout)
+    const from = full.findIndex(c => c.key === fromKey), to = full.findIndex(c => c.key === toKey)
+    if (from < 0 || to < 0) return
+    const next = [...full]
+    if (isSpotlight && (fromKey === spotlightKey || toKey === spotlightKey)) {
+      // Spotlight swap: the two cameras trade places so the old Spotlight lands exactly where the new one was.
+      ;[next[from], next[to]] = [next[to], next[from]]
+      persistOrder(next, fromKey === spotlightKey ? toKey : fromKey)
+      app.toast(`${full[fromKey === spotlightKey ? to : from].name} is now in Spotlight.`)
+      return
+    }
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    persistOrder(next)
+  }
+  const tileDrag = (camera: CameraView, isMain: boolean): TileDrag | undefined => canDrag ? {
+    dragging: dragKey === camera.key,
+    dropLabel: dragKey && overKey === camera.key && dragKey !== camera.key
+      ? (isSpotlight && isMain ? 'Drop to spotlight' : isSpotlight && dragKey === spotlightKey ? 'Drop to swap with Spotlight' : 'Drop to move here')
+      : '',
+    recentlyDragged: () => !!dragKey || performance.now() - dragEndedAt.current < 350,
+    onDragStart: e => {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData(DRAG_MIME, camera.key)
+      e.dataTransfer.setData('text/plain', camera.name)
+      setDragKey(camera.key)
+    },
+    onDragEnd: () => { dragEndedAt.current = performance.now(); setDragKey(null); setOverKey(null) },
+    onDragOver: e => {
+      if (!dragKey) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      if (overKey !== camera.key) setOverKey(camera.key)
+    },
+    onDragLeave: e => {
+      const next = e.relatedTarget as Node | null
+      if (!next || !(e.currentTarget as HTMLElement).contains(next)) setOverKey(k => (k === camera.key ? null : k))
+    },
+    onDrop: e => {
+      e.preventDefault()
+      const from = e.dataTransfer.getData(DRAG_MIME) || dragKey || ''
+      dragEndedAt.current = performance.now()
+      setDragKey(null); setOverKey(null)
+      dropCamera(from, camera.key)
+    }
+  } : undefined
 
   const quickSnooze = (mins: number): void => {
     void api.snoozeAlerts(mins).then(() => api.prefs()).then(p => {
@@ -330,7 +415,35 @@ export function Grid(): React.JSX.Element {
 
   return (
     <div className="page">
-      <Heading title="ArgusView" status={app.status || status} />
+      <header className="dash-bar">
+        <div className="dash-brand">
+          <img src={markIcon} alt="" className="dash-mark" />
+          <h1>ArgusView</h1>
+          <span className="dash-status" title={status}>
+            <span className={`dash-dot ${cameras.length ? armTone : 'off'}`} aria-hidden="true" />
+            {cameras.length} camera{cameras.length === 1 ? '' : 's'}
+            {armState && <><span className="dash-sep" aria-hidden="true">·</span>{armState}</>}
+          </span>
+          {pages > 1 && !isSpotlight && <span className="dash-chip">Page {page + 1}/{pages}</span>}
+          {dnd && <span className="dash-chip warn"><Icon name="moon" size={12} />DND</span>}
+          {snoozed && <span className="dash-chip warn"><Icon name="bellOff" size={12} />Snoozed</span>}
+          {localAiOn && <span className={`dash-chip${localOnDash ? ' accent' : ''}`} title={localOnDash ? 'Smart detection is running' : 'Smart detection pauses while you watch the dashboard'}><Icon name="sparkles" size={12} />{localOnDash ? 'Smart detection' : 'Detection paused'}</span>}
+          {app.status && <span className="dash-note" role="status">{app.status}</span>}
+        </div>
+        <nav className="dash-cmds" aria-label="Dashboard">
+          <div className="cmd-group">
+            <button type="button" className="cmd" onClick={() => app.go({ name: 'list' })} title="Browse every camera, including hidden ones"><Icon name="grid" size={15} /><span>All cameras</span></button>
+            <button type="button" className="cmd" onClick={() => app.go({ name: 'activity' })} title="Recorded events and alert history"><Icon name="activity" size={15} /><span>Activity</span></button>
+            <button type="button" className={`cmd${feedOpen ? ' on' : ''}`} aria-pressed={feedOpen} onClick={() => void app.setPref('layout', 'alertFeedOpen', !feedOpen)} title="Toggle live alert feed sidebar"><Icon name="feed" size={15} /><span>Feed</span></button>
+          </div>
+          <span className="cmd-divider" aria-hidden="true" />
+          <div className="cmd-group">
+            <button type="button" className={`cmd${quickOpen ? ' on' : ''}`} aria-expanded={quickOpen} onClick={() => { setQuickOpen(v => !v); void api.savedPopoutCount().then(setSavedPopouts, () => {}) }} title="Quick controls without leaving live cameras"><Icon name="bolt" size={15} /><span>Quick</span></button>
+            <button type="button" className="cmd" onClick={() => app.openSettings()} title="Settings"><Icon name="settings" size={15} /><span>Settings</span></button>
+            <button type="button" className="cmd lock" onClick={() => app.lock('Camera access locked.')} title="Lock camera access"><Icon name="lock" size={15} /><span>Lock</span></button>
+          </div>
+        </nav>
+      </header>
       <RenewBanner />
       {snoozed && (
         <div className="banner info" role="status">
@@ -338,22 +451,23 @@ export function Grid(): React.JSX.Element {
           <Button onClick={() => quickSnooze(0)}>Resume alerts</Button>
         </div>
       )}
-      <div className="toolbar">
-        <Button onClick={() => app.go({ name: 'list' })}>All cameras</Button>
-        <Button onClick={() => app.go({ name: 'activity' })}>Activity</Button>
-        <Button onClick={() => void app.setPref('layout', 'alertFeedOpen', !feedOpen)} primary={feedOpen} title="Toggle live alert feed sidebar">📋 Feed</Button>
-        <Button onClick={() => { setQuickOpen(v => !v); void api.savedPopoutCount().then(setSavedPopouts, () => {}) }} primary={quickOpen} title="Quick controls without leaving live cameras">⚡ Quick</Button>
-        <Button onClick={() => app.openSettings()}>Settings</Button>
-        <Button onClick={() => app.lock('Camera access locked.')}>Lock</Button>
-        {patrolSec > 0 && (
-          <Button onClick={() => setPatrolPaused(p => !p)} title="Click to pause or resume Camera Patrol">
-            {patrolPaused ? `⏸ Patrol (${patrolSec}s)` : `⟳ Patrol (${patrolSec}s)`}
-          </Button>
-        )}
-        {audioKey && <Button onClick={() => setAudioKey('')} title="Mute dashboard audio">🔇 Mute audio</Button>}
-        {pages > 1 && !isSpotlight && <Button disabled={page === 0} onClick={() => app.setGridPage(page - 1)}>‹ Previous</Button>}
-        {pages > 1 && !isSpotlight && <Button disabled={page + 1 >= pages} onClick={() => app.setGridPage(page + 1)}>Next ›</Button>}
-      </div>
+      {(patrolSec > 0 || audioKey || (pages > 1 && !isSpotlight)) && (
+        <div className="dash-subbar">
+          {patrolSec > 0 && (
+            <button type="button" className={`cmd small${patrolPaused ? '' : ' on'}`} onClick={() => setPatrolPaused(p => !p)} title="Click to pause or resume Camera Patrol">
+              <Icon name={patrolPaused ? 'pause' : 'refresh'} size={14} /><span>Patrol {patrolPaused ? 'paused' : `· ${patrolSec}s`}</span>
+            </button>
+          )}
+          {audioKey && <button type="button" className="cmd small" onClick={() => setAudioKey('')} title="Mute dashboard audio"><Icon name="volumeOff" size={14} /><span>Mute audio</span></button>}
+          {pages > 1 && !isSpotlight && (
+            <div className="cmd-pager">
+              <button type="button" className="cmd small" disabled={page === 0} onClick={() => app.setGridPage(page - 1)} title="Previous page"><Icon name="chevronLeft" size={14} /><span>Previous</span></button>
+              <span className="cmd-page">{page + 1} / {pages}</span>
+              <button type="button" className="cmd small" disabled={page + 1 >= pages} onClick={() => app.setGridPage(page + 1)} title="Next page"><span>Next</span><Icon name="chevronRight" size={14} /></button>
+            </div>
+          )}
+        </div>
+      )}
       {quickOpen && (
         <div className="quick-panel glass" role="region" aria-label="Quick controls">
           <div className="quick-group">
@@ -389,14 +503,14 @@ export function Grid(): React.JSX.Element {
             {savedPopouts > 0 && (
               <Button className="small" onClick={() => {
                 void api.restorePopouts().then(n => app.toast(n > 0 ? `Restored ${n} pop-out window${n === 1 ? '' : 's'}.` : 'Saved pop-out windows are already open.'))
-              }}>⧉ Restore pop-outs ({savedPopouts})</Button>
+              }}><Icon name="popout" size={13} /> Restore pop-outs ({savedPopouts})</Button>
             )}
           </div>
         </div>
       )}
       {visible.length > 0 && (
         <div className="dash-body">
-          <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
+          <div className={`grid ${gridClass}${dragKey ? ' drag-active' : ''}`} key={`${page}:${gridClass}:${visible.length}`}>
             {visible.map((camera, local) => (
               <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
                 audioOn={audioKey === camera.key && camera.capabilities.audio} showSource={multiSource}
@@ -405,6 +519,7 @@ export function Grid(): React.JSX.Element {
                 isSpotlightMain={isSpotlight && local === 0}
                 canSpotlight={isSpotlight}
                 onSpotlight={() => void app.setPref('layout', 'spotlightCamera', camera.key)}
+                drag={tileDrag(camera, isSpotlight && local === 0)}
                 onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
                 onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
                 onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
@@ -416,7 +531,7 @@ export function Grid(): React.JSX.Element {
             <aside className="alert-feed-rail glass" aria-label="Recent alerts">
               <div className="alert-feed-head">
                 <span>Recent alerts</span>
-                <Button className="small" onClick={() => app.go({ name: 'activity' })}>All ›</Button>
+                <Button className="small" onClick={() => app.go({ name: 'activity' })}>All <Icon name="chevronRight" size={13} /></Button>
               </div>
               <div className="alert-feed-list">
                 {feedItems.length === 0 && <div className="hint">No recent alerts yet.</div>}
@@ -494,10 +609,10 @@ export function List(): React.JSX.Element {
               onKeyDown={e => { if (e.key === 'Enter') app.showSingle(c, app.preferredHd(c), 'list') }}>
               <img className="icon glass" src={markIcon} alt="" />
               <div style={{ minWidth: 0 }}>
-                <div className="title">{favorite ? '★  ' : ''}{c.name}</div>
+                <div className="title">{favorite && <Icon name="star" size={13} className="tile-fav" />}{c.name}</div>
                 <div className="sub">{multiSource && <SourceTag name={c.sourceName} providerId={c.providerId} />}{hidden ? 'Hidden from dashboard · View live' : 'View live'}</div>
               </div>
-              <span className="chev">›</span>
+              <span className="chev"><Icon name="chevronRight" size={16} /></span>
             </div>
           )
         })}
@@ -580,17 +695,17 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
             draggable onDragStart={() => setDragKey(camera.key)} onDragEnd={() => setDragKey(null)}
             onDragOver={e => { if (dragKey && group.some(c => c.key === dragKey)) e.preventDefault() }}
             onDrop={e => { e.preventDefault(); void dropInGroup(group, isFavoritesGroup, camera.key) }}>
-            <span className="manage-handle" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+            <span className="manage-handle" title="Drag to reorder" aria-hidden="true"><Icon name="grip" size={16} /></span>
             <span className="manage-num">{offset + i + 1}</span>
             <div className="manage-info">
               <div className="manage-name">{camera.name}</div>
               <div className="manage-meta">{multiSource && <SourceTag name={camera.sourceName} providerId={camera.providerId} />}{hidden ? 'Hidden from dashboard (still in All cameras)' : favorite ? 'Pinned to top of dashboard' : 'Shown on dashboard'}</div>
             </div>
             <div className="manage-actions">
-              <Button className="small" onClick={() => void app.setPref('layout', 'favorite:' + camera.key, !favorite)} title={favorite ? 'Remove from favorites' : 'Pin as favorite'}>{favorite ? '★ Favorite' : '☆ Favorite'}</Button>
+              <Button className="small" onClick={() => void app.setPref('layout', 'favorite:' + camera.key, !favorite)} title={favorite ? 'Remove from favorites' : 'Pin as favorite'}><Icon name="star" size={13} className={favorite ? 'tile-fav' : undefined} /> Favorite</Button>
               <Button className="small" onClick={() => void app.setPref('layout', 'hidden:' + camera.key, !hidden)} title={hidden ? 'Show on dashboard' : 'Hide from dashboard'}>{hidden ? 'Show' : 'Hide'}</Button>
-              <Button className="small" disabled={i === 0} onClick={() => void moveInGroup(group, isFavoritesGroup, i, -1)} title="Move up">↑</Button>
-              <Button className="small" disabled={i + 1 >= group.length} onClick={() => void moveInGroup(group, isFavoritesGroup, i, 1)} title="Move down">↓</Button>
+              <Button className="small" disabled={i === 0} onClick={() => void moveInGroup(group, isFavoritesGroup, i, -1)} title="Move up"><Icon name="chevronDown" size={14} style={{ transform: 'rotate(180deg)' }} /></Button>
+              <Button className="small" disabled={i + 1 >= group.length} onClick={() => void moveInGroup(group, isFavoritesGroup, i, 1)} title="Move down"><Icon name="chevronDown" size={14} /></Button>
             </div>
           </div>
         )

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, SourceTag, Toggle } from '../../components/ui'
+import { Icon } from '../../components/Icon'
 import { bool, hasMultipleSources, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
 import type { AiHardwareProfile, CameraAiStatus, PrefValue } from '../../../../shared/types'
@@ -188,14 +189,14 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   }
 
   const tabs: { value: SdTab; label: string; icon: string; badge?: string }[] = [
-    { value: 'cameras', label: 'Cameras', icon: '📷', badge: `${watching}/${ordered.length}` },
-    { value: 'speed', label: 'Speed & hardware', icon: '⚡' },
-    { value: 'clips', label: 'Schedule & clips', icon: '🎞️' }
+    { value: 'cameras', label: 'Cameras', icon: 'camera', badge: `${watching}/${ordered.length}` },
+    { value: 'speed', label: 'Speed & hardware', icon: 'cpu' },
+    { value: 'clips', label: 'Schedule & clips', icon: 'calendar' }
   ]
 
   return <>
     <div className={`sd-master${enabled ? ' on' : ''}`}>
-      <span className="sd-master-icon" aria-hidden="true">✨</span>
+      <span className="sd-master-icon" aria-hidden="true"><Icon name="sparkles" size={20} /></span>
       <div className="sd-master-text">
         <div className="sd-master-title">
           Smart detection
@@ -206,9 +207,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         </div>
         {enabled && (
           <div className="status-chips sd-master-chips">
-            <span className="status-chip good">🎯 {hardware ? QUALITY_NAME[effectiveModel] : 'Checking your computer…'}</span>
-            {hardware && <span className="status-chip">{effectiveGpu ? '⚡ Using your graphics card' : '🖥️ Using your processor'}</span>}
-            <span className="status-chip">📷 {watching} of {ordered.length} camera{ordered.length === 1 ? '' : 's'} watched</span>
+            <span className="status-chip good"><Icon name="target" size={13} />{hardware ? QUALITY_NAME[effectiveModel] : 'Checking your computer…'}</span>
+            {hardware && <span className="status-chip"><Icon name={effectiveGpu ? 'gpu' : 'cpu'} size={13} />{effectiveGpu ? 'Using your graphics card' : 'Using your processor'}</span>}
+            <span className="status-chip"><Icon name="camera" size={13} />{watching} of {ordered.length} camera{ordered.length === 1 ? '' : 's'} watched</span>
           </div>
         )}
       </div>
@@ -228,7 +229,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && tab === 'cameras' && (
       <div className="sd-split" role="tabpanel" aria-labelledby="stab-cameras">
-        <SettingsCard icon="📷" title="Watched cameras" description="Turn on the cameras to watch (up to 6). Click one to adjust it."
+        <SettingsCard icon="camera" title="Watched cameras" description="Turn on the cameras to watch (up to 6). Click one to adjust it."
           actions={<span className="card-count" title={`${watching} of ${ordered.length} watched`}>{watching}/{ordered.length}</span>}>
           {ordered.map(cam => {
             const active = selectedKeys.includes(cam.key)
@@ -263,7 +264,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           {!ordered.length && !unsupported.length && <Hint>No cameras yet. Use Settings › Cameras › Refresh camera list.</Hint>}
           {unsupported.length > 0 && (
             <div className="capability-hint" role="note">
-              <span aria-hidden="true">🔋</span>
+              <Icon name="battery" size={14} />
               <span>
                 <b>{unsupported.length === 1 ? unsupported[0].name : `${unsupported.length} cameras`}</b>
                 {unsupported.length === 1 ? ' isn’t' : ' aren’t'} listed because battery and on-demand cameras only wake up when something happens, so they can’t run smart detection around the clock. You’ll still get {unsupported.length === 1 ? 'its' : 'their'} own motion alerts.
@@ -273,8 +274,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         </SettingsCard>
 
         {currentCam ? (
-          <SettingsCard icon="🎛️" title={`${currentCam.name} settings`} description="Every camera can have its own settings."
-            actions={<Button className="small" primary onClick={() => setMotionTest(true)} title={`Test ${currentCam.name} live`}>▶ Test live</Button>}>
+          <SettingsCard icon="sliders" title={`${currentCam.name} settings`} description="Every camera can have its own settings."
+            actions={<Button className="small" primary onClick={() => setMotionTest(true)} title={`Test ${currentCam.name} live`}><Icon name="play" size={13} /> Test live</Button>}>
             {!camActive && (
               <div className="settings-note">
                 <span>{currentCam.name} isn’t being watched yet. Changes are saved and start working once you turn it on.</span>
@@ -282,28 +283,28 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
               </div>
             )}
 
-            <SegmentRow title="Alert me about" icon="🔍"
+            <SegmentRow title="Alert me about" icon="eye"
               subtitle={ai ? 'Recognizes what’s actually there, so rain, shadows and bugs won’t set it off.' : 'Any change in the picture. Simpler, but expect more false alarms.'}
               value={ai ? 'ai' : 'basic'}
               options={[{ value: 'ai', label: 'Specific things' }, { value: 'basic', label: 'Any movement' }]}
               onChange={v => kit.set('alerts', 'localDetectionMode:' + ck, v === 'basic' ? 'Basic motion' : 'AI person')} />
             {ai && (
               <div className="object-chips" role="group" aria-label="Things to look for">
-                {([['aiDetectPerson', '🧍', 'People', true], ['aiDetectVehicle', '🚗', 'Vehicles', false], ['aiDetectAnimal', '🐾', 'Animals', false]] as const).map(([field, icon, label, def]) => {
+                {([['aiDetectPerson', 'person', 'People', true], ['aiDetectVehicle', 'car', 'Vehicles', false], ['aiDetectAnimal', 'paw', 'Animals', false]] as const).map(([field, icon, label, def]) => {
                   const on = camBool(ck, field, def)
                   return (
                     <button key={field} type="button" role="checkbox" aria-checked={on} className={`object-chip${on ? ' on' : ''}`} onClick={() => toggleObjectClass(ck, field)}>
-                      <span className="object-icon" aria-hidden="true">{icon}</span>
+                      <span className="object-icon" aria-hidden="true"><Icon name={icon} size={22} strokeWidth={1.5} /></span>
                       <span>{label}</span>
-                      <span className="object-check" aria-hidden="true">{on ? '✓' : ''}</span>
+                      <span className="object-check" aria-hidden="true">{on && <Icon name="check" size={13} strokeWidth={2.2} />}</span>
                     </button>
                   )
                 })}
               </div>
             )}
-            <SettingRow icon="🗺️" title="Detection area" subtitle="Watch the whole picture, or draw boxes to focus on a spot or ignore a busy street."
+            <SettingRow icon="zone" title="Detection area" subtitle="Watch the whole picture, or draw boxes to focus on a spot or ignore a busy street."
               value={zoneFriendly(zoneFor(ck))} onClick={() => setZoneCamera({ key: ck, name: currentCam.name })} />
-            <SegmentRow title="Sensitivity" icon="📶"
+            <SegmentRow title="Sensitivity" icon="sliders"
               subtitle={ai ? 'Higher catches smaller or farther-away things, but may cause more false alarms.' : 'Higher reacts to smaller movements.'}
               value={sens} options={SENSITIVITY}
               onChange={v => kit.set('alerts', 'localMotionSensitivity:' + ck, v)} />
@@ -311,34 +312,34 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             <MoreOptions label="More camera options">
               {ai && <>
                 <Subhead>Accuracy</Subhead>
-                <SegmentRow title="Double-check before alerting" icon="✅"
+                <SegmentRow title="Double-check before alerting" icon="shieldCheck"
                   subtitle={confirm === 'Responsive' ? 'Alerts the instant something is spotted.' : confirm === 'Strict' ? 'Waits until it’s seen clearly a few times in a row. Hardly ever fooled.' : 'Confirms quickly to avoid one-off mistakes.'}
                   value={confirm} options={CONFIRM}
                   onChange={v => kit.set('alerts', 'aiConfirmMode:' + ck, v)} />
-                <Toggle icon="🛋️" label="Ignore things that never move" checked={camBool(ck, 'aiIgnoreStatic', true)} onChange={v => kit.set('alerts', 'aiIgnoreStatic:' + ck, v)}
+                <Toggle icon="target" label="Ignore things that never move" checked={camBool(ck, 'aiIgnoreStatic', true)} onChange={v => kit.set('alerts', 'aiIgnoreStatic:' + ck, v)}
                   description="Stops alerts about things that are always in view, like a TV, a poster or a parked car." />
-                <Toggle icon="🌙" label="Improve night vision" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)}
+                <Toggle icon="moon" label="Improve night vision" checked={camBool(ck, 'aiNight', false)} onChange={v => kit.set('alerts', 'aiNight:' + ck, v)}
                   description="Brightens dark night-vision video so people are easier to spot." />
               </>}
 
               <Subhead>When it alerts</Subhead>
-              <SegmentRow title="When to alert" icon="🛡️"
+              <SegmentRow title="When to alert" icon="shield"
                 subtitle={alwaysAlert ? 'Any time, even when your alarm is off.' : 'Follows the alarm modes you picked under Notifications.'}
                 value={alwaysAlert ? 'always' : 'match'}
                 options={[{ value: 'match', label: 'Based on alarm' }, { value: 'always', label: 'Always' }]}
                 onChange={v => kit.set('alerts', 'localAlwaysAlert:' + ck, v === 'always')} />
-              <Toggle icon="🕒" label="Only watch during certain hours" checked={schedEnabled} onChange={v => kit.set('alerts', 'aiScheduleEnabled:' + ck, v)}
+              <Toggle icon="clock" label="Only watch during certain hours" checked={schedEnabled} onChange={v => kit.set('alerts', 'aiScheduleEnabled:' + ck, v)}
                 description={schedEnabled ? `Watching from ${minuteLabel(schedStart)} to ${minuteLabel(schedEnd)}.` : 'Watch around the clock.'} />
               {schedEnabled && <div className="time-pair">
                 <SettingRow title="From" value={minuteLabel(schedStart)} onClick={() => kit.askTime(`${currentCam.name} · Start watching at`, 'aiScheduleStart:' + ck, schedStart)} />
                 <SettingRow title="Until" value={minuteLabel(schedEnd)} onClick={() => kit.askTime(`${currentCam.name} · Stop watching at`, 'aiScheduleEnd:' + ck, schedEnd)} />
               </div>}
               {ai && (
-                <SegmentRow title="Someone hanging around" icon="⏱️" subtitle="Send an extra, urgent alert if a person stays in view this long."
+                <SegmentRow title="Someone hanging around" icon="walk" subtitle="Send an extra, urgent alert if a person stays in view this long."
                   value={lingerSec} options={[{ value: 0, label: 'Off' }, { value: 15, label: '15s' }, { value: 30, label: '30s' }, { value: 60, label: '60s' }]}
                   onChange={v => kit.set('alerts', 'aiLingerSeconds:' + ck, v)} />
               )}
-              <SettingRow icon="🔕" title="Wait between alerts" subtitle="How long this camera stays quiet after it alerts you."
+              <SettingRow icon="bellOff" title="Wait between alerts" subtitle="How long this camera stays quiet after it alerts you."
                 value={cooldownLabel(cooldownSec)}
                 onClick={() => kit.ask({
                   title: `${currentCam.name} · Wait between alerts`,
@@ -350,17 +351,17 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
               {ai && <>
                 <Subhead>Video</Subhead>
-                <SegmentRow title="Video detail" icon="🎥" disabled={!camHasHd}
+                <SegmentRow title="Video detail" icon="video" disabled={!camHasHd}
                   subtitle={camHasHd ? 'High helps spot people farther away, but uses more computer power.' : 'This camera only offers standard video.'}
                   value={quality} options={[{ value: 'SD', label: 'Standard' }, { value: 'HD', label: 'High' }]}
                   onChange={v => kit.set('alerts', 'aiQuality:' + ck, v)} />
-                <SegmentRow title="Part of the picture to check" icon="🔭" subtitle="Zooming into the center helps with small, far-away subjects on wide cameras."
+                <SegmentRow title="Part of the picture to check" icon="crop" subtitle="Zooming into the center helps with small, far-away subjects on wide cameras."
                   value={framing} options={[{ value: 'Full view', label: 'Whole picture' }, { value: 'Center zoom', label: 'Zoom into center' }]}
                   onChange={v => kit.set('alerts', 'aiFraming:' + ck, v)} />
               </>}
 
               <div className="action-row">
-                <Button onClick={() => setMotionTest(true)}>▶ Test {currentCam.name} live</Button>
+                <Button onClick={() => setMotionTest(true)}><Icon name="play" size={14} /> Test {currentCam.name} live</Button>
                 {ordered.length > 1 && (
                   <Button disabled={copying} onClick={() => void copySettingsToAll()}>{copying ? 'Copying…' : 'Use these settings on other cameras'}</Button>
                 )}
@@ -368,7 +369,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             </MoreOptions>
           </SettingsCard>
         ) : (
-          <SettingsCard icon="🎛️" title="Camera settings" description="Pick a camera on the left to adjust it.">
+          <SettingsCard icon="sliders" title="Camera settings" description="Pick a camera on the left to adjust it.">
             <Hint>Once you have a camera that supports smart detection, its settings show up here.</Hint>
           </SettingsCard>
         )}
@@ -377,14 +378,14 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && tab === 'speed' && (
       <div role="tabpanel" aria-labelledby="stab-speed" className="sd-panel">
-        <SettingsCard icon="⚡" title="Speed & accuracy" description="ArgusView picks what works best for your computer. Most people should leave these on Automatic.">
+        <SettingsCard icon="bolt" title="Speed & accuracy" description="ArgusView picks what works best for your computer. Most people should leave these on Automatic.">
           {hardware ? (
             <div className="hw-profile-box">
-              <div className="hw-profile-title">🖥️ Your computer: {hardware.summary}</div>
+              <div className="hw-profile-title"><Icon name="cpu" size={15} /> Your computer: {hardware.summary}</div>
               <div className="hw-profile-reason">{hardware.reason}</div>
             </div>
           ) : <Hint>Checking your computer…</Hint>}
-          <SettingRow icon="🎯" title="Detection quality"
+          <SettingRow icon="target" title="Detection quality"
             subtitle={effectiveModel === 'accurate' ? 'Fewest false alarms, even in busy rooms.' : 'Light on your computer; may be fooled a bit more often.'}
             value={qualityValue}
             onClick={() => kit.ask({
@@ -400,7 +401,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
               selected: modelMode === 'Accurate' ? QUALITY_NAME.accurate : modelMode === 'Fast' ? QUALITY_NAME.fast : 'Automatic (recommended)',
               apply: (_v, i) => kit.set('alerts', 'aiModelMode', ['Auto', 'Accurate', 'Fast'][i])
             })} />
-          <SettingRow icon="🎮" title="Use graphics card"
+          <SettingRow icon="gpu" title="Use graphics card"
             subtitle={effectiveGpu ? 'Detection runs on your graphics card, keeping your processor free.' : 'Detection runs on your processor.'}
             value={gpuValue}
             onClick={() => kit.ask({
@@ -416,7 +417,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
               selected: gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : 'Automatic (recommended)',
               apply: (_v, i) => kit.set('alerts', 'aiGpuMode', ['Auto', 'On', 'Off'][i])
             })} />
-          <Toggle icon="🖼️" label="Keep watching while the dashboard is open" checked={bool(a, 'localRunOnDashboard', false)} onChange={v => kit.set('alerts', 'localRunOnDashboard', v)}
+          <Toggle icon="grid" label="Keep watching while the dashboard is open" checked={bool(a, 'localRunOnDashboard', false)} onChange={v => kit.set('alerts', 'localRunOnDashboard', v)}
             description="Normally detection takes a break while you’re looking at your cameras. Turn on if you keep the dashboard open on a second screen." />
           <MoreOptions label="Technical details">
             <SegmentRow title="Video capture method" subtitle="Only switch to Compatibility if detection keeps stopping on its own."
@@ -438,11 +439,11 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
     {enabled && tab === 'clips' && (
       <div className="sd-split even" role="tabpanel" aria-labelledby="stab-clips">
-        <SettingsCard icon="🔔" title="Alerts & schedule" description="How smart detection alerts look, and when it takes a break.">
-          <SettingRow icon="🪟" title="Popup shows" subtitle="Shared with camera source alerts. Change it under Alert popups."
+        <SettingsCard icon="bell" title="Alerts & schedule" description="How smart detection alerts look, and when it takes a break.">
+          <SettingRow icon="window" title="Popup shows" subtitle="Shared with camera source alerts. Change it under Alert popups."
             value={previewLabel(previewMode(a))}
             onClick={() => app.setSettingsCategory('Popups')} />
-          <Toggle icon="⏸️" label="Pause every day at set times" checked={bool(a, 'localQuietEnabled', false)} onChange={v => kit.set('alerts', 'localQuietEnabled', v)}
+          <Toggle icon="pause" label="Pause every day at set times" checked={bool(a, 'localQuietEnabled', false)} onChange={v => kit.set('alerts', 'localQuietEnabled', v)}
             description="Turns smart detection off for all cameras during these hours." />
           {bool(a, 'localQuietEnabled', false) && <div className="time-pair">
             <SettingRow title="Pause at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Pause smart detection at', 'localQuietStart', num(a, 'localQuietStart', 1320))} />
@@ -451,7 +452,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <Hint>Smart detection also follows your quiet hours, snooze and Do Not Disturb from Notifications.</Hint>
         </SettingsCard>
 
-        <SettingsCard icon="🎞️" title="Saved clips" description="Keep a short video and photo of each detection in Activity. They’re stored only on this computer.">
+        <SettingsCard icon="video" title="Saved clips" description="Keep a short video and photo of each detection in Activity. They’re stored only on this computer.">
           <Toggle label="Save clips of detections" checked={bool(a, 'saveLocalEvents', true)} onChange={v => kit.set('alerts', 'saveLocalEvents', v)} />
           {bool(a, 'saveLocalEvents', true) && <>
             <SegmentRow title="Clip length" value={clipSec}
@@ -460,7 +461,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             <SegmentRow title="Space to use" subtitle="The oldest clips are deleted automatically to stay under this."
               value={capMb} options={[{ value: 250, label: '250 MB' }, { value: 500, label: '500 MB' }, { value: 1000, label: '1 GB' }, { value: 2000, label: '2 GB' }]}
               onChange={v => kit.set('alerts', 'localEventsCapMb', v)} />
-            <SettingRow icon="📁" title="Save location" subtitle={archiveDir?.dir ?? 'ArgusView’s private folder'}
+            <SettingRow icon="folder" title="Save location" subtitle={archiveDir?.dir ?? 'ArgusView’s private folder'}
               value={archiveDir?.custom ? 'Custom folder' : 'Default'}
               onClick={() => { void api.chooseLocalEventsDir().then(res => { if (res) { setArchiveDir(res); app.setStatus(`Clips will now be saved to ${res.dir}`) } }, e => app.setStatus(message(e))) }} />
           </>}

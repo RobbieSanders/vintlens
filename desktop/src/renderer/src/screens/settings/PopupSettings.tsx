@@ -23,7 +23,7 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
     return () => window.clearInterval(timer)
   }, [chosenCamera?.key, mode, app.transcode]) // eslint-disable-line react-hooks/exhaustive-deps
   return <>
-    <SettingsCard icon="🪟" title="What the popup shows" description="Applies to every alert — from smart detection and from your camera sources.">
+    <SettingsCard icon="window" title="What the popup shows" description="Applies to every alert — from smart detection and from your camera sources.">
       {kit.toggle('Show popups on top of other apps', 'overlay', false, 'Off uses a regular Windows notification instead.')}
       <SettingRow title="Popup shows" value={previewLabel(mode)}
         onClick={() => {
@@ -43,7 +43,7 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
         }} />
       {kit.toggle('Hands-free popup', 'passivePopup', false, 'Closes by itself and lets clicks pass through to whatever is underneath. Off shows Dismiss and View live buttons.')}
     </SettingsCard>
-    <SettingsCard icon="📐" title="Where & how long">
+    <SettingsCard icon="layout" title="Where & how long">
       <SegmentRow title="Corner" value={str(kit.a, 'popupPosition', 'Top right')}
         options={[{ value: 'Top left', label: 'Top left' }, { value: 'Top right', label: 'Top right' }, { value: 'Bottom left', label: 'Bottom left' }, { value: 'Bottom right', label: 'Bottom right' }]}
         onChange={v => kit.set('alerts', 'popupPosition', v)} />
@@ -57,7 +57,7 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
       <SettingRow title="Stay on screen for" subtitle="Then the popup closes by itself." value={durationLabel(DURATIONS.includes(duration) ? duration : 180)}
         onClick={() => kit.ask({ title: 'How long should popups stay?', options: DURATIONS.map(durationLabel), selected: durationLabel(duration), apply: (_v, i) => { void api.setPopupDuration(DURATIONS[i]).then(app.setPrefs) } })} />
     </SettingsCard>
-    <SettingsCard icon="🧪" title="Try it out" description="See exactly what an alert will look like.">
+    <SettingsCard icon="play" title="Try it out" description="See exactly what an alert will look like.">
       {mode === TEXT && (
         <div className="settings-note">
           <span>Popups are set to show text only, so the test won’t include video.</span>

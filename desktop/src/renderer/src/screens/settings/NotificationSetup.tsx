@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Heading, Hint, Progress, Section, Toggle } from '../../components/ui'
+import { Icon } from '../../components/Icon'
 import { bool, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
 import { RECORDING, TEXT } from './kit'
@@ -12,7 +13,7 @@ function Option(props: { selected: boolean; label: string; description: string; 
   return (
     <div className={`option${props.selected ? ' selected' : ''}`} role={props.multi ? 'checkbox' : 'radio'} aria-checked={props.selected} tabIndex={0}
       onClick={props.onClick} onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); props.onClick() } }}>
-      <span className="mark">{props.multi ? (props.selected ? '☑' : '☐') : props.selected ? '●' : '○'}</span>
+      <span className={`mark${props.multi ? ' multi' : ''}${props.selected ? ' on' : ''}`} aria-hidden="true">{props.multi && props.selected && <Icon name="check" size={12} strokeWidth={2.4} />}</span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div className="label">{props.label}</div>
         {props.description && <div className="desc">{props.description}</div>}

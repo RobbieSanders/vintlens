@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { drawBoxes } from '../components/boxes'
 import { Button, ChoiceDialog, Dialog, Heading, SourceTag, Spinner } from '../components/ui'
+import { Icon } from '../components/Icon'
 import { saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { cameraIcon, systemIcon } from '../icons'
@@ -32,7 +33,7 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?
   return (
     <Dialog title={`${props.item.kind} · ${props.item.camera}`} onClose={props.onClose} wide
       actions={<>
-        {props.onPlay && <Button primary onClick={props.onPlay}>▶ Play clip</Button>}
+        {props.onPlay && <Button primary onClick={props.onPlay}><Icon name="play" size={14} /> Play clip</Button>}
         {props.onIgnoreSpot && <Button onClick={props.onIgnoreSpot}>Ignore this spot</Button>}
         <Button className="danger" onClick={props.onDelete}>Delete</Button>
         <Button onClick={props.onClose}>Close</Button>
@@ -272,27 +273,27 @@ export function Activity(): React.JSX.Element {
           <span className="chip-heading">Today:</span>
           {todayCounts.doorbell > 0 && (
             <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Doorbell pressed' ? ' active' : ''}`} onClick={() => toggleChip('Doorbell pressed')}>
-              🔔 {todayCounts.doorbell} Doorbell
+              <Icon name="doorbell" size={13} /> {todayCounts.doorbell} Doorbell
             </button>
           )}
           {todayCounts.person > 0 && (
             <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Person seen' ? ' active' : ''}`} onClick={() => toggleChip('Person seen')}>
-              👤 {todayCounts.person} {todayCounts.person === 1 ? 'Person' : 'People'}
+              <Icon name="person" size={13} /> {todayCounts.person} {todayCounts.person === 1 ? 'Person' : 'People'}
             </button>
           )}
           {todayCounts.vehicle > 0 && (
             <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Vehicle seen' ? ' active' : ''}`} onClick={() => toggleChip('Vehicle seen')}>
-              🚗 {todayCounts.vehicle} {todayCounts.vehicle === 1 ? 'Vehicle' : 'Vehicles'}
+              <Icon name="car" size={13} /> {todayCounts.vehicle} {todayCounts.vehicle === 1 ? 'Vehicle' : 'Vehicles'}
             </button>
           )}
           {todayCounts.animal > 0 && (
             <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Animal seen' ? ' active' : ''}`} onClick={() => toggleChip('Animal seen')}>
-              🐾 {todayCounts.animal} {todayCounts.animal === 1 ? 'Animal' : 'Animals'}
+              <Icon name="paw" size={13} /> {todayCounts.animal} {todayCounts.animal === 1 ? 'Animal' : 'Animals'}
             </button>
           )}
           {todayCounts.motion > 0 && (
             <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Motion detected' ? ' active' : ''}`} onClick={() => toggleChip('Motion detected')}>
-              ⚡ {todayCounts.motion} Motion
+              <Icon name="activity" size={13} /> {todayCounts.motion} Motion
             </button>
           )}
         </div>
@@ -333,7 +334,7 @@ export function Activity(): React.JSX.Element {
                 <div className="title">{event.kind}</div>
                 <div className="sub">{multiSource && (event.sourceName || camera?.sourceName) && <SourceTag name={event.sourceName || camera?.sourceName || ''} providerId={camera?.providerId} />}{sub}</div>
               </div>
-              {event.playable && <span className="play">▶</span>}
+              {event.playable && <span className="play"><Icon name="play" size={14} /></span>}
             </div>
           )
         })}
@@ -356,13 +357,13 @@ export function Activity(): React.JSX.Element {
                   const img = localThumbs[item.id]
                   if (img) setInspectLocal({ item, image: img })
                   else void api.localEventSnapshot(item.id).then(data => { if (data) setInspectLocal({ item, image: data }) })
-                }} title="Inspect detection frame">🔍</Button>
+                }} title="Inspect detection frame"><Icon name="search" size={14} /></Button>
               )}
               <Button className="small" onClick={() => {
                 void api.deleteLocalEvent(item.id).then(() => loadLocal())
-              }} title="Delete event">🗑</Button>
+              }} title="Delete event"><Icon name="trash" size={14} /></Button>
             </div>
-            <span className="play">{item.hasClip ? '▶' : '👁'}</span>
+            <span className="play"><Icon name={item.hasClip ? 'play' : 'eye'} size={14} /></span>
           </div>
         ))}
       </>}
@@ -595,14 +596,14 @@ export function Recorded(props: { title: string; detail: string; url: string; to
         <Button onClick={back}>Back</Button>
         {props.event && <Button disabled={!prevEvent} onClick={() => prevEvent && app.go({ name: 'event', event: prevEvent, download: false })} title="Newer event ([)">‹ Newer</Button>}
         {props.event && <Button disabled={!nextEvent} onClick={() => nextEvent && app.go({ name: 'event', event: nextEvent, download: false })} title="Older event (])">Older ›</Button>}
-        <Button disabled={!ready || duration <= 0} onClick={() => seek(-10000)} title="Rewind 10 seconds">⟲ 10s</Button>
-        <Button disabled={!ready} onClick={toggle} title={v && !v.paused && !ended ? 'Pause' : 'Play'}>{ended ? 'Replay' : v && !v.paused ? 'Ⅱ' : '▶'}</Button>
-        <Button disabled={!ready || duration <= 0} onClick={() => seek(10000)} title="Forward 10 seconds">10s ⟳</Button>
+        <Button disabled={!ready || duration <= 0} onClick={() => seek(-10000)} title="Rewind 10 seconds"><Icon name="rewind" size={15} /> 10s</Button>
+        <Button disabled={!ready} onClick={toggle} title={v && !v.paused && !ended ? 'Pause' : 'Play'}>{ended ? 'Replay' : <Icon name={v && !v.paused ? 'pause' : 'play'} size={16} />}</Button>
+        <Button disabled={!ready || duration <= 0} onClick={() => seek(10000)} title="Forward 10 seconds">10s <Icon name="rewind" size={15} style={{ transform: 'scaleX(-1)' }} /></Button>
         <Button disabled={!ready} onClick={() => { if (v) { v.muted = !muted; setMuted(!muted) } }}>{muted ? 'Audio off' : 'Audio on'}</Button>
         <Button disabled={!ready} onClick={() => { const next = speed === 1 ? 2 : speed === 2 ? 4 : 1; if (v) v.playbackRate = next; setSpeed(next) }}>{speed}x</Button>
-        <Button disabled={!ready} onClick={snapshot} title="Save snapshot (S)">📷 Snapshot</Button>
-        {(props.event || props.localEventId) && <Button disabled={saving} onClick={saveClip} title="Download this recording as MP4">{saving ? 'Saving…' : '⬇ Save clip'}</Button>}
-        <Button onClick={() => setFullscreen(f => !f)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : '⛶ Full screen'}</Button>
+        <Button disabled={!ready} onClick={snapshot} title="Save snapshot (S)"><Icon name="snapshot" size={15} /> Snapshot</Button>
+        {(props.event || props.localEventId) && <Button disabled={saving} onClick={saveClip} title="Download this recording as MP4">{saving ? 'Saving…' : <><Icon name="download" size={15} /> Save clip</>}</Button>}
+        <Button onClick={() => setFullscreen(f => !f)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : <><Icon name="fullscreen" size={15} /> Full screen</>}</Button>
         <Button onClick={() => goLive(app, props.event)}>{props.event ? 'Go live' : 'Cameras'}</Button>
       </div>
     </div>

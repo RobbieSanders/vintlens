@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, ConfirmDialog } from '../../components/ui'
+import { Icon, type IconName } from '../../components/Icon'
 import { useApp } from '../../state'
 import type { InstalledPluginInfo, SourceSummary } from '../../../../shared/types'
 import { SourceBadge, canRenew } from '../Cameras'
@@ -11,10 +12,10 @@ import { MoreOptions, SettingsCard } from './kit'
 // Kept for existing importers (Renew screen).
 export { fieldInvalid, isSecret } from './AddCameraFlow'
 
-const BUILT_IN: Record<string, { name: string; icon: string }> = {
-  rtsp: { name: 'Stream URL', icon: '🔗' },
-  onvif: { name: 'Network camera', icon: '🔍' },
-  bridge: { name: 'Home hub', icon: '🏠' }
+const BUILT_IN: Record<string, { name: string; icon: IconName }> = {
+  rtsp: { name: 'Stream URL', icon: 'link' },
+  onvif: { name: 'Network camera', icon: 'search' },
+  bridge: { name: 'Home hub', icon: 'home' }
 }
 
 /** Installed plugins, kept live via the `plugins:updated` push event. */
@@ -58,7 +59,7 @@ export function SourcesSettings(): React.JSX.Element {
       app.setStatus(`${s.label} removed.`)
     }, e => app.setStatus(message(e))).finally(() => setBusyId(''))
   }
-  const describe = (providerId: string): { name: string; icon?: string } => {
+  const describe = (providerId: string): { name: string; icon?: IconName } => {
     if (BUILT_IN[providerId]) return BUILT_IN[providerId]
     return { name: plugins.find(p => p.id === providerId)?.name ?? providerId }
   }
@@ -73,7 +74,7 @@ export function SourcesSettings(): React.JSX.Element {
         onConnected={() => setFlow(f => ({ ...f, open: true }))} />
       {count === 0 && !flow.open && plugins.length > 0 && manage}
     </> : <>
-      <SettingsCard icon="📷" title="Your cameras & accounts"
+      <SettingsCard icon="camera" title="Your cameras & accounts"
         description={`${plural(count, 'connection')} · ${plural(cameraCount, 'camera')} on this PC`}
         actions={<Button primary className="small add-camera-btn" onClick={() => openFlow()}>+  Add camera</Button>}>
         <div className="source-list">
@@ -84,7 +85,7 @@ export function SourcesSettings(): React.JSX.Element {
             const busy = busyId === s.instanceId
             return (
               <div key={s.instanceId} className={`source-row ${s.status}${s.enabled ? '' : ' disabled'}`}>
-                {p.icon ? <span className="source-icon" aria-hidden="true">{p.icon}</span> : <BrandMark name={p.name} className="row" />}
+                {p.icon ? <span className="source-icon" aria-hidden="true"><Icon name={p.icon} size={19} /></span> : <BrandMark name={p.name} className="row" />}
                 <div className="source-text">
                   <div className="source-title">
                     <span className="source-name">{s.label}</span>
@@ -143,7 +144,7 @@ function ManagePlugins(props: {
   }
 
   return (
-    <SettingsCard icon="🧩" title={count ? 'Installed plugins' : 'Other camera brands'} className="sources-plugins"
+    <SettingsCard icon="plug" title={count ? 'Installed plugins' : 'Other camera brands'} className="sources-plugins"
       description={count
         ? `${plural(count, 'plugin')} installed${crashed ? ' · one needs attention' : ''} · plugins add support for more camera brands`
         : 'Install a plugin to connect a camera brand that isn’t built in.'}

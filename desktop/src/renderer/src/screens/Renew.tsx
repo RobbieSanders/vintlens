@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../api'
 import { Button, Heading, Hint, Progress } from '../components/ui'
+import { Icon } from '../components/Icon'
 import { useApp } from '../state'
 import type { InstalledPluginInfo, PluginSetupField } from '../../../shared/types'
 import { fieldInvalid, isSecret } from './settings/SourcesSettings'
@@ -72,7 +73,7 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
       <div style={{ display: 'flex', justifyContent: 'center' }}>
         <div className="auth-card glass">
           <div className="step">{props.step === 'mfa' ? 'Two-step verification' : plugin ? `${plugin.name} sign-in` : 'Sign in again'}</div>
-          <div className="source-chip"><span aria-hidden="true">🧩</span>{props.label}</div>
+          <div className="source-chip"><Icon name="plug" size={13} />{props.label}</div>
           <div className={`status${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'}>{status}</div>
           {busy && <Progress />}
           {props.step === 'login' ? fields.map((f, i) => {

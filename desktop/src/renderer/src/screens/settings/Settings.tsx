@@ -2,6 +2,7 @@
 import { useEffect } from 'react'
 import { api } from '../../api'
 import { Button, Heading } from '../../components/ui'
+import { Icon } from '../../components/Icon'
 import { useApp } from '../../state'
 import { AccountSettings } from './AccountSettings'
 import { CamerasSettings } from './CamerasSettings'
@@ -16,15 +17,15 @@ import { SourcesSettings } from './SourcesSettings'
 
 // `id` is the stable internal key used for navigation; `label` is what people see.
 const CATEGORIES = [
-  { id: 'Sources', label: 'Camera sources', icon: '📡', subtitle: 'Add IP cameras, smart-home hubs, or connector plugins.' },
-  { id: 'Cameras', label: 'Cameras', icon: '📷', subtitle: 'Choose your dashboard layout, favorite cameras and which cameras to show.' },
-  { id: 'Playback', label: 'Video & playback', icon: '▶️', subtitle: 'How live video plays, instant rewind, and fixes for choppy video.' },
-  { id: 'Security', label: 'Privacy & PIN', icon: '🔒', subtitle: 'When ArgusView asks for your PIN and how your cameras stay private.' },
-  { id: 'Notifications', label: 'Notifications', icon: '🔔', subtitle: 'Choose what alerts you, when it alerts you, and quiet times.' },
-  { id: 'AI camera settings', label: 'Smart detection', icon: '✨', subtitle: 'Spots people, vehicles and animals right on this computer — fewer false alarms, nothing sent to the cloud.' },
-  { id: 'Popups', label: 'Alert popups', icon: '🪟', subtitle: 'Where alert windows appear, how big they are and how long they stay.' },
-  { id: 'Diagnostics', label: 'Help & troubleshooting', icon: '🛟', subtitle: 'Send a problem report to the developer or check what’s going on behind the scenes.' },
-  { id: 'Account', label: 'App & updates', icon: '👤', subtitle: 'Reset this PC, app updates and information about ArgusView.' }
+  { id: 'Sources', label: 'Camera sources', icon: 'signal', subtitle: 'Add IP cameras, smart-home hubs, or connector plugins.' },
+  { id: 'Cameras', label: 'Cameras', icon: 'camera', subtitle: 'Choose your dashboard layout, favorite cameras and which cameras to show.' },
+  { id: 'Playback', label: 'Video & playback', icon: 'play', subtitle: 'How live video plays, instant rewind, and fixes for choppy video.' },
+  { id: 'Security', label: 'Privacy & PIN', icon: 'shield', subtitle: 'When ArgusView asks for your PIN and how your cameras stay private.' },
+  { id: 'Notifications', label: 'Notifications', icon: 'bell', subtitle: 'Choose what alerts you, when it alerts you, and quiet times.' },
+  { id: 'AI camera settings', label: 'Smart detection', icon: 'sparkles', subtitle: 'Spots people, vehicles and animals right on this computer — fewer false alarms, nothing sent to the cloud.' },
+  { id: 'Popups', label: 'Alert popups', icon: 'window', subtitle: 'Where alert windows appear, how big they are and how long they stay.' },
+  { id: 'Diagnostics', label: 'Help & troubleshooting', icon: 'lifeBuoy', subtitle: 'Send a problem report to the developer or check what’s going on behind the scenes.' },
+  { id: 'Account', label: 'App & updates', icon: 'info', subtitle: 'Reset this PC, app updates and information about ArgusView.' }
 ] as const
 
 export function Settings(): React.JSX.Element {
@@ -66,14 +67,14 @@ export function Settings(): React.JSX.Element {
           {CATEGORIES.map(c => (
             <button key={c.id} type="button" className={`nav-item${category === c.id ? ' current' : ''}`}
               onClick={() => { app.setStatus(''); app.setSettingsCategory(c.id) }}>
-              <span className="nav-icon" aria-hidden="true">{c.icon}</span>
+              <span className="nav-icon" aria-hidden="true"><Icon name={c.icon} size={17} /></span>
               <span>{c.label}</span>
             </button>
           ))}
         </nav>
         <div className="content">
           <div className="settings-head">
-            <span className="settings-head-icon" aria-hidden="true">{active.icon}</span>
+            <span className="settings-head-icon" aria-hidden="true"><Icon name={active.icon} size={22} strokeWidth={1.5} /></span>
             <div>
               <h2>{active.label}</h2>
               <p>{active.subtitle}</p>

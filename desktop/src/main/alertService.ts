@@ -241,7 +241,8 @@ export class AlertService {
 
   // ---- Lifecycle ----
   start(): void {
-    if (!this.deps.vault.appLock.exists() || !this.deps.sources.hasAnyEnabledSource() || !this.options.enabled()) { this.stop(); return }
+    const testing = this.deps.access.motionTestActive()
+    if (!this.deps.vault.appLock.exists() || !this.deps.sources.hasAnyEnabledSource() || (!this.options.enabled() && !testing)) { this.stop(); return }
     if (this.running) { this.refreshRealtime(); return }
     this.started = Date.now()
     this.running = true
@@ -395,7 +396,11 @@ export class AlertService {
 
   private async poll(pushHint: boolean): Promise<void> {
     if (!this.running) return
-    if (!this.options.enabled() || !this.deps.vault.appLock.usable() || !this.deps.sources.hasAnyEnabledSource()) { this.stop(); return }
+    if (!this.deps.vault.appLock.usable() || !this.deps.sources.hasAnyEnabledSource()) { this.stop(); return }
+    if (!this.options.enabled()) {
+      if (!this.deps.access.motionTestActive()) this.stop()
+      return
+    }
     if (!this.deps.sources.activeHistorySources().length) {
       this.diag('pollState', 'Idle: no active cloud history sources')
       return
@@ -456,15 +461,17 @@ export class AlertService {
 
   // ---- Local motion (runs for any camera with capabilities.localAiSupported) ----
   private motionBlock(): string {
-    if (!this.running || !this.options.enabled()) return 'Notifications disabled'
-    if (!this.options.localDetectionEnabled()) return 'Local detection disabled'
-    if (this.options.localQuietNow()) return 'Local detection pause schedule'
+    const testing = this.deps.access.motionTestActive()
+    if (!this.running) return 'Notifications disabled'
+    if (!testing && !this.options.enabled()) return 'Notifications disabled'
+    if (!testing && !this.options.localDetectionEnabled()) return 'Local detection disabled'
+    if (!testing && this.options.localQuietNow()) return 'Local detection pause schedule'
     if (!this.deps.awake()) return 'Computer locked or asleep'
     if (!this.deps.vault.appLock.usable() || !this.deps.sources.hasAnyEnabledSource()) return 'No active camera sources'
     if (!this.deps.access.motionForegroundAllowed()) return 'Camera playback or protected screen open'
-    if (!this.previewAuthorized()) return 'Camera PIN authorization required'
-    if (this.options.get('lowMemory', false) && !this.deps.access.motionTestActive()) return 'Low-memory mode enabled'
-    if (this.activeAlert && !this.deps.access.motionTestActive()) return 'Another notification is active'
+    if (!testing && !this.previewAuthorized()) return 'Camera PIN authorization required'
+    if (this.options.get('lowMemory', false) && !testing) return 'Low-memory mode enabled'
+    if (this.activeAlert && !testing) return 'Another notification is active'
     return ''
   }
 

@@ -11,7 +11,7 @@ export function SecuritySettings({ kit }: { kit: Kit }): React.JSX.Element {
   const hoursLabel = hours >= 24 && hours % 24 === 0 ? `${hours / 24} ${hours === 24 ? 'day' : 'days'}` : `${hours} ${hours === 1 ? 'hour' : 'hours'}`
   const modeLabel = MODE_LABELS[MODES.indexOf(mode)] ?? MODE_LABELS[1]
   return <>
-    <SettingsCard icon="🔑" title="Your PIN" description="Your PIN keeps other people who use this computer from seeing your cameras.">
+    <SettingsCard icon="key" title="Your PIN" description="Your PIN keeps other people who use this computer from seeing your cameras.">
       <SettingRow title="Ask for my PIN" subtitle={mode === 'strict' ? 'Every time you open ArgusView.' : mode === 'convenience' ? 'Cameras open without a PIN; Settings still need it.' : `Once every ${hoursLabel}.`} value={modeLabel}
         onClick={() => kit.ask({
           title: 'When should ArgusView ask for your PIN?',
@@ -36,10 +36,10 @@ export function SecuritySettings({ kit }: { kit: Kit }): React.JSX.Element {
       {kit.toggle('Ask again after 5 minutes of no activity', 'idleLock', false)}
       {mode === 'strict' && <Hint>Some options are fixed while PIN is set to “Every time”.</Hint>}
     </SettingsCard>
-    <SettingsCard icon="🙈" title="Privacy">
+    <SettingsCard icon="eyeOff" title="Privacy">
       {kit.toggleSecurity('Hide cameras from screenshots & screen sharing', 'contentProtection', true, 'Your cameras appear black in screenshots, recordings and video calls.')}
     </SettingsCard>
-    <SettingsCard icon="🔒" title="Quick actions">
+    <SettingsCard icon="lock" title="Quick actions">
       <div className="action-row">
         <Button onClick={() => app.go({ name: 'changePin', old: null, next: null, message: '' })}>Change PIN</Button>
         <Button onClick={() => app.lock('Camera access locked.')}>Lock now</Button>

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Hint, Progress, Toggle } from '../../components/ui'
+import { Icon, type IconName } from '../../components/Icon'
 import { useApp } from '../../state'
 import type { BridgeAddInput, BridgeInspectResult, BridgeKind, CameraView, InstalledPluginInfo, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary, PluginSetupField, RtspCameraInput, SourceAuthResult, SourceSummary, StreamProbeResult } from '../../../../shared/types'
 import { MoreOptions } from './kit'
@@ -51,10 +52,10 @@ function ErrorBanner(props: { title?: string; text: string }): React.JSX.Element
   )
 }
 
-const METHODS: { kind: 'onvif' | 'rtsp' | 'hub'; icon: string; title: string; sub: string }[] = [
-  { kind: 'onvif', icon: '🔍', title: 'Scan my network', sub: 'Find IP cameras automatically (Reolink, Tapo, Hikvision, Amcrest…)' },
-  { kind: 'rtsp', icon: '🔗', title: 'Enter camera URL', sub: 'Add any camera using its RTSP or stream link' },
-  { kind: 'hub', icon: '🏠', title: 'Connect a home hub', sub: 'Import cameras from Home Assistant, Frigate, or go2rtc' }
+const METHODS: { kind: 'onvif' | 'rtsp' | 'hub'; icon: IconName; title: string; sub: string }[] = [
+  { kind: 'onvif', icon: 'search', title: 'Scan my network', sub: 'Find IP cameras automatically (Reolink, Tapo, Hikvision, Amcrest…)' },
+  { kind: 'rtsp', icon: 'link', title: 'Enter camera URL', sub: 'Add any camera using its RTSP or stream link' },
+  { kind: 'hub', icon: 'home', title: 'Connect a home hub', sub: 'Import cameras from Home Assistant, Frigate, or go2rtc' }
 ]
 const STEP_NAMES = ['Choose', 'Connect', 'Watch']
 
@@ -96,9 +97,9 @@ export function AddCameraFlow(props: {
       if (inForm) { e.preventDefault(); e.stopPropagation(); choose() } else if (props.onClose) { e.preventDefault(); e.stopPropagation(); props.onClose() }
     }}>
       <div className="add-flow-top">
-        {back ? <button type="button" className="flow-back" onClick={back.run}><span aria-hidden="true">←</span> {back.label}</button> : <span />}
+        {back ? <button type="button" className="flow-back" onClick={back.run}><Icon name="chevronLeft" size={15} /> {back.label}</button> : <span />}
         <ol className="flow-steps" aria-label={`Step ${stepNo + 1} of 3`}>
-          {STEP_NAMES.map((n, i) => <li key={n} className={i === stepNo ? 'on' : i < stepNo ? 'done' : ''}><span className="flow-dot" aria-hidden="true">{i < stepNo ? '✓' : i + 1}</span>{n}</li>)}
+          {STEP_NAMES.map((n, i) => <li key={n} className={i === stepNo ? 'on' : i < stepNo ? 'done' : ''}><span className="flow-dot" aria-hidden="true">{i < stepNo ? <Icon name="check" size={12} strokeWidth={2.4} /> : i + 1}</span>{n}</li>)}
         </ol>
       </div>
 
@@ -115,7 +116,7 @@ export function AddCameraFlow(props: {
           <div className="method-grid" role="list">
             {METHODS.map(m => (
               <button key={m.kind} type="button" role="listitem" className="method-card" onClick={() => setStep({ kind: m.kind })}>
-                <span className="method-icon" aria-hidden="true">{m.icon}</span>
+                <span className="method-icon" aria-hidden="true"><Icon name={m.icon} size={21} /></span>
                 <span className="method-text"><span className="method-title">{m.title}</span><span className="method-sub">{m.sub}</span></span>
                 <span className="method-chev" aria-hidden="true">›</span>
               </button>
@@ -145,7 +146,7 @@ export function AddCameraFlow(props: {
           </div>)}
         {step.kind === 'done' && (
           <div className="add-success" role="status">
-            <div className="success-check" aria-hidden="true">✓</div>
+            <div className="success-check" aria-hidden="true"><Icon name="check" size={30} strokeWidth={2.2} /></div>
             <h3>Connected — {step.count ? `${plural(step.count, 'camera')} ready` : 'you’re all set'}</h3>
             <p>{step.count ? `${step.label} is live on your dashboard.` : `${step.label} is connected. Its cameras appear as soon as they report in.`}</p>
             <div className="action-row">
@@ -192,8 +193,8 @@ export function PluginInstaller(props: { onPlugins: (list: InstalledPluginInfo[]
         {props.onCancel && <Button className="small ghost" disabled={!!busy} onClick={props.onCancel}>Cancel</Button>}
       </div>
       <div className="installer-actions">
-        <Button disabled={!!busy} onClick={() => void install('zip')}>{busy === 'zip' ? 'Importing…' : '📦  Import .zip'}</Button>
-        <Button disabled={!!busy} onClick={() => void install('folder')}>{busy === 'folder' ? 'Importing…' : '📁  Import folder'}</Button>
+        <Button disabled={!!busy} onClick={() => void install('zip')}>{busy === 'zip' ? 'Importing…' : <><Icon name="zip" size={15} /> Import .zip</>}</Button>
+        <Button disabled={!!busy} onClick={() => void install('folder')}>{busy === 'folder' ? 'Importing…' : <><Icon name="folder" size={15} /> Import folder</>}</Button>
       </div>
       <div className="installer-or"><span>or paste a link</span></div>
       <div className="plugin-install-bar">
@@ -205,7 +206,7 @@ export function PluginInstaller(props: { onPlugins: (list: InstalledPluginInfo[]
       {url.trim() && !urlOk && <div className="field-error">Use a secure https:// link to the plugin’s .zip file.</div>}
       {busy && <Progress />}
       {error && <ErrorBanner title="Couldn’t install this plugin" text={error} />}
-      <Hint>🔒 Plugins run in their own isolated process. Any sign-in you give them stays encrypted on this PC.</Hint>
+      <Hint><Icon name="lock" size={13} className="hint-icon" /> Plugins run in their own isolated process. Any sign-in you give them stays encrypted on this PC.</Hint>
     </div>
   )
 }
@@ -287,7 +288,7 @@ function PluginForm(props: { plugin: InstalledPluginInfo; banner?: string; onCon
     <div className="source-form flow-form centered" onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') void submit() }}>
       {props.banner && step === 'login' && !failed && <div className="flow-banner" role="status">{props.banner}</div>}
       {step === 'mfa' && <div className="source-steps" aria-hidden="true">
-        <span className="done">✓ Sign in</span>
+        <span className="done"><Icon name="check" size={13} strokeWidth={2.2} /> Sign in</span>
         <span className="on">2 · Verify</span>
       </div>}
       {(status || step === 'mfa') && <div className={`status${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'}>
@@ -315,7 +316,7 @@ function PluginForm(props: { plugin: InstalledPluginInfo; banner?: string; onCon
           {busy ? (step === 'mfa' ? 'Verifying…' : 'Signing in…') : step === 'mfa' ? 'Verify & connect' : 'Sign in  ›'}
         </Button>
       </div>
-      <Hint>🔒 Your {plugin.name} sign-in is encrypted on this PC and only used to load your cameras.</Hint>
+      <Hint><Icon name="lock" size={13} className="hint-icon" /> Your {plugin.name} sign-in is encrypted on this PC and only used to load your cameras.</Hint>
     </div>
   )
 }
@@ -326,13 +327,13 @@ function ProbeBanner(props: { result: StreamProbeResult }): React.JSX.Element {
   const r = props.result
   return (
     <div className={`probe-banner ${r.ok ? 'ok' : 'fail'}`} role="status">
-      <span className="probe-icon" aria-hidden="true">{r.ok ? '✓' : '!'}</span>
+      <span className="probe-icon" aria-hidden="true"><Icon name={r.ok ? 'check' : 'alert'} size={16} strokeWidth={2} /></span>
       <div className="probe-body">
         <div className="probe-title">{r.ok ? 'Looks good — the camera answered' : 'Couldn’t open this stream'}</div>
         {r.ok && <div className="probe-chips">
           {r.codec && <span className="probe-chip">{r.codec.toUpperCase()}</span>}
           {r.resolution && <span className="probe-chip">{r.resolution}</span>}
-          {typeof r.hasAudio === 'boolean' && <span className={`probe-chip${r.hasAudio ? '' : ' dim'}`}>{r.hasAudio ? '🔊 Audio' : '🔇 No audio'}</span>}
+          {typeof r.hasAudio === 'boolean' && <span className={`probe-chip${r.hasAudio ? '' : ' dim'}`}><Icon name={r.hasAudio ? 'volume' : 'volumeOff'} size={13} />{r.hasAudio ? 'Audio' : 'No audio'}</span>}
           {typeof r.latencyMs === 'number' && <span className="probe-chip">{Math.round(r.latencyMs)} ms</span>}
         </div>}
         {r.detail && <div className="probe-detail">{r.detail}</div>}
@@ -431,7 +432,7 @@ function RtspForm(props: { onConnected: Connected }): React.JSX.Element {
         <Button primary disabled={!ready} onClick={() => void add()}>{busy === 'add' ? 'Adding…' : 'Add camera'}</Button>
         <Button disabled={!ready} onClick={() => void test()}>{busy === 'test' ? 'Testing…' : 'Test'}</Button>
       </div>
-      <Hint>🔒 Passwords are encrypted on this PC and never leave it.</Hint>
+      <Hint><Icon name="lock" size={13} className="hint-icon" /> Passwords are encrypted on this PC and never leave it.</Hint>
     </div>
   )
 }
@@ -543,13 +544,13 @@ function OnvifForm(props: { onConnected: Connected }): React.JSX.Element {
         </label>
         {busy && <Progress />}
         {info && <div className="probe-banner ok" role="status">
-          <span className="probe-icon" aria-hidden="true">✓</span>
+          <span className="probe-icon" aria-hidden="true"><Icon name="check" size={16} strokeWidth={2} /></span>
           <div className="probe-body">
             <div className="probe-title">{[info.manufacturer, info.model].filter(Boolean).join(' ') || info.name}</div>
             <div className="probe-chips">
               {hd && <span className="probe-chip"><b>HD</b> {profileLabel(hd)}</span>}
               {sd && sd !== hd && <span className="probe-chip"><b>SD</b> {profileLabel(sd)}</span>}
-              <span className={`probe-chip${info.hasAudio ? '' : ' dim'}`}>{info.hasAudio ? '🔊 Audio' : '🔇 No audio'}</span>
+              <span className={`probe-chip${info.hasAudio ? '' : ' dim'}`}><Icon name={info.hasAudio ? 'volume' : 'volumeOff'} size={13} />{info.hasAudio ? 'Audio' : 'No audio'}</span>
             </div>
           </div>
         </div>}
@@ -560,7 +561,7 @@ function OnvifForm(props: { onConnected: Connected }): React.JSX.Element {
         </div>
       </div>}
       {!target && error && <ErrorBanner text={error} />}
-      <Hint>🔒 Passwords are encrypted on this PC and never leave it.</Hint>
+      <Hint><Icon name="lock" size={13} className="hint-icon" /> Passwords are encrypted on this PC and never leave it.</Hint>
     </div>
   )
 }
@@ -667,7 +668,7 @@ function HubForm(props: { onConnected: Connected }): React.JSX.Element {
       </MoreOptions>
       {busy && <Progress />}
       {found && <div className="probe-banner ok" role="status">
-        <span className="probe-icon" aria-hidden="true">✓</span>
+        <span className="probe-icon" aria-hidden="true"><Icon name="check" size={16} strokeWidth={2} /></span>
         <div className="probe-body">
           <div className="probe-title">{found.serverName || meta.label} · {plural(found.cameras.length, 'camera')} found</div>
           {found.cameras.length > 0 && <div className="probe-chips">
@@ -682,7 +683,7 @@ function HubForm(props: { onConnected: Connected }): React.JSX.Element {
         <Button primary disabled={!ready} onClick={() => void add()}>{busy === 'add' ? 'Connecting…' : 'Connect cameras'}</Button>
         <Button disabled={!ready} onClick={() => void inspect()}>{busy === 'inspect' ? 'Looking…' : 'Find cameras'}</Button>
       </div>
-      <Hint>🔒 Every camera on the hub is added at once and stays in sync. {ha ? 'Your token is' : 'Passwords are'} encrypted on this PC.</Hint>
+      <Hint><Icon name="lock" size={13} className="hint-icon" /> Every camera on the hub is added at once and stays in sync. {ha ? 'Your token is' : 'Passwords are'} encrypted on this PC.</Hint>
     </div>
   )
 }

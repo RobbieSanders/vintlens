@@ -37,14 +37,14 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
 
   return <>
     {!setupDone && !enabled ? (
-      <SettingsCard tone="hero" icon="🔔" title="Get alerts from your cameras"
+      <SettingsCard tone="hero" icon="bell" title="Get alerts from your cameras"
         description="Answer four quick questions: which cameras, what to alert you about, when, and how alerts should look.">
         <div className="action-row">
           <Button primary onClick={setup}>Set up notifications</Button>
         </div>
       </SettingsCard>
     ) : (
-      <SettingsCard tone="hero" icon="🔔" title="Notifications" description="Your current alert setup at a glance.">
+      <SettingsCard tone="hero" icon="bell" title="Notifications" description="Your current alert setup at a glance.">
         <Toggle label="Camera notifications" checked={enabled} onChange={v => { if (v && !setupDone) setup(); else kit.set('alerts', 'enabled', v) }}
           description={enabled ? (snoozed ? `Snoozed until ${new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : 'On') : 'Off — you won’t get any alerts from ArgusView.'} />
         {cams && enabled && (
@@ -74,7 +74,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
       </SettingsCard>
     )}
     {advanced && <>
-      <SettingsCard icon="📋" title="What to alert me about" description="Pick a starting point, then fine-tune below.">
+      <SettingsCard icon="sliders" title="What to alert me about" description="Pick a starting point, then fine-tune below.">
         <SettingRow title="Quick preset" value={presetLabel(str(a, 'profile', 'Custom'))}
           onClick={() => kit.ask({
             title: 'Quick preset',
@@ -83,18 +83,18 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
             selected: presetLabel(str(a, 'profile', 'Custom')),
             apply: (_v, i) => { void api.applyProfile(PRESETS[i]).then(app.setPrefs) }
           })} />
-        <SettingRow icon="📷" title="Cameras" subtitle="Which cameras can send alerts." value={cams ? `${cams.filter(c => c.enabled).length} of ${cams.length}` : 'Choose'} onClick={() => setEditCams(true)} />
-        <Toggle icon="🛎️" label="Doorbell rings" checked={bool(a, 'doorbell', true)} onChange={v => kit.set('alerts', 'doorbell', v)} />
-        <Toggle icon="🧍" label="People spotted" checked={bool(a, 'person', bool(a, 'motion', false))} onChange={v => kit.set('alerts', 'person', v)} />
-        <Toggle icon="⏳" label="Someone hanging around" checked={bool(a, 'linger', true)} onChange={v => kit.set('alerts', 'linger', v)} />
+        <SettingRow icon="camera" title="Cameras" subtitle="Which cameras can send alerts." value={cams ? `${cams.filter(c => c.enabled).length} of ${cams.length}` : 'Choose'} onClick={() => setEditCams(true)} />
+        <Toggle icon="doorbell" label="Doorbell rings" checked={bool(a, 'doorbell', true)} onChange={v => kit.set('alerts', 'doorbell', v)} />
+        <Toggle icon="person" label="People spotted" checked={bool(a, 'person', bool(a, 'motion', false))} onChange={v => kit.set('alerts', 'person', v)} />
+        <Toggle icon="clock" label="Someone hanging around" checked={bool(a, 'linger', true)} onChange={v => kit.set('alerts', 'linger', v)} />
         <Toggle icon="〰️" label="Other movement" checked={bool(a, 'motion', false)} onChange={v => kit.set('alerts', 'motion', v)} description="Cars, animals, and anything else your camera source reports as motion." />
       </SettingsCard>
-      <SettingsCard icon="🛡️" title="When to alert me" description="Based on your connected security system’s alarm mode.">
+      <SettingsCard icon="shield" title="When to alert me" description="Based on your connected security system’s alarm mode.">
         {kit.toggle('Armed – Stay (you’re home)', 'stay', true)}
         {kit.toggle('Armed – Away', 'away', true)}
         {kit.toggle('Disarmed', 'disarmed', false)}
       </SettingsCard>
-      <SettingsCard icon="🌙" title="Quiet time" description="Keep things calm when you don’t want to be disturbed.">
+      <SettingsCard icon="moon" title="Quiet time" description="Keep things calm when you don’t want to be disturbed.">
         {kit.toggle('Do not disturb', 'dnd', false, 'Silences all alerts until you turn this off.')}
         {kit.toggle('Quiet hours every day', 'quietEnabled', false, 'No alerts between the times you choose.')}
         {bool(a, 'quietEnabled', false) && <>
@@ -105,7 +105,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
           {kit.toggle('Still alert me for urgent events', 'quietOverride', false, 'Like someone hanging around while you’re armed.')}
         </>}
       </SettingsCard>
-      <SettingsCard icon="🔊" title="Sound & extras">
+      <SettingsCard icon="volume" title="Sound & extras">
         {kit.toggle('Play a sound', 'chime', false, 'A different chime for each kind of alert.')}
         {kit.toggle('Read alerts out loud', 'speakAlerts', false, 'For example, “Person at Front Door”. Works offline.')}
         {kit.toggle('Faster doorbell alerts', 'realtime', false, 'Doorbell presses arrive in about a second.')}
@@ -113,7 +113,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {kit.toggle('Keyboard shortcuts', 'globalHotkeys', false, 'Ctrl+Alt+V show/hide ArgusView · Ctrl+Alt+D dismiss popup · Ctrl+Alt+M Do not disturb.')}
         <Hint>While notifications are on, closing the window keeps ArgusView running near the clock in the taskbar.</Hint>
       </SettingsCard>
-      <SettingsCard icon="🗺️" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your cameras or their own apps.">
+      <SettingsCard icon="zone" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your cameras or their own apps.">
         {(cams ?? []).filter(c => c.enabled).map(c => (
           <SettingRow key={c.key} title={c.name} value={zoneFriendly(zoneFor(c.key))}
             onClick={() => setZoneCamera({ key: c.key, name: c.name })} />
@@ -122,7 +122,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
           <Button className="small" onClick={() => app.setSettingsCategory('AI camera settings')}>More smart detection settings</Button>
         </div>
       </SettingsCard>
-      <SettingsCard icon="🔗" title="Send alerts to other apps" description="For smart-home fans: forward alerts to Home Assistant, ntfy or any web address.">
+      <SettingsCard icon="send" title="Send alerts to other apps" description="For smart-home fans: forward alerts to Home Assistant, ntfy or any web address.">
         {kit.toggle('Forward alerts', 'webhookEnabled', false)}
         {bool(a, 'webhookEnabled', false) && <>
           <SegmentRow title="Send to" value={webhookFormat}
@@ -156,7 +156,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
           </MoreOptions>
         </>}
       </SettingsCard>
-      <SettingsCard icon="🗂️" title="History & popups">
+      <SettingsCard icon="history" title="History & popups">
         <div className="action-row">
           <Button onClick={() => { const show = (): void => { void api.alertHistory().then(body => kit.showText('Recent alerts', body, show)) }; show() }}>Recent alerts</Button>
           <Button onClick={() => app.setSettingsCategory('Popups')}>Popup look & test</Button>

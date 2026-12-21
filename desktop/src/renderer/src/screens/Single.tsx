@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, SourceTag, Spinner } from '../components/ui'
+import { Icon } from '../components/Icon'
 import { attachHls } from '../media/hls'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
@@ -318,7 +319,7 @@ export function Single(props: Props): React.JSX.Element {
         {hdAvailable && <Button onClick={toggleQuality} title="Toggle HD / SD (H)">{liveHd ? 'HD' : 'SD'}</Button>}
         {audioSupported && <Button onClick={toggleAudio} title="Toggle audio (M)">{props.audio ? 'Mute' : 'Audio'}</Button>}
         {!notificationOnly && dvrSupported && <Button onClick={toggleDvr} title="Toggle local DVR (D)">{dvrLabel}</Button>}
-        <Button onClick={() => setFullscreen(v => !v)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : '⛶ Full screen'}</Button>
+        <Button onClick={() => setFullscreen(v => !v)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : <><Icon name="fullscreen" size={15} /> Full screen</>}</Button>
         <Button onClick={() => setOptions(true)}>More</Button>
         <Button onClick={() => app.leaveSingle(props.returnTo)}>{props.returnTo === 'exit' || notificationOnly ? 'Close' : 'Back'}</Button>
       </div>
@@ -371,9 +372,9 @@ export function Single(props: Props): React.JSX.Element {
         </div>
         <div className="shift-times"><span>{wallClock(windowStart)}</span><span>LIVE · {wallClock(windowStart > 0 ? windowStart + available : 0)}</span></div>
         <div className="toolbar">
-          <Button onClick={togglePause} title={v?.paused ? 'Play' : 'Pause'}>{v?.paused ? '▶' : 'Ⅱ'}</Button>
-          <Button onClick={() => moveBehind(10000)} title="Rewind 10 seconds">⟲ 10s</Button>
-          <Button onClick={() => moveBehind(-10000)} title="Forward 10 seconds">10s ⟳</Button>
+          <Button onClick={togglePause} title={v?.paused ? 'Play' : 'Pause'}><Icon name={v?.paused ? 'play' : 'pause'} size={16} /></Button>
+          <Button onClick={() => moveBehind(10000)} title="Rewind 10 seconds"><Icon name="rewind" size={15} /> 10s</Button>
+          <Button onClick={() => moveBehind(-10000)} title="Forward 10 seconds">10s <Icon name="rewind" size={15} style={{ transform: 'scaleX(-1)' }} /></Button>
           <Button onClick={returnToLive}>Go live</Button>
         </div>
       </>}

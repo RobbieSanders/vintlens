@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Dialog, Hint } from '../../components/ui'
+import { Icon } from '../../components/Icon'
 import { useApp } from '../../state'
 import { clipReport, notificationReport } from '../../../../shared/reports'
 import type { DiagnosticsSnapshot } from '../../../../shared/types'
@@ -21,7 +22,7 @@ export function SafeReportButton(): React.JSX.Element {
     <Button className="block" primary disabled={busy} onClick={() => {
       setBusy(true)
       api.safeReport(rendererInfo()).then(text => { setReport(text); app.setStatus('Safe report copied to the clipboard.') }, e => app.setStatus(message(e))).finally(() => setBusy(false))
-    }}>{busy ? 'Preparing report…' : '📋 Copy problem report'}</Button>
+    }}>{busy ? 'Preparing report…' : <><Icon name="clipboard" size={15} /> Copy problem report</>}</Button>
     <Hint>Copies details about ArgusView and your settings so you can paste them to the developer. Camera names are replaced with numbers, and passwords, sign-in info and addresses are never included.</Hint>
     {report !== null && <Dialog title="Problem report (copied — just paste it)" onClose={() => setReport(null)} wide><pre>{report}</pre></Dialog>}
   </>
@@ -42,14 +43,14 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
     show()
   }
   return <>
-    <SettingsCard tone="hero" icon="🛟" title="Something not working?" description="Copy a report and send it to the developer. It’s the fastest way to get help.">
+    <SettingsCard tone="hero" icon="lifeBuoy" title="Something not working?" description="Copy a report and send it to the developer. It’s the fastest way to get help.">
       <SafeReportButton />
     </SettingsCard>
-    <SettingsCard icon="📂" title="Your recordings">
+    <SettingsCard icon="folder" title="Your recordings">
       <SettingRow title="Play saved clips" subtitle="Open video clips you exported or downloaded from a camera app." value="Open"
         onClick={() => app.go({ name: 'recordings', from: 'settings' })} />
     </SettingsCard>
-    <SettingsCard icon="🔬" title="Behind the scenes" description="Live technical details. Mostly useful when the developer asks for them.">
+    <SettingsCard icon="cpu" title="Behind the scenes" description="Live technical details. Mostly useful when the developer asks for them.">
       <SettingRow title="Alerts" subtitle="How quickly alerts are arriving and being shown." value="View"
         onClick={() => diagnosticsText(notificationReport, 'Alert details')} />
       <SettingRow title="Smart detection" subtitle="How fast each camera is being checked." value="View"
@@ -57,9 +58,9 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
       <SettingRow title="Activity video playback" subtitle="How recent Activity clips were found and loaded." value="View"
         onClick={() => diagnosticsText(clipReport, 'Activity playback details')} />
     </SettingsCard>
-    <Button className="block" onClick={() => setAdvanced(v => !v)}>{advanced ? '▾  Hide expert tools' : '▸  Show expert tools'}</Button>
+    <Button className="block" onClick={() => setAdvanced(v => !v)}><Icon name={advanced ? 'chevronDown' : 'chevronRight'} size={15} />{advanced ? 'Hide expert tools' : 'Show expert tools'}</Button>
     {advanced && <>
-      <SettingsCard icon="🧪" title="Popup fine-tuning" description="Leave these alone unless popups are slow, choppy or late.">
+      <SettingsCard icon="sliders" title="Popup fine-tuning" description="Leave these alone unless popups are slow, choppy or late.">
         {kit.toggle('Safer popup video', 'softwarePreview', false, 'Try this if popup video is black or glitchy.')}
         {kit.toggle('Faster popup video start', 'fastPreviewBuffer', false, 'Starts video sooner, but it may stutter a little.')}
         {kit.pick('Backup check for new events (seconds)', 'pollSeconds', ['15', '30', '60'], '15')}
@@ -69,7 +70,7 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
           <Button onClick={() => void api.dismissAlert()}>Close popup</Button>
         </div>
       </SettingsCard>
-      <SettingsCard icon="💾" title="Cloud recording checks" description="Reports about how connected cloud sources store and share recordings.">
+      <SettingsCard icon="hub" title="Cloud recording checks" description="Reports about how connected cloud sources store and share recordings.">
         <SettingRow title="Camera storage health" disabled={busy} value="Check" onClick={() => void report('Camera storage health', 'recording-health')} />
         <SettingRow title="Smart Drive support" disabled={busy} value="Check" onClick={() => { setBusy(true); app.setStatus('Checking for a compatible Smart Drive…'); api.report('smart-drive').then(t => app.setStatus(t), () => app.setStatus('Couldn’t check Smart Drive support.')).finally(() => setBusy(false)) }} />
         <SettingRow title="Event recording support" disabled={busy} value="Check" onClick={() => void report('Event recording support', 'event-capability')} />

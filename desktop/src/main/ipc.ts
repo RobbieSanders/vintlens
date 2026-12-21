@@ -66,7 +66,7 @@ export interface IpcDeps {
   getAiHardware: () => Promise<AiHardwareProfile>
 }
 
-const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds|alertFeedOpen)$/
+const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds|alertFeedOpen|order:[A-Za-z0-9._:-]+)$/
 const VIEW_APP_KEYS = /^(singleHD:[A-Za-z0-9._:-]+|transcodeVideo)$/
 
 export { selectStream }
@@ -486,7 +486,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (hdCheck || !access.canView() || access.notificationOnly) return
     for (const camera of session.cameras) {
       const hd = selectStream(camera.streams, true)
-      if (!hd || !hd.label.startsWith('HD') || hdStatus(hd) || hdTried.has(camera.key) || live.watched(camera.key) || live.cameraBusy(camera.key)) continue
+      if (!hd || !hd.label.startsWith('HD') || hd.transport === 'webrtc' || !camera.capabilities.continuousStream || hdStatus(hd) || hdTried.has(camera.key) || live.watched(camera.key) || live.cameraBusy(camera.key)) continue
       hdTried.add(camera.key)
       const key = camera.key
       void live.releaseCamera(key, -1).then(() => {
@@ -505,6 +505,12 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   }
   live.onCameraWanted = camera => { if (hdCheck?.camera === camera) { hdCheck.check.cancel(); hdCheck = null } }
   setInterval(runHdChecks, 20000).unref()
+  // Trigger HD checks promptly when entering Settings (where dashboard streams are no longer watched).
+  const origOnScreen = deps.onScreen
+  deps.onScreen = name => {
+    origOnScreen(name)
+    if (name === 'settings') setTimeout(runHdChecks, 1500)
+  }
 
   // Prewarming must not reopen a camera whose DVR recorder (or HD check) holds its stream.
   live.cameraBusy = key => [...recorders.values()].some(entry => entry.camera === key) || hdCheck?.camera === key
@@ -710,9 +716,11 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   handle('prefs:set-many', (_e, scope: PrefScope, values: unknown) => {
     if (!['alerts', 'security', 'layout', 'app'].includes(scope) || !values || typeof values !== 'object' || Array.isArray(values)) throw new SafeError('Invalid request.')
-    access.requireSettings()
-    const clean: Record<string, PrefValue> = {}
     const entries = Object.entries(values as Record<string, unknown>).slice(0, 128)
+    const viewOnlyLayout = scope === 'layout' && entries.length > 0 && entries.every(([k]) => VIEW_LAYOUT_KEYS.test(k))
+    if (viewOnlyLayout) access.requireView()
+    else access.requireSettings()
+    const clean: Record<string, PrefValue> = {}
     for (const [key, value] of entries) {
       const k = str(key, 128)
       if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > 1024)) throw new SafeError('Invalid request.')
@@ -853,16 +861,24 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   })
   handle('local-events:delete', (_e, id: unknown) => { access.requireView(); deps.localEvents.remove(str(id, 64)) })
   handle('local-events:clear', () => { access.requireSettings(); deps.localEvents.clear() })
-  handle('motion:test', (_e, open: unknown, cameraKey?: unknown) => {
+  handle('motion:test', async (_e, open: unknown, cameraKey?: unknown) => {
     if (open) {
       access.requireSettings()
       const selected = options.effectiveLocalCameras(vault.sessionMarker(), session.cameras)
-      const target = typeof cameraKey === 'string' && cameraKey && session.camera(str(cameraKey, 128))?.capabilities.localAiSupported ? str(cameraKey, 128) : (selected[0] ?? '')
-      if (!options.enabled() || !target) throw new SafeError('Enable camera notifications and select at least one local AI camera first.')
+      const requested = typeof cameraKey === 'string' && cameraKey ? str(cameraKey, 128) : ''
+      const target = requested && session.camera(requested)?.capabilities.localAiSupported ? requested : (selected[0] ?? session.cameras.find(c => c.capabilities.localAiSupported)?.key ?? '')
+      if (!target) throw new SafeError('Select at least one local AI camera first.')
+      // Release any warm dashboard stream so single-session cameras accept the test monitor immediately.
+      await live.releaseCamera(target, -1)
       access.motionTestCamera = target
       access.motionTestOpen = true
       alerts.start()
-    } else { access.motionTestOpen = false; access.motionTestCamera = ''; clearTestSample() }
+    } else {
+      access.motionTestOpen = false
+      access.motionTestCamera = ''
+      clearTestSample()
+      if (!options.enabled()) alerts.stop()
+    }
   })
   handle('motion:sample', () => {
     if (!access.motionTestActive()) return null

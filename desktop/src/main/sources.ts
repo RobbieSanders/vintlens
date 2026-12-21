@@ -419,6 +419,21 @@ export class SourceManager {
     }
   }
 
+  private uniqueSourceLabel(base: string, ignoreInstanceId?: string): string {
+    const clean = base.trim() || 'Camera source'
+    const existing = new Set(
+      this.vault.sources.list()
+        .filter(s => s.instanceId !== ignoreInstanceId)
+        .map(s => s.label.trim().toLowerCase())
+    )
+    if (!existing.has(clean.toLowerCase())) return clean
+    for (let n = 2; n < 100; n++) {
+      const candidate = `${clean} (${n})`
+      if (!existing.has(candidate.toLowerCase())) return candidate
+    }
+    return clean
+  }
+
   private async finalizePluginAuth(
     mode: 'add' | 'renew',
     pluginId: string,
@@ -429,10 +444,11 @@ export class SourceManager {
   ): Promise<SourceAuthResult> {
     const now = this.now()
     const existing = mode === 'renew' ? this.vault.sources.get(instanceId) : null
+    const finalLabel = existing?.label || this.uniqueSourceLabel(label, instanceId)
     const saved = await this.vault.sources.upsert({
       instanceId,
       providerId: pluginId,
-      label: existing?.label || label,
+      label: finalLabel,
       enabled: true,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,

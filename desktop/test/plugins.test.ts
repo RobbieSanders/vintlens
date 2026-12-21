@@ -333,6 +333,15 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
         expect(renewDone.source.instanceId).toBe(done.source.instanceId)
         expect(sourceVault.get(done.source.instanceId)?.secrets.token).toBe('tok-pw-renewed')
       }
+      // Adding a second account with the exact same label auto-deduplicates to "Home Ring (2)"
+      await sources.connectPluginSource('ring-community', { email: 'mfa@test', password: 'pw10' }, 'Home Ring')
+      const second = await sources.verifyPluginSource('ring-community', '123456')
+      expect(second.status).toBe('connected')
+      if (second.status === 'connected') {
+        expect(second.source.label).toBe('Home Ring (2)')
+        expect(second.cameras).toHaveLength(2)
+        expect(second.cameras[0].key).not.toBe(second.cameras[1].key)
+      }
     }
   })
 })

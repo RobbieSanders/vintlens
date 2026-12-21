@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { markIcon } from '../icons'
+import { Icon, renderIcon } from './Icon'
 
 export function Button(props: { children: ReactNode; onClick?: () => void; onMouseEnter?: () => void; disabled?: boolean; primary?: boolean; className?: string; title?: string; autoFocus?: boolean }): React.JSX.Element {
   return (
@@ -10,12 +11,12 @@ export function Button(props: { children: ReactNode; onClick?: () => void; onMou
   )
 }
 
-export function Toggle(props: { label: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean; description?: string; icon?: string }): React.JSX.Element {
+export function Toggle(props: { label: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean; description?: string; icon?: ReactNode }): React.JSX.Element {
   return (
     <div role="switch" aria-checked={props.checked} aria-label={props.label} tabIndex={props.disabled ? -1 : 0} className={`toggle${props.disabled ? ' disabled' : ''}`}
       onClick={() => !props.disabled && props.onChange(!props.checked)}
       onKeyDown={e => { if (!props.disabled && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); props.onChange(!props.checked) } }}>
-      {props.icon && <span className="row-icon" aria-hidden="true">{props.icon}</span>}
+      {props.icon && <span className="row-icon" aria-hidden="true">{renderIcon(props.icon)}</span>}
       <span className="toggle-text">
         <span className="toggle-label">{props.label}</span>
         {props.description && <span className="toggle-sub">{props.description}</span>}
@@ -56,7 +57,7 @@ export function Heading(props: { title: string; status?: string; back?: { label:
   return (
     <>
       <div className="heading-row">
-        {props.back && <Button className="back" onClick={props.back.onClick} onMouseEnter={props.back.onMouseEnter} title={props.back.label}>‹ {props.back.label}</Button>}
+        {props.back && <Button className="back" onClick={props.back.onClick} onMouseEnter={props.back.onMouseEnter} title={props.back.label}><Icon name="chevronLeft" size={15} /> {props.back.label}</Button>}
         <img src={markIcon} alt="" />
         <h1>{props.title}</h1>
         {props.tag}
@@ -122,7 +123,7 @@ export function MultiChoiceDialog(props: { title: string; options: string[]; che
     <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose}>Cancel</Button><Button primary onClick={() => props.onSave(checked)}>Save</Button></>}>
       {props.options.map((option, i) => (
         <div key={option + i} tabIndex={0} className={`choice${checked[i] ? ' selected' : ''}`} onClick={() => setChecked(c => c.map((v, j) => (j === i ? !v : v)))}>
-          <span>{checked[i] ? '☑' : '☐'}</span>{option}
+          <span className={`multi-check${checked[i] ? ' on' : ''}`} aria-hidden="true">{checked[i] && <Icon name="check" size={13} strokeWidth={2.2} />}</span>{option}
         </div>
       ))}
     </Dialog>

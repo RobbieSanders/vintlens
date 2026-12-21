@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { Button } from '../components/ui'
+import { Icon } from '../components/Icon'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { LiveVideo } from '../media/LiveVideo'
@@ -84,12 +85,12 @@ export function Popout(): React.JSX.Element {
         )}
         <div className="popout-bar">
           <span className="name">{camera.name}</span>
-          <Button onClick={() => { void api.popoutOnTop(!onTop).then(setOnTop) }} title="Keep on top">{onTop ? '📌 On top' : 'Pin on top'}</Button>
+          <Button onClick={() => { void api.popoutOnTop(!onTop).then(setOnTop) }} title="Keep on top">{onTop ? <><Icon name="pin" size={14} /> On top</> : 'Pin on top'}</Button>
           {hdAvailable && <Button onClick={() => setHd(v => !v)} title="Toggle HD / SD (H)">{activeHd ? 'HD' : 'SD'}</Button>}
           <Button onClick={() => setAudio(v => !v)} title="Toggle audio (M)">{audio ? 'Mute' : 'Audio'}</Button>
-          <Button onClick={snapshot} title="Save snapshot (S)">📷</Button>
-          <Button onClick={() => setEpoch(e => e + 1)} title="Reconnect">⟳</Button>
-          <Button onClick={() => window.close()} title="Close (Esc)">✕</Button>
+          <Button onClick={snapshot} title="Save snapshot (S)"><Icon name="snapshot" size={15} /></Button>
+          <Button onClick={() => setEpoch(e => e + 1)} title="Reconnect"><Icon name="refresh" size={15} /></Button>
+          <Button onClick={() => window.close()} title="Close (Esc)"><Icon name="x" size={15} /></Button>
         </div>
       </div>
     </div>

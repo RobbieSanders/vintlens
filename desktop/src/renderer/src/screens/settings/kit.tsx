@@ -1,6 +1,7 @@
 // Shared helpers and dialog host for the settings category screens.
 import { useState, type ReactNode } from 'react'
 import { ChoiceDialog, TextDialog, TimeDialog, Toggle } from '../../components/ui'
+import { Icon, renderIcon } from '../../components/Icon'
 import { bool, str, useApp } from '../../state'
 import type { PrefScope, PrefValue } from '../../../../shared/types'
 
@@ -20,13 +21,13 @@ export const previewMode = (alerts: Record<string, PrefValue>): string => {
  * A settings group: a distinct header band (icon badge, title, one-line description, optional actions)
  * that visibly owns the rows nested in the body beneath it.
  */
-export function SettingsCard(props: { children: ReactNode; title?: string; icon?: string; description?: ReactNode; actions?: ReactNode; tone?: 'hero'; className?: string }): React.JSX.Element {
+export function SettingsCard(props: { children: ReactNode; title?: string; icon?: ReactNode; description?: ReactNode; actions?: ReactNode; tone?: 'hero'; className?: string }): React.JSX.Element {
   const cls = ['settings-card', 'kit-card', props.tone, props.title ? 'has-head' : '', props.className].filter(Boolean).join(' ')
   return (
     <section className={cls} aria-label={props.title}>
       {props.title && (
         <header className="card-head settings-card-head">
-          {props.icon && <span className="card-icon" aria-hidden="true">{props.icon}</span>}
+          {props.icon && <span className="card-icon" aria-hidden="true">{renderIcon(props.icon, 18)}</span>}
           <div className="card-head-text">
             <h3 className="card-title">{props.title}</h3>
             {props.description && <div className="card-desc">{props.description}</div>}
@@ -40,7 +41,7 @@ export function SettingsCard(props: { children: ReactNode; title?: string; icon?
 }
 
 /** Segmented tab bar for splitting a dense settings page into a few calm, focused areas. */
-export function SettingsTabs<T extends string>(props: { value: T; tabs: { value: T; label: string; icon?: string; badge?: string }[]; onChange: (value: T) => void; label: string }): React.JSX.Element {
+export function SettingsTabs<T extends string>(props: { value: T; tabs: { value: T; label: string; icon?: ReactNode; badge?: string }[]; onChange: (value: T) => void; label: string }): React.JSX.Element {
   const move = (dir: number): void => {
     const i = props.tabs.findIndex(t => t.value === props.value)
     const next = props.tabs[(i + dir + props.tabs.length) % props.tabs.length]
@@ -55,7 +56,7 @@ export function SettingsTabs<T extends string>(props: { value: T; tabs: { value:
         return (
           <button key={t.value} id={`stab-${t.value}`} type="button" role="tab" aria-selected={on} tabIndex={on ? 0 : -1}
             className={`settings-tab${on ? ' on' : ''}`} onClick={() => props.onChange(t.value)}>
-            {t.icon && <span className="settings-tab-icon" aria-hidden="true">{t.icon}</span>}
+            {t.icon && <span className="settings-tab-icon" aria-hidden="true">{renderIcon(t.icon, 15)}</span>}
             <span>{t.label}</span>
             {t.badge && <span className="settings-tab-badge">{t.badge}</span>}
           </button>
@@ -65,16 +66,16 @@ export function SettingsTabs<T extends string>(props: { value: T; tabs: { value:
   )
 }
 
-export function SettingRow(props: { title: string; subtitle?: string; value?: string; onClick: () => void; disabled?: boolean; icon?: string }): React.JSX.Element {
+export function SettingRow(props: { title: string; subtitle?: string; value?: string; onClick: () => void; disabled?: boolean; icon?: ReactNode }): React.JSX.Element {
   return (
     <button type="button" className="setting-row" disabled={props.disabled} onClick={props.onClick}>
-      {props.icon && <span className="row-icon" aria-hidden="true">{props.icon}</span>}
+      {props.icon && <span className="row-icon" aria-hidden="true">{renderIcon(props.icon)}</span>}
       <span className="setting-text">
         <span className="setting-title">{props.title}</span>
         {props.subtitle && <span className="setting-sub">{props.subtitle}</span>}
       </span>
       {props.value !== undefined && <span className="setting-pill">{props.value}</span>}
-      <span className="setting-chev" aria-hidden="true">›</span>
+      <span className="setting-chev" aria-hidden="true"><Icon name="chevronRight" size={15} /></span>
     </button>
   )
 }
@@ -83,7 +84,7 @@ export function SettingRow(props: { title: string; subtitle?: string; value?: st
 export function SegmentRow<T extends string | number>(props: {
   title: string
   subtitle?: string
-  icon?: string
+  icon?: ReactNode
   value: T
   options: { value: T; label: string }[]
   onChange: (value: T) => void
@@ -91,7 +92,7 @@ export function SegmentRow<T extends string | number>(props: {
 }): React.JSX.Element {
   return (
     <div className={`segment-row${props.disabled ? ' disabled' : ''}`}>
-      {props.icon && <span className="row-icon" aria-hidden="true">{props.icon}</span>}
+      {props.icon && <span className="row-icon" aria-hidden="true">{renderIcon(props.icon)}</span>}
       <span className="setting-text">
         <span className="setting-title">{props.title}</span>
         {props.subtitle && <span className="setting-sub">{props.subtitle}</span>}
@@ -114,7 +115,7 @@ export function MoreOptions(props: { label?: string; children: ReactNode; defaul
   return (
     <div className={`more-options${open ? ' open' : ''}`}>
       <button type="button" className="more-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-        <span className="more-caret" aria-hidden="true">›</span>
+        <span className="more-caret" aria-hidden="true"><Icon name="chevronRight" size={14} /></span>
         {props.label ?? 'More options'}
       </button>
       {open && <div className="more-body">{props.children}</div>}

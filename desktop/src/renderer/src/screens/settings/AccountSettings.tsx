@@ -16,21 +16,21 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
   useEffect(() => { if (app.update) setUpdate(app.update) }, [app.update])
   const due = app.sources.filter(s => s.status !== 'connected').length
   return <>
-    <SettingsCard icon="📡" title="Camera sources" description="RTSP streams, ONVIF cameras, stream bridges and connector plugins are managed in one place.">
+    <SettingsCard icon="signal" title="Camera sources" description="RTSP streams, ONVIF cameras, stream bridges and connector plugins are managed in one place.">
       <div className="summary">{app.sources.length
-        ? `${due ? '⚠️ ' : ''}${app.sources.length} source${app.sources.length === 1 ? '' : 's'} connected${due ? ` · ${due} need${due === 1 ? 's' : ''} attention` : ''}.`
+        ? `${app.sources.length} source${app.sources.length === 1 ? '' : 's'} connected${due ? ` · ${due} need${due === 1 ? 's' : ''} attention` : ''}.`
         : 'No camera sources connected yet.'}</div>
       <div className="action-row">
         <Button primary={due > 0 || app.sources.length === 0} onClick={() => { app.setStatus(''); app.setSettingsCategory('Sources') }}>Manage camera sources  ›</Button>
       </div>
     </SettingsCard>
-    <SettingsCard icon="🧹" title="Reset app & PIN" description="Start fresh on this PC.">
+    <SettingsCard icon="trash" title="Reset app & PIN" description="Start fresh on this PC.">
       <Hint>Clears your local PIN and removes every saved camera source from this PC. Your cameras and camera accounts themselves aren’t changed.</Hint>
       <div className="action-row">
         <Button className="danger" onClick={() => setConfirm(true)}>Reset app…</Button>
       </div>
     </SettingsCard>
-    <SettingsCard icon="⬆️" title="Updates">
+    <SettingsCard icon="download" title="Updates">
       <div className="hint">{update?.detail ?? 'Checking for updates…'}</div>
       {update && update.state !== 'not-configured' && <div className="action-row">
         <Button disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => { void api.checkUpdates().then(setUpdate) }}>
