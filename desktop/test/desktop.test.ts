@@ -426,7 +426,7 @@ describe('webhooks', () => {
 })
 
 describe('AI hardware auto-detection', () => {
-  it('recommends Accurate (YOLOX-m) + DirectML GPU on NVIDIA/AMD systems', () => {
+  it('recommends Accurate (D-FINE-M) + DirectML GPU on NVIDIA/AMD systems', () => {
     const profile = classifyAiHardware({
       cpuModel: 'AMD Ryzen 7 7800X3D', cpuThreads: 16, totalRamGb: 32,
       gpuDevices: [{ vendorId: 0x10de, active: true }],
@@ -438,7 +438,7 @@ describe('AI hardware auto-detection', () => {
     expect(profile.recommendedModel).toBe('accurate')
     expect(profile.recommendedGpu).toBe(true)
   })
-  it('recommends Accurate (YOLOX-m) on CPU for fast multi-core PCs without a discrete GPU', () => {
+  it('recommends Accurate (D-FINE-M) on CPU for fast multi-core PCs without a discrete GPU', () => {
     const profile = classifyAiHardware({
       cpuModel: 'Intel Core i7-13700', cpuThreads: 16, totalRamGb: 16,
       gpuDevices: [{ vendorId: 0x1414, description: 'Microsoft Basic Render Driver' }],

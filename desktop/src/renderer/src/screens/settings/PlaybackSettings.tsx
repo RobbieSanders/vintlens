@@ -1,47 +1,46 @@
 import { api, message } from '../../api'
-import { Hint, Section, Toggle } from '../../components/ui'
+import { Hint, Toggle } from '../../components/ui'
 import { bool, num, useApp } from '../../state'
-import { SettingRow, SettingsCard, type Kit } from './kit'
+import { SegmentRow, SettingRow, SettingsCard, type Kit } from './kit'
 
 export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const retention = num(kit.s, 'dvrRetentionMinutes', 5)
   const keepKey = typeof app.prefs.app.keepConnected === 'string' ? app.prefs.app.keepConnected : ''
   const keepName = app.allCameras.find(c => c.key === keepKey)?.name ?? 'Off'
+  const patrol = num(app.prefs.layout, 'patrolSeconds', 0)
   return <>
-    <SettingsCard>
-      <Section>Live viewing</Section>
-      {kit.toggleSecurity('Keep screen awake on live cameras', 'keepAwake', true)}
-      {kit.toggleSecurity('Float controls over video', 'floatingControls', false)}
-      <Toggle label="Low-memory mode (single camera dashboard)" checked={bool(kit.a, 'lowMemory', false)} onChange={v => { kit.set('alerts', 'lowMemory', v); app.setGridPage(0) }} />
-      <SettingRow title="Keep one camera connected" subtitle="Keeps a slow-starting camera (like a doorbell or driveway) warm while VintLens is open." value={keepName}
-        onClick={() => kit.ask({ title: 'Keep a camera connected', options: ['Off', ...app.allCameras.map(c => c.name)], selected: keepName,
+    <SettingsCard icon="📺" title="Watching live">
+      {kit.toggleSecurity('Keep the screen on while watching', 'keepAwake', true)}
+      {kit.toggleSecurity('Show controls on top of the video', 'floatingControls', false)}
+      <Toggle label="Save memory" description="Shows one camera at a time on the dashboard. Helpful on older computers."
+        checked={bool(kit.a, 'lowMemory', false)} onChange={v => { kit.set('alerts', 'lowMemory', v); app.setGridPage(0) }} />
+      <SegmentRow title="Cycle through cameras" subtitle="Automatically flips between cameras on the dashboard."
+        value={patrol} options={[{ value: 0, label: 'Off' }, { value: 10, label: '10s' }, { value: 20, label: '20s' }, { value: 30, label: '30s' }, { value: 60, label: '60s' }]}
+        onChange={v => kit.set('layout', 'patrolSeconds', v)} />
+      <Toggle label="Reopen pop-out windows" description="Brings back any cameras you popped out the next time VintLens opens."
+        checked={bool(app.prefs.app, 'reopenPopouts', false)} onChange={v => kit.set('app', 'reopenPopouts', v)} />
+    </SettingsCard>
+    <SettingsCard icon="🚀" title="Faster start-up" description="Some cameras, like doorbells, take a few seconds to connect.">
+      <SettingRow title="Keep a camera ready" subtitle="This camera stays connected so it opens instantly." value={keepName}
+        onClick={() => kit.ask({ title: 'Keep which camera ready?', options: ['Off', ...app.allCameras.map(c => c.name)], selected: keepName,
           apply: (_v, i) => kit.set('app', 'keepConnected', i === 0 ? '' : app.allCameras[i - 1].key) })} />
       {keepKey && (
-        <Toggle label="Also keep warm in background for instant alert popups" checked={bool(app.prefs.app, 'keepConnectedBackground', false)}
-          onChange={v => kit.set('app', 'keepConnectedBackground', v)} />
+        <Toggle label="Also keep it ready in the background" description="Makes alert popups for this camera show video right away."
+          checked={bool(app.prefs.app, 'keepConnectedBackground', false)} onChange={v => kit.set('app', 'keepConnectedBackground', v)} />
       )}
-      <Toggle label="Reopen saved pop-out windows when VintLens opens" checked={bool(app.prefs.app, 'reopenPopouts', false)}
-        onChange={v => kit.set('app', 'reopenPopouts', v)} />
-      <SettingRow title="Camera Patrol (auto-cycle)" subtitle="Automatically rotates dashboard pages or Spotlight cameras."
-        value={num(app.prefs.layout, 'patrolSeconds', 0) > 0 ? `Every ${num(app.prefs.layout, 'patrolSeconds', 0)}s` : 'Off'}
-        onClick={() => kit.ask({ title: 'Camera Patrol interval', options: ['Off', 'Every 10 seconds', 'Every 20 seconds', 'Every 30 seconds', 'Every 60 seconds'],
-          selected: num(app.prefs.layout, 'patrolSeconds', 0) > 0 ? `Every ${num(app.prefs.layout, 'patrolSeconds', 0)} seconds` : 'Off',
-          apply: (_v, i) => kit.set('layout', 'patrolSeconds', [0, 10, 20, 30, 60][i]) })} />
     </SettingsCard>
-    <SettingsCard>
-      <Section>Local DVR</Section>
-      <SettingRow title="Rewind buffer length" subtitle="How much recent footage to keep while DVR is turned on for a camera." value={`${retention} minutes`}
-        onClick={() => kit.ask({ title: 'Local DVR retention', options: ['5 minutes', '10 minutes', '15 minutes', '30 minutes', '60 minutes'], selected: `${retention} minutes`,
-          apply: (_v, i) => kit.set('security', 'dvrRetentionMinutes', [5, 10, 15, 30, 60][i]) })} />
-      <Hint>Enable DVR from any single-camera view. Buffered playback is muted and clears when you leave the camera unless you export a clip.</Hint>
+    <SettingsCard icon="⏪" title="Instant rewind" description="Turn on rewind from any single-camera view to scroll back through recent video.">
+      <SegmentRow title="How far back" value={retention}
+        options={[5, 10, 15, 30, 60].map(m => ({ value: m, label: `${m} min` }))}
+        onChange={v => kit.set('security', 'dvrRetentionMinutes', v)} />
+      <Hint>Rewind video is muted and is cleared when you leave the camera, unless you save a clip.</Hint>
     </SettingsCard>
-    <SettingsCard>
-      <Section>Video compatibility</Section>
-      <Toggle label="Convert all cameras to standard H.264" checked={bool(app.prefs.app, 'transcodeVideo', false)} onChange={v => kit.set('app', 'transcodeVideo', v)} />
-      <SettingRow title="Recheck HD on all cameras" subtitle="Clears saved per-camera fixes and tests HD streams again in the background." value="Reset"
-        onClick={() => { void api.clearStreamFixes().then(() => app.toast('HD will be checked again on every camera in the background.'), e => app.setStatus(message(e))) }} />
-      <Hint>VintLens checks each camera’s HD stream in the background. Streams that need software/GPU decoding switch to compatibility playback automatically, and choppy or broken HD streams are hidden for 30 days.</Hint>
+    <SettingsCard icon="🧰" title="Fix video problems" description="VintLens tests each camera’s HD video and switches to a safer mode on its own if needed.">
+      <Toggle label="Compatibility mode for all cameras" description="Try this if video is black, frozen or won’t play. Uses a bit more computer power."
+        checked={bool(app.prefs.app, 'transcodeVideo', false)} onChange={v => kit.set('app', 'transcodeVideo', v)} />
+      <SettingRow title="Re-test HD video" subtitle="Forget earlier fixes and check every camera’s HD video again." value="Re-test"
+        onClick={() => { void api.clearStreamFixes().then(() => app.toast('HD video will be re-tested on every camera in the background.'), e => app.setStatus(message(e))) }} />
     </SettingsCard>
   </>
 }

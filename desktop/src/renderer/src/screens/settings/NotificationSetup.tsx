@@ -1,9 +1,9 @@
-// First-run notification setup: four clear steps; optionally draw local AI zones right in Step 1.
+// First-run notification setup: four clear steps; optionally draw detection areas right in Step 1.
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Heading, Hint, Progress, Section, Toggle } from '../../components/ui'
 import { bool, str, useApp } from '../../state'
-import { zoneSummary } from '../../../../shared/zones'
+import { zoneFriendly } from '../../../../shared/zones'
 import { RECORDING, TEXT } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { eventChoice, EVENT_LABELS, styleChoice, whenChoice, WHEN_LABELS, type EventChoice, type StyleChoice, type WhenChoice } from './notificationSummary'
@@ -62,7 +62,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
       app.setPrefs(await api.setPref('alerts', 'enabled', true))
       app.setSettingsCategory('Notifications')
       app.go({ name: 'settings' })
-      window.setTimeout(() => app.setStatus('Notifications are on. Fine-tune AI zones anytime under AI camera settings.'), 0)
+      window.setTimeout(() => app.setStatus('Notifications are on. Fine-tune detection anytime under Smart detection.'), 0)
     } catch (e) {
       setBusy(false); setError(message(e))
     }
@@ -75,16 +75,16 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         {cameras === null && <Progress />}
         {cameras?.map((c, i) => (
           <Option key={c.key} multi selected={c.enabled} label={c.name}
-            description={c.enabled ? `Local AI zone: ${zoneSummary(zoneFor(c.key))}` : 'Alerts off for this camera'}
+            description={c.enabled ? `Detection area: ${zoneFriendly(zoneFor(c.key))}` : 'Alerts off for this camera'}
             onClick={() => setCameras(list => list!.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))}
             action={c.enabled ? (
               <span onClick={e => e.stopPropagation()}>
-                <Button className="small" onClick={() => setZoneCamera({ key: c.key, name: c.name })}>Edit AI zone…</Button>
+                <Button className="small" onClick={() => setZoneCamera({ key: c.key, name: c.name })}>Detection area…</Button>
               </span>
             ) : undefined} />
         ))}
         {cameras?.length === 0 && <Hint>No cameras found. Refresh cameras from Settings first.</Hint>}
-        <Hint>Optional: click Edit AI zone to draw active or masked areas for VintLens’s local AI (does not change Vivint app settings). You can also edit zones later under AI camera settings.</Hint>
+        <Hint>Optional: click Detection area to choose which parts of the picture to watch or ignore, like a busy street. You can change this later under Settings › Smart detection.</Hint>
       </>,
       valid: !!cameras && cameras.some(c => c.enabled)
     },
@@ -113,11 +113,11 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         <Option selected={style === 'preview'} label="Popup with camera preview (recommended)" description="A small always-on-top window shows the snapshot and live video or recording." onClick={() => setStyle('preview')} />
         <Option selected={style === 'popup'} label="Popup without video" description="The same popup with just the event, camera and alarm mode." onClick={() => setStyle('popup')} />
         <Option selected={style === 'windows'} label="Windows notification" description="A standard Windows notification in the corner of the screen." onClick={() => setStyle('windows')} />
-        <Section>Speed & local AI (optional)</Section>
-        <Toggle label="Fast local AI alerts (recommended)" checked={useLocalAi} onChange={setUseLocalAi} />
-        <Hint>Runs offline on your PC for ~1 s popups (including indoor cameras Vivint doesn’t alert on) and suppresses duplicate Vivint popups. Tune object types and zones anytime in AI camera settings.</Hint>
-        <Toggle label="Instant Vivint doorbell alerts" checked={instant} onChange={setInstant} />
-        <Hint>Doorbell button presses arrive in about a second over Vivint’s real-time feed.</Hint>
+        <Section>Extras (optional)</Section>
+        <Toggle label="Smart detection (recommended)" checked={useLocalAi} onChange={setUseLocalAi}
+          description="Recognizes people, vehicles and animals right on this computer, so alerts arrive in about a second, even for indoor cameras Vivint doesn’t alert on." />
+        <Toggle label="Faster doorbell alerts" checked={instant} onChange={setInstant}
+          description="Doorbell presses arrive in about a second." />
       </>,
       valid: true
     }
@@ -137,7 +137,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
             ? <Button primary disabled={!current.valid} onClick={() => setStep(step + 1)}>Next ›</Button>
             : <Button primary disabled={busy} onClick={() => void finish()}>Turn on notifications</Button>}
         </div>
-        <Hint>You can change any of this later under Notifications or AI camera settings.</Hint>
+        <Hint>You can change any of this later under Notifications or Smart detection.</Hint>
       </div>
       {zoneCamera && (
         <ZoneEditor cameraKey={zoneCamera.key} cameraName={zoneCamera.name} initialRaw={zoneFor(zoneCamera.key)}

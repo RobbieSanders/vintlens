@@ -186,7 +186,7 @@ export function Grid(): React.JSX.Element {
   const gridClass = isSpotlight ? 'spotlight' : visible.length <= 1 ? 'focus' : visible.length === 2 ? 'two' : visible.length <= 4 ? 'quad' : visible.length <= 6 ? 'six' : 'nine'
   const localAiOn = bool(app.prefs.alerts, 'enabled', false) && bool(app.prefs.alerts, 'localDetectionEnabled', true)
   const localOnDash = bool(app.prefs.alerts, 'localRunOnDashboard', false)
-  const aiStatusNote = localAiOn ? (localOnDash ? '  ·  Local AI active' : '  ·  Local AI paused while viewing dashboard') : ''
+  const aiStatusNote = localAiOn ? (localOnDash ? '  ·  Smart detection on' : '  ·  Smart detection paused while you watch') : ''
   const status = `${cameras.length} cameras${overview ? `  ·  ${overview.arm} (last checked)` : ''}${pages > 1 && !isSpotlight ? `  ·  Page ${page + 1} of ${pages}` : ''}${dnd ? '  ·  Do Not Disturb' : ''}${aiStatusNote}`
 
   const quickSnooze = (mins: number): void => {

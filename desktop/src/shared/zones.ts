@@ -59,6 +59,14 @@ export function zoneSummary(raw: string | null | undefined): string {
   return z.mode === 'include' ? `${n} active ${n === 1 ? 'zone' : 'zones'}` : `${n} masked ${n === 1 ? 'zone' : 'zones'}`
 }
 
+/** Plain-language zone summary for settings screens. */
+export function zoneFriendly(raw: string | null | undefined): string {
+  const z = parseZone(raw)
+  if (z.mode === 'full' || !z.rects.length) return 'Whole picture'
+  const n = z.rects.length
+  return z.mode === 'include' ? `Watching ${n} ${n === 1 ? 'area' : 'areas'}` : `Ignoring ${n} ${n === 1 ? 'area' : 'areas'}`
+}
+
 /** True when a normalized bounding box is permitted by `zone` (evaluated at its anchor center). */
 export function boxAllowedByZone(box: { left: number; top: number; right: number; bottom: number }, zone: CameraZone): boolean {
   if (zone.mode === 'full' || !zone.rects.length) return true
@@ -85,9 +93,9 @@ export function addMaskedBox(
   })
   const current = parseZone(raw)
   const currentSerialized = serializeZone(current)
-  if (!rect) return { serialized: currentSerialized, added: false, reason: 'Detection box is too small to mask.' }
+  if (!rect) return { serialized: currentSerialized, added: false, reason: 'This spot is too small to ignore.' }
   if (current.mode === 'include') {
-    return { serialized: currentSerialized, added: false, reason: 'This camera uses active zones. Edit its zone in Local Detection settings.' }
+    return { serialized: currentSerialized, added: false, reason: 'This camera only watches areas you drew. Change its detection area under Settings › Smart detection.' }
   }
   const cx = (rect.left + rect.right) / 2
   const cy = (rect.top + rect.bottom) / 2
@@ -99,9 +107,9 @@ export function addMaskedBox(
     const rectArea = (rect.right - rect.left) * (rect.bottom - rect.top)
     return rectArea > 0 && inter / rectArea >= 0.7
   })
-  if (alreadyCovered) return { serialized: currentSerialized, added: false, reason: 'This spot is already masked.' }
+  if (alreadyCovered) return { serialized: currentSerialized, added: false, reason: 'This spot is already being ignored.' }
   if (current.rects.length >= 6) {
-    return { serialized: currentSerialized, added: false, reason: 'Maximum of 6 masked zones reached for this camera.' }
+    return { serialized: currentSerialized, added: false, reason: 'This camera already ignores 6 areas, the most allowed.' }
   }
   return {
     serialized: serializeZone({ mode: 'exclude', rects: [...current.rects, rect] }),

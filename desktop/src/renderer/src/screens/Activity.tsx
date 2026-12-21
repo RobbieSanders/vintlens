@@ -228,7 +228,7 @@ export function Activity(): React.JSX.Element {
   })
 
   const summary = filters.tab === 'local'
-    ? `${localItems.length} saved local AI event${localItems.length === 1 ? '' : 's'} · ${(localBytes / 1048576).toFixed(1)} MB used on this PC`
+    ? `${localItems.length} saved clip${localItems.length === 1 ? '' : 's'} · ${(localBytes / 1048576).toFixed(1)} MB used on this computer`
     : overview ? `${overview.arm} · History as of ${hourMinute(app.overviewAt)} · Auto refresh: 60s` : 'Loading activity…'
   const target = (event: HistoryView) => app.allCameras.find(c => c.key === `${event.panel}:${event.device}`)
 
@@ -262,7 +262,7 @@ export function Activity(): React.JSX.Element {
         <button type="button" role="tab" aria-selected={filters.tab === 'local'}
           className={`cam-tab${filters.tab === 'local' ? ' active' : ''}`}
           onClick={() => { filters.tab = 'local'; setFocusIdx(-1); setFilterTick(t => t + 1); loadLocal() }}>
-          Local AI archive ({localItems.length})
+          Smart detection clips ({localItems.length})
         </button>
       </div>
       {todayTotal > 0 && (
@@ -336,9 +336,9 @@ export function Activity(): React.JSX.Element {
           )
         })}
       </> : <>
-        <div className="hint">Local AI detections captured on this PC (including vehicles, animals and indoor cameras). Automatically pruned to your storage cap and cleared on sign-out.</div>
-        {localItems.length === 0 && <div className="hint">No local AI events saved yet. Enable Local AI in Settings › AI camera settings.</div>}
-        {localItems.length > 0 && visibleLocal.length === 0 && <div className="hint">No matching local AI events.</div>}
+        <div className="hint">People, vehicles and animals spotted by smart detection, saved only on this computer. The oldest clips are removed automatically when space runs low, and everything is cleared when you sign out.</div>
+        {localItems.length === 0 && <div className="hint">No clips saved yet. Turn on smart detection in Settings › Smart detection.</div>}
+        {localItems.length > 0 && visibleLocal.length === 0 && <div className="hint">No clips match your filters.</div>}
         {visibleLocal.map((item, idx) => (
           <div key={item.id} className={`event playable${focusIdx === idx ? ' focused' : ''}`} tabIndex={0} role="button"
             onClick={() => void openLocalItem(item)}
@@ -381,7 +381,7 @@ export function Activity(): React.JSX.Element {
             if (!res.added) { app.setStatus(res.reason ?? 'Could not mask this spot.'); return }
             void api.setPref('alerts', 'aiZone:' + it.cameraKey, res.serialized).then(p => {
               app.setPrefs(p)
-              app.setStatus(`Masked that spot on ${it.camera}. Local AI will ignore it.`)
+              app.setStatus(`Got it — VintLens will ignore that spot on ${it.camera}.`)
             }, e => app.setStatus(message(e)))
           } : undefined}
           onDelete={() => { const id = inspectLocal.item.id; setInspectLocal(null); void api.deleteLocalEvent(id).then(() => loadLocal()) }}

@@ -10,12 +10,16 @@ export function Button(props: { children: ReactNode; onClick?: () => void; onMou
   )
 }
 
-export function Toggle(props: { label: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean }): React.JSX.Element {
+export function Toggle(props: { label: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean; description?: string; icon?: string }): React.JSX.Element {
   return (
-    <div role="switch" aria-checked={props.checked} tabIndex={props.disabled ? -1 : 0} className={`toggle${props.disabled ? ' disabled' : ''}`}
+    <div role="switch" aria-checked={props.checked} aria-label={props.label} tabIndex={props.disabled ? -1 : 0} className={`toggle${props.disabled ? ' disabled' : ''}`}
       onClick={() => !props.disabled && props.onChange(!props.checked)}
       onKeyDown={e => { if (!props.disabled && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); props.onChange(!props.checked) } }}>
-      <span>{props.label}</span>
+      {props.icon && <span className="row-icon" aria-hidden="true">{props.icon}</span>}
+      <span className="toggle-text">
+        <span className="toggle-label">{props.label}</span>
+        {props.description && <span className="toggle-sub">{props.description}</span>}
+      </span>
       <span className={`switch${props.checked ? ' on' : ''}`} />
     </div>
   )
@@ -75,13 +79,17 @@ export function TextDialog(props: { title: string; text: string; onClose: () => 
   )
 }
 
-export function ChoiceDialog(props: { title: string; options: string[]; selected?: string; onChoose: (value: string, index: number) => void; onClose: () => void }): React.JSX.Element {
+export function ChoiceDialog(props: { title: string; options: string[]; details?: string[]; selected?: string; onChoose: (value: string, index: number) => void; onClose: () => void }): React.JSX.Element {
   return (
     <Dialog title={props.title} onClose={props.onClose} actions={<Button onClick={props.onClose}>Cancel</Button>}>
       {props.options.map((option, i) => (
-        <div key={option} tabIndex={0} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
+        <div key={option} tabIndex={0} role="radio" aria-checked={option === props.selected} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') props.onChoose(option, i) }}>
-          <span>{option === props.selected ? '●' : '○'}</span>{option}
+          <span className="choice-mark" aria-hidden="true" />
+          <span className="choice-text">
+            <span className="choice-label">{option}</span>
+            {props.details?.[i] && <span className="choice-sub">{props.details[i]}</span>}
+          </span>
         </div>
       ))}
     </Dialog>

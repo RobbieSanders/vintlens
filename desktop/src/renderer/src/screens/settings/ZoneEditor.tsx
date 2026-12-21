@@ -146,11 +146,11 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const allRects = draft ? [...zone.rects, draft] : zone.rects
 
   return (
-    <Dialog title={`Local AI zone (this PC only) · ${props.cameraName}`} onClose={props.onClose} wide>
+    <Dialog title={`Detection area · ${props.cameraName}`} onClose={props.onClose} wide>
       <div className="zone-modes">
-        <Button className={`small${zone.mode === 'full' ? ' primary' : ''}`} onClick={() => setMode('full')}>Full frame</Button>
-        <Button className={`small${zone.mode === 'include' ? ' primary' : ''}`} onClick={() => setMode('include')}>Active zone (alert inside)</Button>
-        <Button className={`small${zone.mode === 'exclude' ? ' primary' : ''}`} onClick={() => setMode('exclude')}>Masked zone (ignore inside)</Button>
+        <Button className={`small${zone.mode === 'full' ? ' primary' : ''}`} onClick={() => setMode('full')}>Watch whole picture</Button>
+        <Button className={`small${zone.mode === 'include' ? ' primary' : ''}`} onClick={() => setMode('include')}>Only watch areas I draw</Button>
+        <Button className={`small${zone.mode === 'exclude' ? ' primary' : ''}`} onClick={() => setMode('exclude')}>Ignore areas I draw</Button>
       </div>
       <div ref={stageRef} className={`zone-stage${zone.mode !== 'full' ? ' drawable' : ''}`}
         onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp}>
@@ -178,10 +178,10 @@ export function ZoneEditor(props: Props): React.JSX.Element {
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
       <Hint>
         {zone.mode === 'full'
-          ? 'Full frame monitors the entire camera view. Choose Active zone to alert only inside boxes you draw, or Masked zone to ignore areas like the street or trees.'
+          ? 'VintLens is watching the entire picture. To focus on your porch or driveway, pick “Only watch areas I draw”. To skip a busy street, swaying trees or a TV, pick “Ignore areas I draw”.'
           : zone.mode === 'include'
-            ? 'Drag on the picture to draw up to 6 active boxes (green). Drag a box to move it or pull any corner handle to resize.'
-            : 'Drag on the picture to draw up to 6 masked boxes (red). Drag a box to move it or pull any corner handle to resize.'}
+            ? 'Click and drag on the picture to draw up to 6 green boxes. You’ll only get alerts for things inside them. Drag a box to move it, or pull a corner to resize.'
+            : 'Click and drag on the picture to draw up to 6 red boxes. Anything inside them will be ignored. Drag a box to move it, or pull a corner to resize.'}
       </Hint>
       <div className="action-row" style={{ justifyContent: 'space-between' }}>
         <div className="action-row">
@@ -189,7 +189,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
           {zone.rects.length > 0 && <Button className="small" onClick={() => setZone(z => ({ ...z, rects: z.rects.slice(0, -1) }))}>Undo</Button>}
           {zone.rects.length > 0 && <Button className="small" onClick={() => setZone(z => ({ ...z, rects: [] }))}>Clear boxes</Button>}
         </div>
-        <Button primary onClick={() => { props.onSave(serializeZone(zone)); props.onClose() }}>Save zone</Button>
+        <Button primary onClick={() => { props.onSave(serializeZone(zone)); props.onClose() }}>Save</Button>
       </div>
     </Dialog>
   )

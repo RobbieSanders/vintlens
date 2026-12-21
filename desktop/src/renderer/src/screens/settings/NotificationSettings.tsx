@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, Hint, MultiChoiceDialog, Section, Toggle } from '../../components/ui'
+import { Button, Hint, MultiChoiceDialog, Toggle } from '../../components/ui'
 import { bool, minuteLabel, num, str, useApp } from '../../state'
-import { zoneSummary } from '../../../../shared/zones'
-import { SettingRow, SettingsCard, type Kit } from './kit'
+import { zoneFriendly } from '../../../../shared/zones'
+import { MoreOptions, SegmentRow, SettingRow, SettingsCard, type Kit } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { summary } from './notificationSummary'
+
+const PRESETS = ['Casual', 'Balanced', 'Security']
+const PRESET_LABELS = ['Just the doorbell', 'Doorbell & people', 'Everything']
+const presetLabel = (v: string): string => PRESET_LABELS[PRESETS.indexOf(v)] ?? 'Custom'
 
 export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
@@ -26,23 +30,24 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const snooze = (minutes: number): void => {
     void api.snoozeAlerts(minutes).then(() => api.prefs()).then(p => {
       app.setPrefs(p)
-      app.setStatus(minutes > 0 ? `Alerts snoozed for ${minutes >= 60 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`}.` : 'Alerts resumed.')
+      app.setStatus(minutes > 0 ? `Alerts snoozed for ${minutes >= 60 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`}.` : 'Alerts are back on.')
     }, e => app.setStatus(message(e)))
   }
+  const webhookFormat = str(a, 'webhookFormat', 'json')
 
   return <>
     {!setupDone && !enabled ? (
-      <SettingsCard>
-        <div style={{ fontSize: 16, fontWeight: 600 }}>Get alerts for your cameras</div>
-        <div className="hint" style={{ margin: 0 }}>Answer four quick questions: which cameras, which events, when, and how alerts should appear.</div>
+      <SettingsCard tone="hero" icon="🔔" title="Get alerts from your cameras"
+        description="Answer four quick questions: which cameras, what to alert you about, when, and how alerts should look.">
         <div className="action-row">
           <Button primary onClick={setup}>Set up notifications</Button>
         </div>
       </SettingsCard>
     ) : (
-      <SettingsCard>
-        <Toggle label="Camera notifications" checked={enabled} onChange={v => { if (v && !setupDone) setup(); else kit.set('alerts', 'enabled', v) }} />
-        {cams && (
+      <SettingsCard tone="hero" icon="🔔" title="Notifications" description="Your current alert setup at a glance.">
+        <Toggle label="Camera notifications" checked={enabled} onChange={v => { if (v && !setupDone) setup(); else kit.set('alerts', 'enabled', v) }}
+          description={enabled ? (snoozed ? `Snoozed until ${new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : 'On') : 'Off — you won’t get any alerts from VintLens.'} />
+        {cams && enabled && (
           <div className="summary-lines">
             {summary(a, cams.filter(c => c.enabled).length, cams.length).map(line => {
               const [label, ...rest] = line.split(': ')
@@ -50,114 +55,111 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
             })}
           </div>
         )}
-        <div className="action-row">
-          <Button onClick={setup}>Run quick setup</Button>
-          <Button onClick={() => setAdvanced(v => !v)}>{advanced ? 'Hide advanced' : 'Advanced settings'}</Button>
-        </div>
         {enabled && (
           <div className="action-row">
             {snoozed ? (
-              <Button primary onClick={() => snooze(0)}>Resume alerts (snoozed until {new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })})</Button>
+              <Button primary onClick={() => snooze(0)}>Turn alerts back on now</Button>
             ) : <>
-              <Button className="small" onClick={() => snooze(30)}>Snooze 30m</Button>
-              <Button className="small" onClick={() => snooze(60)}>Snooze 1h</Button>
-              <Button className="small" onClick={() => snooze(120)}>Snooze 2h</Button>
+              <span className="hint" style={{ margin: '0 4px 0 0' }}>Snooze for</span>
+              <Button className="small" onClick={() => snooze(30)}>30 min</Button>
+              <Button className="small" onClick={() => snooze(60)}>1 hour</Button>
+              <Button className="small" onClick={() => snooze(120)}>2 hours</Button>
             </>}
           </div>
         )}
+        <div className="action-row">
+          <Button onClick={setup}>Run quick setup again</Button>
+          <Button onClick={() => setAdvanced(v => !v)}>{advanced ? 'Hide detailed settings' : 'Show detailed settings'}</Button>
+        </div>
       </SettingsCard>
     )}
     {advanced && <>
-      <SettingsCard>
-        <Section>General</Section>
-        {kit.toggle('Start in the background when Windows starts', 'startWithWindows', true)}
-        {kit.toggle('Do not disturb', 'dnd', false)}
-        {kit.toggle('Instant alerts when available', 'realtime', false)}
-        {kit.toggle('Play notification sound (distinct chimes per event)', 'chime', false)}
-        {kit.toggle('Speak alert announcements (offline voice)', 'speakAlerts', false)}
-        {kit.toggle('Global Windows hotkeys (Ctrl+Alt+V / D / M)', 'globalHotkeys', false)}
-        <Hint>While notifications are on, closing the window keeps VintLens running in the system tray. Global hotkeys: Ctrl+Alt+V show/hide, Ctrl+Alt+D dismiss popup, Ctrl+Alt+M toggle Do Not Disturb.</Hint>
+      <SettingsCard icon="📋" title="What to alert me about" description="Pick a starting point, then fine-tune below.">
+        <SettingRow title="Quick preset" value={presetLabel(str(a, 'profile', 'Custom'))}
+          onClick={() => kit.ask({
+            title: 'Quick preset',
+            options: PRESET_LABELS,
+            details: ['Only when someone rings the doorbell.', 'Doorbell rings, plus people seen or hanging around.', 'Also vehicles, animals and any other motion. Can be frequent.'],
+            selected: presetLabel(str(a, 'profile', 'Custom')),
+            apply: (_v, i) => { void api.applyProfile(PRESETS[i]).then(app.setPrefs) }
+          })} />
+        <SettingRow icon="📷" title="Cameras" subtitle="Which cameras can send alerts." value={cams ? `${cams.filter(c => c.enabled).length} of ${cams.length}` : 'Choose'} onClick={() => setEditCams(true)} />
+        <Toggle icon="🛎️" label="Doorbell rings" checked={bool(a, 'doorbell', true)} onChange={v => kit.set('alerts', 'doorbell', v)} />
+        <Toggle icon="🧍" label="People spotted" checked={bool(a, 'person', bool(a, 'motion', false))} onChange={v => kit.set('alerts', 'person', v)} />
+        <Toggle icon="⏳" label="Someone hanging around" checked={bool(a, 'linger', true)} onChange={v => kit.set('alerts', 'linger', v)} />
+        <Toggle icon="〰️" label="Other movement" checked={bool(a, 'motion', false)} onChange={v => kit.set('alerts', 'motion', v)} description="Cars, animals, and anything else the Vivint app reports as motion." />
       </SettingsCard>
-      <SettingsCard>
-        <Section>Which events to show</Section>
-        <SettingRow title="Alert preset" value={str(a, 'profile', 'Custom')}
-          onClick={() => kit.ask({ title: 'Alert preset', options: ['Casual', 'Balanced', 'Security'], selected: str(a, 'profile', 'Custom'),
-            apply: v => { void api.applyProfile(v).then(app.setPrefs) } })} />
-        <SettingRow title="Monitored cameras" value={cams ? `${cams.filter(c => c.enabled).length} of ${cams.length}` : 'Choose'} onClick={() => setEditCams(true)} />
-        {kit.toggle('Doorbell rings', 'doorbell', true)}
-        {kit.toggle('People detected', 'person', bool(a, 'motion', false))}
-        {kit.toggle('People lingering', 'linger', true)}
-        {kit.toggle('Other motion', 'motion', false)}
-      </SettingsCard>
-      <SettingsCard>
-        <Section>When to notify</Section>
-        {kit.toggle('Home / Armed Stay', 'stay', true)}
-        {kit.toggle('Away / Armed Away', 'away', true)}
+      <SettingsCard icon="🛡️" title="When to alert me" description="Based on your Vivint alarm mode.">
+        {kit.toggle('Armed – Stay (you’re home)', 'stay', true)}
+        {kit.toggle('Armed – Away', 'away', true)}
         {kit.toggle('Disarmed', 'disarmed', false)}
       </SettingsCard>
-      <SettingsCard>
-        <Section>Quiet hours</Section>
-        {kit.toggle('Schedule quiet hours', 'quietEnabled', false)}
+      <SettingsCard icon="🌙" title="Quiet time" description="Keep things calm when you don’t want to be disturbed.">
+        {kit.toggle('Do not disturb', 'dnd', false, 'Silences all alerts until you turn this off.')}
+        {kit.toggle('Quiet hours every day', 'quietEnabled', false, 'No alerts between the times you choose.')}
         {bool(a, 'quietEnabled', false) && <>
-          <SettingRow title="Starts at" value={minuteLabel(num(a, 'quietStart', 1320))} onClick={() => kit.askTime('Quiet hours start', 'quietStart', num(a, 'quietStart', 1320))} />
-          <SettingRow title="Ends at" value={minuteLabel(num(a, 'quietEnd', 420))} onClick={() => kit.askTime('Quiet hours end', 'quietEnd', num(a, 'quietEnd', 420))} />
-          {kit.toggle('Allow highest-priority alerts during quiet hours', 'quietOverride', false)}
+          <div className="time-pair">
+            <SettingRow title="From" value={minuteLabel(num(a, 'quietStart', 1320))} onClick={() => kit.askTime('Quiet hours start', 'quietStart', num(a, 'quietStart', 1320))} />
+            <SettingRow title="Until" value={minuteLabel(num(a, 'quietEnd', 420))} onClick={() => kit.askTime('Quiet hours end', 'quietEnd', num(a, 'quietEnd', 420))} />
+          </div>
+          {kit.toggle('Still alert me for urgent events', 'quietOverride', false, 'Like someone hanging around while you’re armed.')}
         </>}
       </SettingsCard>
-      <SettingsCard>
-        <Section>Local AI detection zones (this PC only)</Section>
-        <Hint>Draw active or masked areas for VintLens’s local AI. These zones do not change your Vivint app settings.</Hint>
+      <SettingsCard icon="🔊" title="Sound & extras">
+        {kit.toggle('Play a sound', 'chime', false, 'A different chime for each kind of alert.')}
+        {kit.toggle('Read alerts out loud', 'speakAlerts', false, 'For example, “Person at Front Door”. Works offline.')}
+        {kit.toggle('Faster doorbell alerts', 'realtime', false, 'Doorbell presses arrive in about a second.')}
+        {kit.toggle('Start VintLens when Windows starts', 'startWithWindows', true, 'Runs quietly in the background so you never miss an alert.')}
+        {kit.toggle('Keyboard shortcuts', 'globalHotkeys', false, 'Ctrl+Alt+V show/hide VintLens · Ctrl+Alt+D dismiss popup · Ctrl+Alt+M Do not disturb.')}
+        <Hint>While notifications are on, closing the window keeps VintLens running near the clock in the taskbar.</Hint>
+      </SettingsCard>
+      <SettingsCard icon="🗺️" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your Vivint app.">
         {(cams ?? []).filter(c => c.enabled).map(c => (
-          <SettingRow key={c.key} title={c.name} subtitle="Local AI zone (separate from Vivint)" value={zoneSummary(zoneFor(c.key))}
+          <SettingRow key={c.key} title={c.name} value={zoneFriendly(zoneFor(c.key))}
             onClick={() => setZoneCamera({ key: c.key, name: c.name })} />
         ))}
         <div className="action-row">
-          <Button onClick={() => app.setSettingsCategory('AI camera settings')}>Open AI camera settings</Button>
+          <Button className="small" onClick={() => app.setSettingsCategory('AI camera settings')}>More smart detection settings</Button>
         </div>
       </SettingsCard>
-      <SettingsCard>
-        <Section>Webhooks (Home Assistant, Discord, ntfy)</Section>
-        {kit.toggle('Send alerts to a webhook URL', 'webhookEnabled', false)}
-        <Hint>Sends event metadata (camera name, event type, alarm mode, timestamp — never passwords or RTSP links) to Home Assistant, Discord, ntfy, or any HTTP endpoint.</Hint>
+      <SettingsCard icon="🔗" title="Send alerts to other apps" description="For smart-home fans: forward alerts to Home Assistant, ntfy or any web address.">
+        {kit.toggle('Forward alerts', 'webhookEnabled', false)}
         {bool(a, 'webhookEnabled', false) && <>
-          <SettingRow title="Payload format" value={str(a, 'webhookFormat', 'json') === 'discord' ? 'Discord' : str(a, 'webhookFormat', 'json') === 'ntfy' ? 'ntfy' : 'JSON (Home Assistant / Generic)'}
-            onClick={() => kit.ask({ title: 'Webhook payload format', options: ['JSON (Home Assistant / Generic)', 'Discord', 'ntfy'],
-              selected: str(a, 'webhookFormat', 'json') === 'discord' ? 'Discord' : str(a, 'webhookFormat', 'json') === 'ntfy' ? 'ntfy' : 'JSON (Home Assistant / Generic)',
-              apply: (_v, i) => kit.set('alerts', 'webhookFormat', ['json', 'discord', 'ntfy'][i]) })} />
-          <input className="field" type="url" placeholder="https://ntfy.sh/my-topic or http://homeassistant.local:8123/api/webhook/..."
+          <SegmentRow title="Send to" value={webhookFormat}
+            options={[{ value: 'json', label: 'Home Assistant / other' }, { value: 'ntfy', label: 'ntfy' }, { value: 'discord', label: 'Discord' }]}
+            onChange={v => kit.set('alerts', 'webhookFormat', v)} />
+          <input className="field" type="url" placeholder="Web address, e.g. https://ntfy.sh/my-topic"
             value={webhookUrlDraft}
             onChange={e => setWebhookUrlDraft(e.target.value)}
             onBlur={() => kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())} />
-          <input className="field" type="password" placeholder="Optional X-VintLens-Secret header"
+          <input className="field" type="password" placeholder="Secret key (optional)"
             value={webhookSecretDraft}
             onChange={e => setWebhookSecretDraft(e.target.value)}
             onBlur={() => kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())} />
-          {['json', 'ntfy'].includes(str(a, 'webhookFormat', 'json')) && kit.toggle(
-            str(a, 'webhookFormat', 'json') === 'ntfy' ? 'Upload Local AI JPEG snapshot to ntfy notification' : 'Include Local AI snapshot in JSON payload',
-            'webhookSnapshot',
-            false
-          )}
+          {['json', 'ntfy'].includes(webhookFormat) && kit.toggle('Include a photo', 'webhookSnapshot', false, 'Attaches the smart detection snapshot.')}
           <div className="action-row">
             <Button className="small" onClick={() => {
               kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())
               kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())
-              app.setStatus('Webhook settings saved.')
-            }}>Save webhook</Button>
+              app.setStatus('Saved.')
+            }}>Save</Button>
             <Button className="small primary" disabled={testingWebhook} onClick={() => {
               setTestingWebhook(true)
               void api.setPrefs('alerts', { webhookUrl: webhookUrlDraft.trim(), webhookSecret: webhookSecretDraft.trim() })
                 .then(p => { app.setPrefs(p); return api.testWebhook() })
                 .then(res => app.setStatus(res), e => app.setStatus(message(e)))
                 .finally(() => setTestingWebhook(false))
-            }}>{testingWebhook ? 'Testing…' : 'Test webhook'}</Button>
+            }}>{testingWebhook ? 'Sending…' : 'Send a test'}</Button>
           </div>
+          <MoreOptions label="What gets sent?">
+            <Hint>Camera name, event type, alarm mode and time (plus a photo if you turn that on). Passwords and camera stream links are never sent. A secret key, if set, is sent in the X-VintLens-Secret header.</Hint>
+          </MoreOptions>
         </>}
       </SettingsCard>
-      <SettingsCard>
-        <Section>Manage alerts</Section>
+      <SettingsCard icon="🗂️" title="History & popups">
         <div className="action-row">
-          <Button onClick={() => { const show = (): void => { void api.alertHistory().then(body => kit.showText('Notification history (local)', body, show)) }; show() }}>Notification history</Button>
-          <Button onClick={() => app.setSettingsCategory('Popups')}>Popup appearance & tests</Button>
+          <Button onClick={() => { const show = (): void => { void api.alertHistory().then(body => kit.showText('Recent alerts', body, show)) }; show() }}>Recent alerts</Button>
+          <Button onClick={() => app.setSettingsCategory('Popups')}>Popup look & test</Button>
         </div>
       </SettingsCard>
     </>}
@@ -166,7 +168,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         onClose={() => setZoneCamera(null)}
         onSave={serialized => kit.set('alerts', 'aiZone:' + zoneCamera.key, serialized)} />
     )}
-    {editCams && cams && <MultiChoiceDialog title="Camera notifications" options={cams.map(c => c.name)} checked={cams.map(c => c.enabled)} onClose={() => setEditCams(false)}
+    {editCams && cams && <MultiChoiceDialog title="Which cameras can send alerts?" options={cams.map(c => c.name)} checked={cams.map(c => c.enabled)} onClose={() => setEditCams(false)}
       onSave={checked => { const values = Object.fromEntries(cams.map((c, i) => [c.key, checked[i]])); setEditCams(false); void api.setAlertCameras(values).then(app.setPrefs) }} />}
   </>
 }

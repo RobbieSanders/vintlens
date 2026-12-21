@@ -13,15 +13,16 @@ import { PlaybackSettings } from './PlaybackSettings'
 import { PopupSettings } from './PopupSettings'
 import { SecuritySettings } from './SecuritySettings'
 
+// `id` is the stable internal key used for navigation; `label` is what people see.
 const CATEGORIES = [
-  { id: 'Cameras', icon: '📷', subtitle: 'Dashboard grid, favorites, camera discovery and Activity thumbnails' },
-  { id: 'Playback', icon: '▶', subtitle: 'Live streaming, local DVR rewind buffer and video compatibility' },
-  { id: 'Security', icon: '🔒', subtitle: 'PIN prompt schedule, idle lock and wake protection' },
-  { id: 'Notifications', icon: '🔔', subtitle: 'Master alert switch, Vivint cloud events, armed modes and quiet hours' },
-  { id: 'AI camera settings', icon: '🎯', subtitle: 'Offline Local AI on this PC — D-FINE-M / YOLOX-s, detection zones, object types and live test (separate from Vivint)' },
-  { id: 'Popups', icon: '🪟', subtitle: 'Always-on-top alert window position, monitor, preview and tests' },
-  { id: 'Diagnostics', icon: '🛠', subtitle: 'Safe bug reports, live status and advanced troubleshooting' },
-  { id: 'Account', icon: '👤', subtitle: 'Vivint session renewal, automatic updates and license notices' }
+  { id: 'Cameras', label: 'Cameras', icon: '📷', subtitle: 'Choose your dashboard layout, favorite cameras and which cameras to show.' },
+  { id: 'Playback', label: 'Video & playback', icon: '▶️', subtitle: 'How live video plays, instant rewind, and fixes for choppy video.' },
+  { id: 'Security', label: 'Privacy & PIN', icon: '🔒', subtitle: 'When VintLens asks for your PIN and how your cameras stay private.' },
+  { id: 'Notifications', label: 'Notifications', icon: '🔔', subtitle: 'Choose what alerts you, when it alerts you, and quiet times.' },
+  { id: 'AI camera settings', label: 'Smart detection', icon: '✨', subtitle: 'Spots people, vehicles and animals right on this computer — fewer false alarms, nothing sent to the cloud.' },
+  { id: 'Popups', label: 'Alert popups', icon: '🪟', subtitle: 'Where alert windows appear, how big they are and how long they stay.' },
+  { id: 'Diagnostics', label: 'Help & troubleshooting', icon: '🛟', subtitle: 'Send a problem report to the developer or check what’s going on behind the scenes.' },
+  { id: 'Account', label: 'Account & updates', icon: '👤', subtitle: 'Your Vivint sign-in, app updates and information about VintLens.' }
 ] as const
 
 export function Settings(): React.JSX.Element {
@@ -63,14 +64,17 @@ export function Settings(): React.JSX.Element {
             <button key={c.id} type="button" className={`nav-item${category === c.id ? ' current' : ''}`}
               onClick={() => { app.setStatus(''); app.setSettingsCategory(c.id) }}>
               <span className="nav-icon" aria-hidden="true">{c.icon}</span>
-              <span>{c.id}</span>
+              <span>{c.label}</span>
             </button>
           ))}
         </nav>
         <div className="content">
           <div className="settings-head">
-            <h2>{active.id}</h2>
-            <p>{active.subtitle}</p>
+            <span className="settings-head-icon" aria-hidden="true">{active.icon}</span>
+            <div>
+              <h2>{active.label}</h2>
+              <p>{active.subtitle}</p>
+            </div>
           </div>
           <div className="settings-cards">
             {content()}

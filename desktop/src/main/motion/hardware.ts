@@ -78,22 +78,22 @@ export function classifyAiHardware(input: HardwareInput): AiHardwareProfile {
   if (input.hasAccurateModel && gpu.capable && totalRamGb >= 6) {
     recommendedModel = 'accurate'
     recommendedGpu = true
-    reason = `Capable GPU (${gpu.name}) detected — Accurate (D-FINE-M Transformer) with DirectML GPU gives the fewest false alerts and lowest CPU load.`
+    reason = `Your ${gpu.name} graphics card can run the most accurate detection, giving you the fewest false alerts while barely using your processor.`
   } else if (input.hasAccurateModel && cpuThreads >= 8 && totalRamGb >= 8) {
     recommendedModel = 'accurate'
     recommendedGpu = false
-    reason = `${cpuThreads}-thread CPU & ${Math.round(totalRamGb)} GB RAM detected — Accurate (D-FINE-M Transformer) runs smoothly with motion-gated AI.`
+    reason = 'Your computer is powerful enough to run the most accurate detection on its own, no graphics card needed.'
   } else if (!input.hasAccurateModel) {
     recommendedModel = 'fast'
     recommendedGpu = gpu.capable && totalRamGb >= 6
-    reason = 'Accurate model not installed — using Fast (YOLOX-s).'
+    reason = 'The high-accuracy detector isn’t installed, so VintLens is using the lighter one. Reinstalling VintLens restores it.'
   } else {
     recommendedModel = 'fast'
     recommendedGpu = false
-    reason = `Compact hardware (${cpuThreads} threads, ${Math.round(totalRamGb)} GB RAM) — Fast (YOLOX-s) keeps multi-camera detection responsive and cool.`
+    reason = 'To keep your computer cool and responsive, VintLens is using the lighter detector, which still works great for most homes.'
   }
 
-  const summary = `${gpu.capable ? gpu.name : cpuModel} · ${cpuThreads} threads · ${Math.round(totalRamGb)} GB RAM`
+  const summary = `${gpu.capable ? gpu.name : cpuModel} · ${Math.round(totalRamGb)} GB memory`
   return {
     cpuModel,
     cpuThreads,

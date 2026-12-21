@@ -36,13 +36,15 @@ export function EngineDiagnostics(props: { onClose: () => void }): React.JSX.Ele
     const t = window.setInterval(tick, 1000)
     return () => window.clearInterval(t)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  return <TextDialog title="Detection engine diagnostics" text={body} onClose={props.onClose} />
+  return <TextDialog title="Live engine details" text={body} onClose={props.onClose} />
 }
 
 export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?: string; onClose: () => void }): React.JSX.Element {
   const app = useApp()
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [details, setDetails] = useState('Starting Local AI frame analysis…')
+  const [details, setDetails] = useState('Starting…')
+  const [headline, setHeadline] = useState('Connecting to the camera…')
+  const [showTech, setShowTech] = useState(false)
   const [score, setScore] = useState(0)
   const [error, setError] = useState('')
   const modeRaw = str(app.prefs.alerts, 'localDetectionMode:' + props.cameraKey, '') || str(app.prefs.alerts, 'localDetectionMode', 'AI person')
@@ -63,6 +65,15 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
         const sample = await api.motionSample()
         const counts = { person: 0, vehicle: 0, animal: 0 }
         for (const b of sample?.boxes ?? []) counts[b.label ?? 'person']++
+        const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
+        const seen = [
+          counts.person ? plural(counts.person, 'person', 'people') : '',
+          counts.vehicle ? plural(counts.vehicle, 'vehicle', 'vehicles') : '',
+          counts.animal ? plural(counts.animal, 'animal', 'animals') : ''
+        ].filter(Boolean)
+        setHeadline(!sample ? 'Waiting for the first picture…'
+          : ai ? (seen.length ? `Seeing ${seen.join(', ')} right now` : 'Nothing detected right now. Walk in front of the camera to try it.')
+          : (n(d, prefix + 'Score') > 0 ? `Movement: ${n(d, prefix + 'Score')}%` : 'No movement right now'))
         setDetails(`${v(d, 'localMotion', 'Starting')}\nEngine: ${v(d, 'liveEngine54', 'Not started')}${live ? ` · Frame age: ${n(d, 'liveFrameAge54')} ms` : ''} · Zone: ${zoneSummary(props.zoneRaw)}`
           + `\nMode: ${ai ? 'Local AI (640×360)' : 'Basic motion'} · ${ai ? 'Confidence' : 'Movement'}: ${n(d, prefix + 'Score')}% / ${n(d, prefix + 'Threshold')}%`
           + `\nFrames: ${n(d, 'motionFrames')} · Unique: ${n(d, 'motionUniqueFrames')} · Inference: ${n(d, 'personInferenceMs')} ms`
@@ -91,12 +102,16 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Dialog title={`Live AI test · ${props.camera}`} onClose={props.onClose} wide>
+    <Dialog title={`Live test · ${props.camera}`} onClose={props.onClose} wide>
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <canvas ref={canvas} className="sample" width={640} height={360} aria-label="Latest locally analyzed camera sample with detection boxes" />
-      <div className="meter"><div style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
-      <pre>{details}</pre>
-      <Hint>Keep this window open and in front while testing. Test mode does not send notifications.</Hint>
+      <canvas ref={canvas} className="sample" width={640} height={360} aria-label="What VintLens sees right now, with boxes around anything it recognizes" />
+      <div className="test-headline">{headline}</div>
+      <div className="meter" title={ai ? 'How sure VintLens is' : 'How much is moving'}><div style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
+      <Hint>Boxes show what VintLens recognizes. The bar shows how {ai ? 'sure it is' : 'much is moving'}. No alerts are sent while this window is open.</Hint>
+      <button type="button" className="more-toggle" aria-expanded={showTech} onClick={() => setShowTech(v => !v)}>
+        <span className="more-caret" aria-hidden="true">›</span>Technical details
+      </button>
+      {showTech && <pre>{details}</pre>}
     </Dialog>
   )
 }

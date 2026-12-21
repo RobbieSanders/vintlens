@@ -16,30 +16,95 @@ export const previewMode = (alerts: Record<string, PrefValue>): string => {
   return bool(alerts, 'livePreview', false) ? LIVE : TEXT
 }
 
-export function SettingsCard(props: { children: ReactNode }): React.JSX.Element {
-  return <div className="settings-card">{props.children}</div>
+/** A settings group with an optional icon, title and one-line plain-language description. */
+export function SettingsCard(props: { children: ReactNode; title?: string; icon?: string; description?: ReactNode; actions?: ReactNode; tone?: 'hero' }): React.JSX.Element {
+  return (
+    <div className={`settings-card${props.tone ? ' ' + props.tone : ''}`}>
+      {props.title && (
+        <div className="card-head">
+          {props.icon && <span className="card-icon" aria-hidden="true">{props.icon}</span>}
+          <div className="card-head-text">
+            <div className="card-title">{props.title}</div>
+            {props.description && <div className="card-desc">{props.description}</div>}
+          </div>
+          {props.actions && <div className="card-head-actions">{props.actions}</div>}
+        </div>
+      )}
+      {props.children}
+    </div>
+  )
 }
 
-export function SettingRow(props: { title: string; subtitle?: string; value?: string; onClick: () => void; disabled?: boolean }): React.JSX.Element {
+export function SettingRow(props: { title: string; subtitle?: string; value?: string; onClick: () => void; disabled?: boolean; icon?: string }): React.JSX.Element {
   return (
     <button type="button" className="setting-row" disabled={props.disabled} onClick={props.onClick}>
+      {props.icon && <span className="row-icon" aria-hidden="true">{props.icon}</span>}
       <span className="setting-text">
         <span className="setting-title">{props.title}</span>
         {props.subtitle && <span className="setting-sub">{props.subtitle}</span>}
       </span>
       {props.value !== undefined && <span className="setting-pill">{props.value}</span>}
+      <span className="setting-chev" aria-hidden="true">›</span>
     </button>
   )
 }
 
-export interface Choice { title: string; options: string[]; selected?: string; apply: (value: string, index: number) => void }
+/** Inline row with a segmented picker — best for 2–4 short, mutually exclusive choices. */
+export function SegmentRow<T extends string | number>(props: {
+  title: string
+  subtitle?: string
+  icon?: string
+  value: T
+  options: { value: T; label: string }[]
+  onChange: (value: T) => void
+  disabled?: boolean
+}): React.JSX.Element {
+  return (
+    <div className={`segment-row${props.disabled ? ' disabled' : ''}`}>
+      {props.icon && <span className="row-icon" aria-hidden="true">{props.icon}</span>}
+      <span className="setting-text">
+        <span className="setting-title">{props.title}</span>
+        {props.subtitle && <span className="setting-sub">{props.subtitle}</span>}
+      </span>
+      <div className="segmented" role="radiogroup" aria-label={props.title}>
+        {props.options.map(o => (
+          <button key={String(o.value)} type="button" role="radio" aria-checked={o.value === props.value} disabled={props.disabled}
+            className={o.value === props.value ? 'on' : ''} onClick={() => props.onChange(o.value)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** Collapsible group that tucks rarely-needed options out of the way. */
+export function MoreOptions(props: { label?: string; children: ReactNode; defaultOpen?: boolean }): React.JSX.Element {
+  const [open, setOpen] = useState(!!props.defaultOpen)
+  return (
+    <div className={`more-options${open ? ' open' : ''}`}>
+      <button type="button" className="more-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <span className="more-caret" aria-hidden="true">›</span>
+        {props.label ?? 'More options'}
+      </button>
+      {open && <div className="more-body">{props.children}</div>}
+    </div>
+  )
+}
+
+/** Small inline group label inside a card. */
+export function Subhead(props: { children: ReactNode }): React.JSX.Element {
+  return <div className="subhead">{props.children}</div>
+}
+
+export interface Choice { title: string; options: string[]; details?: string[]; selected?: string; apply: (value: string, index: number) => void }
 
 export interface Kit {
   a: Record<string, PrefValue>
   s: Record<string, PrefValue>
   set(scope: PrefScope, key: string, value: PrefValue): void
-  toggle(label: string, key: string, def: boolean): React.JSX.Element
-  toggleSecurity(label: string, key: string, def: boolean): React.JSX.Element
+  toggle(label: string, key: string, def: boolean, description?: string): React.JSX.Element
+  toggleSecurity(label: string, key: string, def: boolean, description?: string): React.JSX.Element
   pick(title: string, key: string, values: string[], fallback: string, subtitle?: string): React.JSX.Element
   ask(choice: Choice): void
   askTime(title: string, key: string, minute: number): void
@@ -56,9 +121,9 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
   const strict = str(s, 'mode', 'balanced') === 'strict'
   const kit: Kit = {
     a, s, set,
-    toggle: (label, key, def) => <Toggle label={label} checked={bool(a, key, def)} onChange={v => set('alerts', key, v)} />,
-    toggleSecurity: (label, key, def) =>
-      <Toggle label={label} checked={bool(s, key, def)} disabled={strict && key !== 'keepAwake' && key !== 'floatingControls' && key !== 'contentProtection'} onChange={v => set('security', key, v)} />,
+    toggle: (label, key, def, description) => <Toggle label={label} description={description} checked={bool(a, key, def)} onChange={v => set('alerts', key, v)} />,
+    toggleSecurity: (label, key, def, description) =>
+      <Toggle label={label} description={description} checked={bool(s, key, def)} disabled={strict && key !== 'keepAwake' && key !== 'floatingControls' && key !== 'contentProtection'} onChange={v => set('security', key, v)} />,
     pick: (title, key, values, fallback, subtitle) => (
       <SettingRow title={title} subtitle={subtitle} value={str(a, key, fallback)}
         onClick={() => setChoice({ title, options: values, selected: str(a, key, fallback), apply: v => set('alerts', key, v) })} />
@@ -68,7 +133,7 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
     showText: (title, body, refresh) => setText({ title, body, refresh })
   }
   const dialogs = <>
-    {choice && <ChoiceDialog title={choice.title} options={choice.options} selected={choice.selected} onClose={() => setChoice(null)} onChoose={(v, i) => { setChoice(null); choice.apply(v, i) }} />}
+    {choice && <ChoiceDialog title={choice.title} options={choice.options} details={choice.details} selected={choice.selected} onClose={() => setChoice(null)} onChoose={(v, i) => { setChoice(null); choice.apply(v, i) }} />}
     {time && <TimeDialog title={time.title} minute={time.minute} onClose={() => setTime(null)} onSave={m => { set('alerts', time.key, m); setTime(null) }} />}
     {text && <TextDialog title={text.title} text={text.body} onClose={() => setText(null)} onRefresh={text.refresh} />}
   </>

@@ -24,7 +24,14 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
   'prefs:set-alert-cameras': () => prefs,
   'prefs:local-camera-get': () => '',
   'prefs:local-cameras-get': () => ['1:10'],
-  'motion:statuses': () => [],
+  'motion:statuses': () => [
+    { cameraKey: '1:10', state: 'monitoring', mode: 'AI person', engine: 'Live', fps: 4, inferenceMs: 22, lastFrameAt: now, lastDetectionAt: 0, status: 'Watching', error: '' }
+  ],
+  'motion:hardware': () => ({
+    cpuModel: 'AMD Ryzen 7 7800X3D', cpuThreads: 16, totalRamGb: 32, gpuName: 'NVIDIA GeForce RTX 5070 Ti', hasCapableGpu: true, hasAccurateModel: true,
+    recommendedModel: 'accurate', recommendedGpu: true, summary: 'NVIDIA GeForce RTX 5070 Ti · 32 GB memory',
+    reason: 'Your NVIDIA GeForce RTX 5070 Ti graphics card can run the most accurate detection, giving you the fewest false alerts while barely using your processor.'
+  }),
   'local-events:list': () => ({ items: [], bytes: 0 }),
   'local-events:dir': () => ({ dir: 'C:\\VintLens\\local-events', custom: false }),
   'popout:saved-count': () => 0,

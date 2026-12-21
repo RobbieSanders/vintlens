@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import { api } from '../../api'
-import { Button, Hint, Section } from '../../components/ui'
-import { durationLabel, num, useApp } from '../../state'
-import { LIVE, RECORDING, SNAPSHOT, TEXT, SettingRow, SettingsCard, previewLabel, previewMode, type Kit } from './kit'
+import { Button, Hint } from '../../components/ui'
+import { durationLabel, num, str, useApp } from '../../state'
+import { LIVE, RECORDING, SNAPSHOT, TEXT, SegmentRow, SettingRow, SettingsCard, previewLabel, previewMode, type Kit } from './kit'
 import { testNotification } from './tools'
+
+const DURATIONS = [15, 30, 60, 120, 180, 300]
 
 export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
@@ -21,47 +23,58 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
     return () => window.clearInterval(timer)
   }, [chosenCamera?.key, mode, app.transcode]) // eslint-disable-line react-hooks/exhaustive-deps
   return <>
-    <SettingsCard>
-      <Section>Appearance & preview</Section>
-      {kit.toggle('Show popup over other apps', 'overlay', false)}
-      <SettingRow title="Popup preview" subtitle="Applies to both Local AI alerts (including indoor cameras) and Vivint alerts. Recorded clip uses a local 5–10s PC buffer for Local AI; Live video shows the AI snapshot then live stream." value={previewLabel(mode)}
+    <SettingsCard icon="🪟" title="What the popup shows" description="Applies to every alert — from smart detection and from Vivint.">
+      {kit.toggle('Show popups on top of other apps', 'overlay', false, 'Off uses a regular Windows notification instead.')}
+      <SettingRow title="Popup shows" value={previewLabel(mode)}
         onClick={() => {
           const modes = [LIVE, RECORDING, SNAPSHOT, TEXT]
-          kit.ask({ title: 'Popup preview (Local AI & Vivint)', options: modes.map(previewLabel), selected: previewLabel(mode), apply: (_v, i) => { void api.setPreviewMode(modes[i]).then(app.setPrefs) } })
+          kit.ask({
+            title: 'What should the popup show?',
+            options: modes.map(previewLabel),
+            details: [
+              'A photo of the moment, then the live camera.',
+              'A short video of what just happened. Recommended.',
+              'A single photo of the moment.',
+              'Just the camera name and what happened.'
+            ],
+            selected: previewLabel(mode),
+            apply: (_v, i) => { void api.setPreviewMode(modes[i]).then(app.setPrefs) }
+          })
         }} />
-      {kit.toggle('Hands-free popup (click-through)', 'passivePopup', false)}
-      <Hint>Off: shows Dismiss and View live buttons. On: closes automatically and clicks pass through to the app underneath.</Hint>
+      {kit.toggle('Hands-free popup', 'passivePopup', false, 'Closes by itself and lets clicks pass through to whatever is underneath. Off shows Dismiss and View live buttons.')}
     </SettingsCard>
-    <SettingsCard>
-      <Section>Placement & timing</Section>
-      {kit.pick('Position', 'popupPosition', ['Top right', 'Top left', 'Bottom right', 'Bottom left'], 'Top right')}
-      {kit.pick('Size', 'popupSize', ['Small', 'Medium', 'Large'], 'Medium')}
-      {kit.pick('Display', 'popupDisplay', ['Primary display', 'Display with cursor', 'Secondary display'], 'Primary display', 'Choose which monitor shows alert popups.')}
-      <SettingRow title="Display duration" subtitle="How long an alert popup stays on screen before closing automatically." value={durationLabel([15, 30, 60, 120, 180, 300].includes(duration) ? duration : 180)}
-        onClick={() => {
-          const values = [15, 30, 60, 120, 180, 300]
-          kit.ask({ title: 'Popup duration', options: values.map(durationLabel), selected: durationLabel(duration), apply: (_v, i) => { void api.setPopupDuration(values[i]).then(app.setPrefs) } })
-        }} />
+    <SettingsCard icon="📐" title="Where & how long">
+      <SegmentRow title="Corner" value={str(kit.a, 'popupPosition', 'Top right')}
+        options={[{ value: 'Top left', label: 'Top left' }, { value: 'Top right', label: 'Top right' }, { value: 'Bottom left', label: 'Bottom left' }, { value: 'Bottom right', label: 'Bottom right' }]}
+        onChange={v => kit.set('alerts', 'popupPosition', v)} />
+      <SegmentRow title="Size" value={str(kit.a, 'popupSize', 'Medium')}
+        options={[{ value: 'Small', label: 'Small' }, { value: 'Medium', label: 'Medium' }, { value: 'Large', label: 'Large' }]}
+        onChange={v => kit.set('alerts', 'popupSize', v)} />
+      <SegmentRow title="Screen" subtitle="Which monitor shows popups."
+        value={str(kit.a, 'popupDisplay', 'Primary display')}
+        options={[{ value: 'Primary display', label: 'Main' }, { value: 'Display with cursor', label: 'Where my mouse is' }, { value: 'Secondary display', label: 'Second' }]}
+        onChange={v => kit.set('alerts', 'popupDisplay', v)} />
+      <SettingRow title="Stay on screen for" subtitle="Then the popup closes by itself." value={durationLabel(DURATIONS.includes(duration) ? duration : 180)}
+        onClick={() => kit.ask({ title: 'How long should popups stay?', options: DURATIONS.map(durationLabel), selected: durationLabel(duration), apply: (_v, i) => { void api.setPopupDuration(DURATIONS[i]).then(app.setPrefs) } })} />
     </SettingsCard>
-    <SettingsCard>
-      <Section>Test your popup</Section>
+    <SettingsCard icon="🧪" title="Try it out" description="See exactly what an alert will look like.">
       {mode === TEXT && (
         <div className="settings-note">
-          <span>Alert preview is set to <b>Text only</b>, so test popups won’t show live video.</span>
-          <Button className="small" primary onClick={() => { void api.setPreviewMode(RECORDING).then(app.setPrefs) }}>Enable video preview</Button>
+          <span>Popups are set to show text only, so the test won’t include video.</span>
+          <Button className="small" primary onClick={() => { void api.setPreviewMode(RECORDING).then(app.setPrefs) }}>Show video instead</Button>
         </div>
       )}
       {app.allCameras.length > 1 && (
-        <SettingRow title="Camera to test" subtitle="Which camera feed to show in the test popup." value={chosenCamera?.name ?? 'None'}
-          onClick={() => kit.ask({ title: 'Camera to test', options: app.allCameras.map(c => c.name), selected: chosenCamera?.name,
+        <SettingRow title="Camera to use" value={chosenCamera?.name ?? 'None'}
+          onClick={() => kit.ask({ title: 'Camera to use for the test', options: app.allCameras.map(c => c.name), selected: chosenCamera?.name,
             apply: (_v, i) => setTestCameraKey(app.allCameras[i].key) })} />
       )}
       <div className="toolbar">
-        <Button primary onClick={() => void testNotification(app, false, chosenCamera?.key)}>Test popup now</Button>
+        <Button primary onClick={() => void testNotification(app, false, chosenCamera?.key)}>Show a test popup</Button>
         <Button onClick={() => void testNotification(app, true, chosenCamera?.key)}>Test in 15 seconds</Button>
-        <Button onClick={() => void api.dismissAlert()}>Dismiss popup</Button>
+        <Button onClick={() => void api.dismissAlert()}>Close popup</Button>
       </div>
-      <Hint>Test popup now shows a live video preview immediately (unless set to Text only). Use Test in 15 seconds to switch to another app and verify overlay placement.</Hint>
+      <Hint>“Test in 15 seconds” gives you time to switch to another app, like a game or video, to check how the popup appears over it.</Hint>
     </SettingsCard>
   </>
 }
