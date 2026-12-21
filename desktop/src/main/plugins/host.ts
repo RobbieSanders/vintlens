@@ -1,0 +1,315 @@
+// Process-isolated PluginHost implementing CameraProvider.
+// Runs each external plugin in its own child process (Electron utilityProcess in production,
+// or Node child_process.fork in tests) over JSON-RPC with strictly scoped SecretStore access.
+import { fork, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { SafeError } from '../core/errors'
+import {
+  defaultCapabilities,
+  makeCameraKey,
+  type Camera,
+  type CameraProvider,
+  type ConnectResult,
+  type ProviderEvent,
+  type SecretStore,
+  type SetupField
+} from '../core/provider'
+import type { SourceVault } from '../vault'
+import type {
+  HostToWorkerMessage,
+  PluginManifest,
+  WorkerMethod,
+  WorkerSecretRequestMessage,
+  WorkerToHostMessage
+} from './protocol'
+
+interface WorkerProcess {
+  postMessage(msg: HostToWorkerMessage): void
+  kill(): void
+  onMessage(listener: (msg: unknown) => void): void
+  onExit(listener: (code: number) => void): void
+}
+
+function defaultWorkerScript(): string {
+  const candidates = [
+    join(__dirname, 'pluginWorker.js'),
+    join(__dirname, '../pluginWorker.js'),
+    join(__dirname, 'worker.js'),
+    join(__dirname, 'worker.ts')
+  ]
+  for (const p of candidates) if (existsSync(p)) return p
+  return candidates[0]
+}
+
+function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUtility: boolean): WorkerProcess {
+  if (useElectronUtility) {
+    try {
+      // Dynamic require keeps this module testable under plain Node/Vitest without Electron.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const electron = require('electron') as { utilityProcess?: { fork: (p: string, args: string[], opts: Record<string, unknown>) => {
+        postMessage(m: unknown): void
+        kill(): boolean
+        on(ev: string, fn: (...a: unknown[]) => void): void
+      } } }
+      if (electron?.utilityProcess) {
+        const up = electron.utilityProcess.fork(scriptPath, [], {
+          serviceName: `argusview-plugin-${pluginId}`,
+          env: { NODE_ENV: process.env.NODE_ENV ?? 'production' }
+        })
+        return {
+          postMessage: msg => up.postMessage(msg),
+          kill: () => { try { up.kill() } catch { /* already gone */ } },
+          onMessage: fn => up.on('message', m => fn(m)),
+          onExit: fn => up.on('exit', code => fn(typeof code === 'number' ? code : -1))
+        }
+      }
+    } catch { /* fall back to Node child_process.fork */ }
+  }
+
+  const child: ChildProcess = fork(scriptPath, [], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: { NODE_ENV: process.env.NODE_ENV ?? 'test' }
+  })
+  return {
+    postMessage: msg => { if (child.connected) child.send(msg) },
+    kill: () => { try { child.kill('SIGKILL') } catch { /* already gone */ } },
+    onMessage: fn => child.on('message', fn),
+    onExit: fn => child.on('exit', code => fn(code ?? -1))
+  }
+}
+
+export interface PluginHostOptions {
+  workerScript?: string
+  rpcTimeoutMs?: number
+  useElectronUtility?: boolean
+}
+
+export class PluginHost implements CameraProvider {
+  readonly id: string
+  readonly name: string
+  private proc: WorkerProcess | null = null
+  private starting: Promise<void> | null = null
+  private nextReq = 1
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
+  private cachedSchema: SetupField[] = []
+  private activeSecretStores = new Map<string, SecretStore>()
+  private state: 'stopped' | 'running' | 'crashed' = 'stopped'
+  private lastCrashError = ''
+
+  constructor(
+    readonly manifest: PluginManifest,
+    readonly pluginDir: string,
+    private readonly sourceVault: SourceVault,
+    private readonly options: PluginHostOptions = {}
+  ) {
+    this.id = manifest.id
+    this.name = manifest.name
+  }
+
+  get status(): 'stopped' | 'running' | 'crashed' { return this.state }
+  get error(): string { return this.lastCrashError }
+
+  setupSchema(): SetupField[] {
+    return [...this.cachedSchema]
+  }
+
+  /** Starts the isolated plugin worker, initializes the plugin module, and caches its declarative setupSchema. */
+  async start(): Promise<void> {
+    if (this.proc && this.state === 'running') return
+    if (this.starting) return this.starting
+
+    this.starting = (async () => {
+      const workerScript = this.options.workerScript ?? defaultWorkerScript()
+      const useElectron = this.options.useElectronUtility ?? !!process.versions.electron
+      const proc = spawnWorkerProcess(workerScript, this.id, useElectron)
+      this.proc = proc
+      this.state = 'running'
+      this.lastCrashError = ''
+
+      proc.onMessage(raw => this.onWorkerMessage(raw))
+      proc.onExit(code => {
+        if (this.proc !== proc) return
+        this.proc = null
+        this.state = code === 0 ? 'stopped' : 'crashed'
+        if (code !== 0) this.lastCrashError = `Plugin "${this.name}" stopped unexpectedly (code ${code}).`
+        const err = new SafeError(this.lastCrashError || `Plugin "${this.name}" stopped.`)
+        for (const [id, waiter] of this.pending) {
+          clearTimeout(waiter.timer)
+          waiter.reject(err)
+          this.pending.delete(id)
+        }
+      })
+
+      const entryPath = resolve(this.pluginDir, this.manifest.entry)
+      await this.rpc('init', { entryPath })
+      const schema = await this.rpc<SetupField[]>('setupSchema')
+      this.cachedSchema = Array.isArray(schema) ? schema.filter(f => f && typeof f.name === 'string' && typeof f.label === 'string') : []
+    })()
+
+    try {
+      await this.starting
+    } catch (e) {
+      this.dispose()
+      this.state = 'crashed'
+      this.lastCrashError = e instanceof Error ? e.message : `Plugin "${this.name}" failed to start.`
+      throw e
+    } finally {
+      this.starting = null
+    }
+  }
+
+  dispose(): void {
+    const proc = this.proc
+    this.proc = null
+    this.state = 'stopped'
+    for (const [id, waiter] of this.pending) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new SafeError(`Plugin "${this.name}" stopped.`))
+      this.pending.delete(id)
+    }
+    this.activeSecretStores.clear()
+    proc?.kill()
+  }
+
+  private onWorkerMessage(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return
+    const msg = raw as WorkerToHostMessage
+    if (msg.kind === 'res') {
+      const waiter = this.pending.get(msg.id)
+      if (!waiter) return
+      clearTimeout(waiter.timer)
+      this.pending.delete(msg.id)
+      if (msg.error) waiter.reject(new SafeError(msg.error))
+      else waiter.resolve(msg.result)
+    } else if (msg.kind === 'secret-req') {
+      void this.handleSecretRequest(msg)
+    }
+  }
+
+  /** Enforces strict per-plugin, per-instanceId secret isolation before touching SourceVault. */
+  private async handleSecretRequest(req: WorkerSecretRequestMessage): Promise<void> {
+    try {
+      const rec = this.sourceVault.get(req.instanceId)
+      const explicitStore = this.activeSecretStores.get(req.instanceId)
+      if (rec && rec.providerId !== this.id) {
+        throw new Error('Unauthorized secret access for another provider.')
+      }
+      const store = explicitStore ?? (rec && rec.providerId === this.id ? this.sourceVault.secretStore(req.instanceId) : null)
+      if (!store) throw new Error('Unauthorized or unknown source instance.')
+
+      switch (req.op) {
+        case 'set':
+          if (typeof req.key !== 'string' || typeof req.value !== 'string') throw new Error('Invalid secret write.')
+          await store.set(req.key, req.value)
+          break
+        case 'setMany':
+          if (!req.values || typeof req.values !== 'object') throw new Error('Invalid secret batch write.')
+          await store.setMany(req.values)
+          break
+        case 'delete':
+          if (typeof req.key !== 'string') throw new Error('Invalid secret delete.')
+          await store.delete(req.key)
+          break
+        case 'clear':
+          await store.clear()
+          break
+      }
+      this.proc?.postMessage({ kind: 'secret-res', id: req.id })
+    } catch (e) {
+      this.proc?.postMessage({ kind: 'secret-res', id: req.id, error: e instanceof Error ? e.message : 'Secret store error.' })
+    }
+  }
+
+  private rpc<T>(method: WorkerMethod, params?: Record<string, unknown>): Promise<T> {
+    const proc = this.proc
+    if (!proc) return Promise.reject(new SafeError(`Plugin "${this.name}" is not running.`))
+    const id = this.nextReq++
+    const timeoutMs = this.options.rpcTimeoutMs ?? 20000
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new SafeError(`Plugin "${this.name}" timed out during ${method}.`))
+      }, timeoutMs)
+      this.pending.set(id, { resolve: v => resolve(v as T), reject, timer })
+      proc.postMessage({ kind: 'req', id, method, params })
+    })
+  }
+
+  private async ensureRunning(): Promise<void> {
+    if (!this.proc || this.state !== 'running') await this.start()
+  }
+
+  async connect(instanceId: string, config: Record<string, string>, secrets: SecretStore): Promise<ConnectResult> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      return await this.rpc<ConnectResult>('connect', { instanceId, config, secrets: secrets.getAll() })
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async verify(instanceId: string, code: string, secrets: SecretStore): Promise<ConnectResult> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      return await this.rpc<ConnectResult>('verify', { instanceId, code, secrets: secrets.getAll() })
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async listCameras(instanceId: string, secrets: SecretStore, label?: string): Promise<Camera[]> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      const raw = await this.rpc<Camera[]>('listCameras', { instanceId, label, secrets: secrets.getAll() })
+      if (!Array.isArray(raw)) return []
+      // Enforce core namespace & capability invariants on every camera returned by an external plugin.
+      return raw
+        .filter(c => c && typeof c.name === 'string' && Array.isArray(c.streams))
+        .map((c, idx) => {
+          const rawId = typeof c.key === 'string' && c.key.trim() ? c.key.trim() : `cam-${idx + 1}`
+          const key = rawId.startsWith(`${this.id}:${instanceId}:`) ? rawId : makeCameraKey(this.id, instanceId, rawId)
+          return {
+            key,
+            sourceId: instanceId,
+            sourceName: label || c.sourceName || this.name,
+            providerId: this.id,
+            name: c.name.trim().slice(0, 80) || `Camera ${idx + 1}`,
+            streams: c.streams
+              .filter(s => s && typeof s.address === 'string' && typeof s.label === 'string')
+              .map(s => ({
+                label: s.label,
+                transport: s.transport ?? 'rtsp',
+                address: s.address,
+                username: typeof s.username === 'string' ? s.username : '',
+                password: typeof s.password === 'string' ? s.password : '',
+                ...(s.headers ? { headers: s.headers } : {})
+              })),
+            capabilities: defaultCapabilities(c.capabilities)
+          }
+        })
+        .filter(c => c.streams.length > 0)
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async fetchHistory(instanceId: string, secrets: SecretStore): Promise<ProviderEvent[]> {
+    await this.ensureRunning()
+    this.activeSecretStores.set(instanceId, secrets)
+    try {
+      const events = await this.rpc<ProviderEvent[]>('fetchHistory', { instanceId, secrets: secrets.getAll() })
+      return Array.isArray(events) ? events : []
+    } finally {
+      this.activeSecretStores.delete(instanceId)
+    }
+  }
+
+  async disconnect(instanceId: string): Promise<void> {
+    if (!this.proc || this.state !== 'running') return
+    try { await this.rpc('disconnect', { instanceId }) } catch { /* best effort */ }
+  }
+}

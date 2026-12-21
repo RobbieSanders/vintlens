@@ -129,6 +129,30 @@ export interface OnvifAddInput {
   groupLabel?: string
 }
 
+export type PluginCapability = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg' | 'history' | 'pushEvents'
+
+export interface PluginSetupField {
+  name: string
+  type: 'text' | 'email' | 'password' | 'url' | 'number'
+  label: string
+  placeholder?: string
+  required?: boolean
+  secret?: boolean
+}
+
+export interface InstalledPluginInfo {
+  id: string
+  name: string
+  version: string
+  description?: string
+  author?: string
+  homepage?: string
+  capabilities: PluginCapability[]
+  setupSchema: PluginSetupField[]
+  status: 'running' | 'stopped' | 'crashed'
+  error?: string
+}
+
 export interface AccessState {
   sessionUntil: number
   viewUntil: number

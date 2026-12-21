@@ -1,6 +1,6 @@
 // Development-only mock of the preload bridge so the real renderer can be screenshotted
 // without a Vivint account. Data is fake.
-import type { CameraCapabilities, CameraView, HistoryView, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
+import type { CameraCapabilities, CameraView, HistoryView, InstalledPluginInfo, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
 
 const VIVINT_CAPS: CameraCapabilities = { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: true, pushEvents: true }
 const BATTERY_CAPS: CameraCapabilities = { continuousStream: false, localAiSupported: false, dvrSupported: false, audio: true, cloudHistory: true, pushEvents: true }
@@ -28,7 +28,91 @@ const sources: SourceSummary[] = [
   { instanceId: 'garage-rtsp', providerId: 'rtsp', label: 'Garage RTSP', enabled: true, status: 'connected', cameraCount: 2 }
 ]
 const listeners = new Map<string, Set<(p: unknown) => void>>()
+const emit = (channel: string, payload: unknown): void => { listeners.get(channel)?.forEach(l => l(payload)) }
+const delay = (ms: number): Promise<void> => new Promise(r => window.setTimeout(r, ms))
+// One sample connector plugin so the declarative setup form + 2-step verify can be previewed.
+const plugins: InstalledPluginInfo[] = [
+  {
+    id: 'ring-community', name: 'Ring (Community)', version: '0.4.2', author: 'ring-connector contributors', homepage: 'https://github.com/example/argusview-ring',
+    description: 'Live view, motion and doorbell alerts from Ring cameras and doorbells.', capabilities: ['webrtc', 'history', 'pushEvents'], status: 'running',
+    setupSchema: [
+      { name: 'email', type: 'email', label: 'Ring email', placeholder: 'you@example.com', required: true },
+      { name: 'password', type: 'password', label: 'Ring password', placeholder: 'Password', required: true, secret: true }
+    ]
+  }
+]
+const pluginResult = (installed: InstalledPluginInfo): { installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } => {
+  const idx = plugins.findIndex(p => p.id === installed.id)
+  if (idx >= 0) plugins[idx] = installed; else plugins.push(installed)
+  emit('plugins:updated', [...plugins])
+  return { installed, plugins: [...plugins] }
+}
+const pendingPlugin: { id: string; label: string } = { id: '', label: '' }
 const responses: Record<string, (...args: unknown[]) => unknown> = {
+  'plugins:list': () => [...plugins],
+  'plugins:install-zip': async () => {
+    await delay(900)
+    return pluginResult({
+      id: 'eufy-community', name: 'Eufy Security', version: '1.1.0', author: 'eufy-bridge', description: 'Eufy HomeBase and standalone cameras over the local P2P bridge.',
+      capabilities: ['rtsp', 'pushEvents'], status: 'running',
+      setupSchema: [
+        { name: 'username', type: 'email', label: 'Eufy account email', placeholder: 'you@example.com', required: true },
+        { name: 'password', type: 'password', label: 'Eufy password', required: true, secret: true },
+        { name: 'country', type: 'text', label: 'Country code', placeholder: 'US' }
+      ]
+    })
+  },
+  'plugins:install-folder': async () => {
+    await delay(700)
+    return pluginResult({
+      id: 'wyze-bridge', name: 'Wyze Bridge', version: '0.9.0-dev', description: 'Development build loaded from a local folder.', capabilities: ['rtsp', 'hls'],
+      status: 'crashed', error: 'Plugin process exited with code 1: Cannot find module "./dist/index.js".', setupSchema: [{ name: 'host', type: 'url', label: 'Bridge URL', placeholder: 'http://192.168.1.20:5000', required: true }]
+    })
+  },
+  'plugins:install-url': async url => {
+    await delay(1200)
+    if (/fail|bad/i.test(String(url))) throw new Error('The download didn’t contain a valid ArgusView plugin manifest (argusview-plugin.json).')
+    return pluginResult({
+      id: 'unifi-protect', name: 'UniFi Protect', version: '2.0.1', author: 'protect-connector', description: 'Cameras and smart detections from a UniFi Protect console.',
+      capabilities: ['rtsp', 'history', 'pushEvents'], status: 'running',
+      setupSchema: [
+        { name: 'host', type: 'url', label: 'Console address', placeholder: 'https://192.168.1.1', required: true },
+        { name: 'username', type: 'text', label: 'Local username', placeholder: 'argusview', required: true },
+        { name: 'password', type: 'password', label: 'Password', required: true, secret: true },
+        { name: 'label', type: 'text', label: 'Console name', placeholder: 'Dream Machine' }
+      ]
+    })
+  },
+  'plugins:uninstall': id => {
+    const idx = plugins.findIndex(p => p.id === id)
+    if (idx >= 0) plugins.splice(idx, 1)
+    for (let s = sources.length - 1; s >= 0; s--) {
+      if (sources[s].providerId !== id) continue
+      const [gone] = sources.splice(s, 1)
+      for (let c = cameras.length - 1; c >= 0; c--) if (cameras[c].sourceId === `${gone.providerId}:${gone.instanceId}`) cameras.splice(c, 1)
+    }
+    emit('plugins:updated', [...plugins])
+    return { plugins: [...plugins], sources: [...sources], cameras: [...cameras] }
+  },
+  'sources:plugin-connect': async (pluginId, config, label) => {
+    await delay(900)
+    const cfg = config as Record<string, string>
+    if (/wrong/i.test(cfg.password ?? '')) throw new Error('The account rejected that email and password.')
+    pendingPlugin.id = String(pluginId); pendingPlugin.label = String(label || pluginId)
+    return { status: 'mfa_required', prompt: 'Enter the 6-digit code sent to your phone ending in 42.' }
+  },
+  'sources:plugin-verify': async (pluginId, code) => {
+    await delay(800)
+    if (String(code) === '000000') throw new Error('That code didn’t work. Sign in again to get a new one.')
+    const id = `${String(pluginId)}-${Date.now().toString(36)}`
+    const src = { sourceId: `${String(pluginId)}:${id}`, sourceName: pendingPlugin.label, providerId: String(pluginId) }
+    cameras.push({ name: 'Front Porch', key: `${src.sourceId}:porch`, qualities: ['HD'], ...src, capabilities: BATTERY_CAPS })
+    cameras.push({ name: 'Side Gate', key: `${src.sourceId}:gate`, qualities: ['HD'], ...src, capabilities: BATTERY_CAPS })
+    const source: SourceSummary = { instanceId: id, providerId: String(pluginId), label: pendingPlugin.label, enabled: true, status: 'connected', cameraCount: 2 }
+    sources.push(source)
+    return { status: 'connected', source, cameras: [...cameras] }
+  },
+  'sources:cancel-auth': () => { pendingPlugin.id = '' },
   'app:shown': () => true,
   'access:entry': () => ({ state: 'open', cameras, target: null, notificationOnly: false, fromNotification: false }),
   'access:state': () => ({ sessionUntil: now + 2 * 86400000 - 3600000, viewUntil: now + 86400000, settingsUntil: now + 300000, notificationOnly: false }),

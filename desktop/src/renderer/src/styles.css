@@ -509,6 +509,29 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .onvif-meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .onvif-empty { padding: 11px 13px; border-radius: 11px; border: 1px dashed #3a5068; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
 .onvif-details { display: flex; flex-direction: column; gap: 10px; animation: source-in .2s ease-out; }
+/* Connector plugins: picker badge, installed rows, capability chips, install bar */
+.provider-badge { display: inline-block; margin-left: 7px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  line-height: 17px; vertical-align: 1px; color: #c9b6ff; background: rgba(170, 140, 255, .12); border: 1px solid rgba(190, 165, 255, .4); }
+.source-form .status.error { color: var(--danger); }
+.source-field .field-error { margin-top: 0; font-weight: 500; }
+.plugin-row { align-items: flex-start; }
+.plugin-row .source-actions { align-self: center; }
+.source-row.stopped { border-left-color: #5a7590; }
+.source-row.crashed { border-left-color: var(--danger); }
+.plugin-version { font-size: 12px; font-weight: 600; color: var(--muted); font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace; }
+.plugin-desc { font-size: 13px; color: #cfdceb; line-height: 1.4; }
+.plugin-caps { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
+.plugin-cap { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--accent-strong);
+  background: rgba(163, 221, 255, .08); border: 1px solid rgba(163, 221, 255, .28); }
+.source-detail.muted { color: var(--muted); }
+.plugin-install { display: flex; flex-direction: column; gap: 10px; max-width: 620px; }
+.source-list + .plugin-install, .onvif-empty + .plugin-install { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--panel-edge); }
+.plugin-install .subhead { margin: 0; }
+.plugin-install-bar { display: flex; gap: 8px; align-items: stretch; }
+.plugin-install-bar .field { flex: 1; min-width: 0; }
+.plugin-install-bar > .btn { flex: none; width: auto; min-width: 104px; }
+.plugin-install .action-row .btn { width: auto; }
+
 @keyframes source-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 .empty-state { align-self: center; margin: 6vh auto 0; max-width: 520px; padding: 32px 36px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;

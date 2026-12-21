@@ -5,6 +5,8 @@ const INVOKE = new Set([
   'access:lock', 'access:sign-out', 'access:state', 'access:regrant', 'app:hide', 'app:shown', 'app:version',
   'sources:list', 'sources:vivint-login', 'sources:vivint-verify', 'sources:vivint-renew-login', 'sources:vivint-renew-verify', 'sources:cancel-auth', 'sources:remove',
   'sources:rtsp-test', 'sources:rtsp-add', 'sources:onvif-discover', 'sources:onvif-inspect', 'sources:onvif-add',
+  'sources:plugin-connect', 'sources:plugin-verify',
+  'plugins:list', 'plugins:install-zip', 'plugins:install-folder', 'plugins:install-url', 'plugins:uninstall',
   'cameras:refresh', 'stream:open', 'stream:close', 'stream:error', 'dvr:start', 'dvr:status', 'dvr:stop',
   'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',
   'media:remote-status', 'media:release', 'recordings:list', 'recordings:open-folder', 'recordings:play',
@@ -18,7 +20,7 @@ const INVOKE = new Set([
 ])
 const SEND = new Set(['access:screen', 'access:touch', 'popup:height'])
 const EVENTS = new Set([
-  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'sources:updated', 'update:status',
+  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'sources:updated', 'plugins:updated', 'update:status',
   'popup:payload', 'popup:stop-preview', 'popup:local-clip', 'popup:status'
 ])
 

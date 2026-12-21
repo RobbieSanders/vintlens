@@ -8,7 +8,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
-          aiWorker: resolve(__dirname, 'src/main/motion/aiWorker.ts')
+          aiWorker: resolve(__dirname, 'src/main/motion/aiWorker.ts'),
+          pluginWorker: resolve(__dirname, 'src/main/plugins/worker.ts')
         }
       }
     }

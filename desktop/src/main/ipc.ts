@@ -24,6 +24,7 @@ import type { LocalEventStore } from './motion/localEvents'
 import { clearTestSample, grabCameraFrame, testSample } from './motion/monitor'
 import * as Recordings from './recordings'
 import type { AppSession } from './session'
+import type { PluginManager } from './plugins/manager'
 import type { SourceManager } from './sources'
 import type { Stores } from './store'
 import type { AppLockVault, SessionVault } from './vault'
@@ -37,6 +38,7 @@ export interface IpcDeps {
   localEvents: LocalEventStore
   appLock: AppLockVault
   sources: SourceManager
+  plugins: PluginManager
   vault: SessionVault
   stores: Stores
   session: AppSession
@@ -69,7 +71,7 @@ const VIEW_APP_KEYS = /^(singleHD:[A-Za-z0-9._:-]+|transcodeVideo)$/
 export { selectStream }
 
 export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
-  const { access, alerts, options, appLock, sources, vault, stores, session, live, media } = deps
+  const { access, alerts, options, appLock, sources, plugins, vault, stores, session, live, media } = deps
   const recorders = new Map<string, { recorder: TimeShiftRecorder; token: string; owner: number; camera: string }>()
   const files = new Map<string, { path: string; temporary: boolean }>()
   let clipRequest = 0
@@ -199,6 +201,74 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
       password: typeof obj.password === 'string' ? str(obj.password, 512) : undefined,
       groupLabel: typeof obj.groupLabel === 'string' ? str(obj.groupLabel, 64) : undefined
     })
+  })
+  handle('sources:plugin-connect', (_e, pluginId: unknown, rawConfig: unknown, label?: unknown) => {
+    access.requireSettings()
+    const id = str(pluginId, 64).trim().toLowerCase()
+    if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) throw new SafeError('Invalid plugin settings.')
+    const config: Record<string, string> = {}
+    for (const [k, v] of Object.entries(rawConfig as Record<string, unknown>).slice(0, 32)) {
+      if (typeof v === 'string') config[str(k, 64)] = str(v, 2048)
+    }
+    const cleanLabel = typeof label === 'string' ? str(label, 64).trim() : undefined
+    return sources.connectPluginSource(id, config, cleanLabel)
+  })
+  handle('sources:plugin-verify', (_e, pluginId: unknown, code: unknown) => {
+    access.requireSettings()
+    return sources.verifyPluginSource(str(pluginId, 64).trim().toLowerCase(), str(code, 32).trim())
+  })
+
+  // ---- External camera plugins ----
+  handle('plugins:list', () => {
+    access.requireView()
+    return plugins.list()
+  })
+  handle('plugins:install-zip', async (event, maybePath?: unknown) => {
+    access.requireSettings()
+    let targetPath = typeof maybePath === 'string' && maybePath.trim() ? str(maybePath, 1024) : ''
+    if (!targetPath) {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const opts: Electron.OpenDialogOptions = {
+        title: 'Import camera plugin (.zip)',
+        filters: [{ name: 'Plugin package (.zip)', extensions: ['zip'] }],
+        properties: ['openFile']
+      }
+      const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+      if (res.canceled || !res.filePaths.length) return null
+      targetPath = res.filePaths[0]
+    }
+    const installed = await plugins.installFromZip(targetPath)
+    return { installed, plugins: plugins.list() }
+  })
+  handle('plugins:install-folder', async (event, maybePath?: unknown) => {
+    access.requireSettings()
+    let targetPath = typeof maybePath === 'string' && maybePath.trim() ? str(maybePath, 1024) : ''
+    if (!targetPath) {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const opts: Electron.OpenDialogOptions = {
+        title: 'Import camera plugin folder',
+        properties: ['openDirectory']
+      }
+      const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+      if (res.canceled || !res.filePaths.length) return null
+      targetPath = res.filePaths[0]
+    }
+    const installed = await plugins.installFromFolder(targetPath)
+    return { installed, plugins: plugins.list() }
+  })
+  handle('plugins:install-url', async (_e, rawUrl: unknown) => {
+    access.requireSettings()
+    const installed = await plugins.installFromUrl(str(rawUrl, 1024))
+    return { installed, plugins: plugins.list() }
+  })
+  handle('plugins:uninstall', async (_e, pluginId: unknown) => {
+    access.requireSettings()
+    const id = str(pluginId, 64).trim().toLowerCase()
+    const removed = await plugins.uninstall(id)
+    if (!removed) throw new SafeError('Plugin not found.')
+    const cameras = await sources.listAllCameras(true)
+    session.setCameras(cameras)
+    return { plugins: plugins.list(), sources: sources.listSummaries(), cameras: cameras.map(cameraView) }
   })
 
   // ---- Cameras and live streams ----

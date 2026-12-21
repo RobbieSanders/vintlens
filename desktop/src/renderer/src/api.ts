@@ -1,5 +1,5 @@
 import type {
-  AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
+  AccessState, AiHardwareProfile, CameraAiStatus, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, InstalledPluginInfo, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
   PopupPayload, PrefScope, PrefValue, PrefsSnapshot, RtspCameraInput, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamProbeResult, StreamRequest
 } from '../../shared/types'
 
@@ -34,6 +34,13 @@ export const api = {
   discoverOnvif: () => call<OnvifDiscoveredDevice[]>('sources:onvif-discover'),
   inspectOnvif: (xaddr: string, username = '', password = '') => call<OnvifInspectResult>('sources:onvif-inspect', xaddr, username, password),
   addOnvifCamera: (input: OnvifAddInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:onvif-add', input),
+  connectPluginSource: (pluginId: string, config: Record<string, string>, label?: string) => call<SourceAuthResult>('sources:plugin-connect', pluginId, config, label ?? ''),
+  verifyPluginSource: (pluginId: string, code: string) => call<SourceAuthResult>('sources:plugin-verify', pluginId, code),
+  plugins: () => call<InstalledPluginInfo[]>('plugins:list'),
+  installPluginZip: () => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-zip'),
+  installPluginFolder: () => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-folder'),
+  installPluginUrl: (url: string) => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] }>('plugins:install-url', url),
+  uninstallPlugin: (pluginId: string) => call<{ plugins: InstalledPluginInfo[]; sources: SourceSummary[]; cameras: CameraView[] }>('plugins:uninstall', pluginId),
 
   refreshCameras: () => call<CameraView[]>('cameras:refresh'),
   openStream: (request: StreamRequest) => call<StreamHandle>('stream:open', request),

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, Progress, Toggle } from '../../components/ui'
 import { useApp } from '../../state'
-import type { OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary, RtspCameraInput, SourceSummary, StreamProbeResult } from '../../../../shared/types'
+import type { InstalledPluginInfo, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary, PluginCapability, PluginSetupField, RtspCameraInput, SourceAuthResult, SourceSummary, StreamProbeResult } from '../../../../shared/types'
 import { SourceBadge } from '../Cameras'
 import { SettingsCard, Subhead } from './kit'
 
@@ -12,7 +12,25 @@ const PROVIDERS: Record<string, { name: string; icon: string }> = {
   rtsp: { name: 'RTSP / Stream URL', icon: '🔗' },
   onvif: { name: 'ONVIF', icon: '🛰️' }
 }
-const provider = (id: string): { name: string; icon: string } => PROVIDERS[id] ?? { name: id, icon: '📡' }
+const PLUGIN_ICON = '🧩'
+const provider = (id: string, plugins: InstalledPluginInfo[] = []): { name: string; icon: string } => {
+  if (PROVIDERS[id]) return PROVIDERS[id]
+  const plugin = plugins.find(p => p.id === id)
+  return plugin ? { name: plugin.name, icon: PLUGIN_ICON } : { name: id, icon: '📡' }
+}
+
+/** Installed connector plugins, kept live via the `plugins:updated` push event. */
+function usePlugins(): [InstalledPluginInfo[], (list: InstalledPluginInfo[]) => void, boolean] {
+  const [plugins, setPlugins] = useState<InstalledPluginInfo[]>([])
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    let alive = true
+    api.plugins().then(list => { if (alive) setPlugins(list) }, () => {}).finally(() => { if (alive) setLoaded(true) })
+    const off = api.on('plugins:updated', payload => { if (Array.isArray(payload)) setPlugins(payload as InstalledPluginInfo[]) })
+    return () => { alive = false; off() }
+  }, [])
+  return [plugins, setPlugins, loaded]
+}
 
 const expiryText = (s: SourceSummary): string => {
   if (s.status === 'expired') return 'Sign-in expired — renew to resume cameras and alerts'
@@ -25,6 +43,7 @@ export function SourcesSettings(): React.JSX.Element {
   const app = useApp()
   const [removing, setRemoving] = useState<SourceSummary | null>(null)
   const [busyId, setBusyId] = useState('')
+  const [plugins, setPlugins, pluginsLoaded] = usePlugins()
   useEffect(() => { void app.refreshSources() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const remove = (s: SourceSummary): void => {
@@ -49,9 +68,9 @@ export function SourcesSettings(): React.JSX.Element {
       </div>}
       {count > 0 && <div className="source-list">
         {app.sources.map(s => {
-          const p = provider(s.providerId)
+          const p = provider(s.providerId, plugins)
           const expiry = expiryText(s)
-          const cams = s.cameraCount ?? app.allCameras.filter(c => c.sourceId === `${s.providerId}:${s.instanceId}`).length
+          const cams = s.cameraCount ?? app.allCameras.filter(c => c.sourceId === s.instanceId || c.sourceId === `${s.providerId}:${s.instanceId}`).length
           return (
             <div key={s.instanceId} className={`source-row ${s.status}${s.enabled ? '' : ' disabled'}`}>
               <span className="source-icon" aria-hidden="true">{p.icon}</span>
@@ -75,42 +94,268 @@ export function SourcesSettings(): React.JSX.Element {
       </div>}
     </SettingsCard>
 
-    <AddSource />
+    <AddSource plugins={plugins} />
+
+    <PluginsCard plugins={plugins} loaded={pluginsLoaded} onPlugins={setPlugins} />
 
     {removing && <ConfirmDialog title={`Remove ${removing.label}?`} confirm="Remove source"
-      message={`ArgusView will forget this source’s saved sign-in and stream details on this PC, and its cameras will disappear from your dashboard. ${removing.providerId === 'vivint' ? 'Your Vivint account itself isn’t changed' : 'The camera itself isn’t changed'} — you can add it again any time.`}
+      message={`ArgusView will forget this source’s saved sign-in and stream details on this PC, and its cameras will disappear from your dashboard. ${removing.providerId === 'rtsp' || removing.providerId === 'onvif' ? 'The camera itself isn’t changed' : `Your ${provider(removing.providerId, plugins).name} account itself isn’t changed`} — you can add it again any time.`}
       onClose={() => setRemoving(null)} onConfirm={() => remove(removing)} />}
   </>
 }
 
-type ProviderKind = 'rtsp' | 'onvif' | 'vivint'
-const PICKER: { id: ProviderKind; icon: string; title: string; sub: string }[] = [
+type BuiltInKind = 'rtsp' | 'onvif' | 'vivint'
+const PICKER: { id: BuiltInKind; icon: string; title: string; sub: string }[] = [
   { id: 'rtsp', icon: '🔗', title: 'RTSP / Stream URL', sub: 'Any IP camera, NVR or bridge by its stream address.' },
   { id: 'onvif', icon: '🛰️', title: 'ONVIF Auto-Discovery', sub: 'Find compatible cameras on your local network.' },
   { id: 'vivint', icon: '🏠', title: 'Vivint', sub: 'Sign in with your Vivint email and password.' }
 ]
+const pluginKind = (id: string): string => `plugin:${id}`
+const BUILT_IN_IDS = new Set<string>(PICKER.map(p => p.id))
 
-function AddSource(): React.JSX.Element {
-  const [kind, setKind] = useState<ProviderKind | null>(null)
-  const active = PICKER.find(p => p.id === kind)
+function AddSource(props: { plugins: InstalledPluginInfo[] }): React.JSX.Element {
+  const [kind, setKind] = useState<string | null>(null)
+  // Built-in ids already have a card; a plugin sharing one (e.g. `vivint`) just badges it instead of duplicating.
+  const external = props.plugins.filter(p => p.status === 'running' && !BUILT_IN_IDS.has(p.id))
+  const pluginBacked = new Set(props.plugins.filter(p => BUILT_IN_IDS.has(p.id)).map(p => p.id))
+  const cards = [
+    ...PICKER.map(p => ({ key: p.id as string, icon: p.icon, title: p.title, sub: p.sub, badge: pluginBacked.has(p.id) })),
+    ...external.map(p => ({ key: pluginKind(p.id), icon: PLUGIN_ICON, title: p.name, sub: p.description || `Connector plugin · v${p.version}`, badge: true }))
+  ]
+  const active = cards.find(c => c.key === kind)
+  const activePlugin = external.find(p => pluginKind(p.id) === kind)
+  const done = (): void => setKind(null)
   return (
     <SettingsCard icon="➕" title="Add camera source"
       description={active ? `Adding ${active.title}. Pick another type any time.` : 'Bring more cameras into ArgusView. Each source keeps its own sign-in.'}>
       <div className="provider-picker" role="radiogroup" aria-label="Camera source type">
-        {PICKER.map(p => (
-          <button key={p.id} type="button" role="radio" aria-checked={kind === p.id} className={`provider-card${kind === p.id ? ' on' : ''}`}
-            onClick={() => setKind(k => (k === p.id ? null : p.id))}>
-            <span className="source-icon" aria-hidden="true">{p.icon}</span>
+        {cards.map(c => (
+          <button key={c.key} type="button" role="radio" aria-checked={kind === c.key} className={`provider-card${kind === c.key ? ' on' : ''}`}
+            onClick={() => setKind(k => (k === c.key ? null : c.key))}>
+            <span className="source-icon" aria-hidden="true">{c.icon}</span>
             <span className="provider-text">
-              <span className="provider-title">{p.title}</span>
-              <span className="provider-sub">{p.sub}</span>
+              <span className="provider-title">{c.title}{c.badge && <span className="provider-badge">Plugin</span>}</span>
+              <span className="provider-sub">{c.sub}</span>
             </span>
           </button>
         ))}
       </div>
-      {kind === 'rtsp' && <RtspForm key="rtsp" onDone={() => setKind(null)} />}
-      {kind === 'onvif' && <OnvifForm key="onvif" onDone={() => setKind(null)} />}
-      {kind === 'vivint' && <VivintForm key="vivint" onDone={() => setKind(null)} />}
+      {kind === 'rtsp' && <RtspForm key="rtsp" onDone={done} />}
+      {kind === 'onvif' && <OnvifForm key="onvif" onDone={done} />}
+      {kind === 'vivint' && <VivintForm key="vivint" onDone={done} />}
+      {activePlugin && <PluginForm key={activePlugin.id} plugin={activePlugin} onDone={done} />}
+    </SettingsCard>
+  )
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const fieldInvalid = (f: PluginSetupField, raw: string): string => {
+  const v = raw.trim()
+  if (!v) return f.required ? 'required' : ''
+  if (f.type === 'email' && !EMAIL_RE.test(v)) return 'Enter a valid email address.'
+  if (f.type === 'url' && !URL_RE.test(v)) return 'Enter a full address, like https://… or rtsp://…'
+  if (f.type === 'number' && !Number.isFinite(Number(v))) return 'Enter a number.'
+  return ''
+}
+const isSecret = (f: PluginSetupField): boolean => f.type === 'password' || !!f.secret
+
+/** Native sign-in form generated from a connector plugin's declarative `setupSchema`, with the shared 2-step verify flow. */
+function PluginForm(props: { plugin: InstalledPluginInfo; onDone: () => void }): React.JSX.Element {
+  const app = useApp()
+  const { plugin } = props
+  const fields = plugin.setupSchema
+  const hasLabelField = fields.some(f => f.name === 'label')
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [touched, setTouched] = useState<Record<string, boolean>>({})
+  const [label, setLabel] = useState('')
+  const [step, setStep] = useState<'login' | 'mfa'>('login')
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const [failed, setFailed] = useState(false)
+  const stepRef = useRef(step)
+  stepRef.current = step
+  useEffect(() => () => { if (stepRef.current === 'mfa') void api.cancelSourceAuth() }, [])
+
+  const val = (name: string): string => values[name] ?? ''
+  const problems = fields.map(f => fieldInvalid(f, val(f.name)))
+  const canSubmit = !busy && (step === 'login' ? problems.every(p => !p) : /^[0-9]{4,10}$/.test(code.trim()))
+  const clearSecrets = (): void => setValues(v => Object.fromEntries(Object.entries(v).filter(([k]) => !fields.some(f => f.name === k && isSecret(f)))))
+
+  const submit = async (): Promise<void> => {
+    if (!canSubmit) { if (step === 'login') setTouched(Object.fromEntries(fields.map(f => [f.name, true]))); return }
+    setBusy(true); setFailed(false); setStatus(`Connecting to ${plugin.name}…`)
+    try {
+      let result: SourceAuthResult
+      if (step === 'login') {
+        const config = Object.fromEntries(fields.map(f => [f.name, isSecret(f) ? val(f.name) : val(f.name).trim()]).filter(([, v]) => v !== ''))
+        const name = (hasLabelField ? val('label') : label).trim() || plugin.name
+        result = await api.connectPluginSource(plugin.id, config, name)
+      } else {
+        result = await api.verifyPluginSource(plugin.id, code.trim())
+      }
+      clearSecrets(); setCode('')
+      if (result.status === 'mfa_required') { setBusy(false); setStep('mfa'); setStatus(result.prompt || `Enter the verification code ${plugin.name} just sent you.`); return }
+      app.setAllCameras(result.cameras)
+      void app.refreshSources()
+      const added = result.cameras.filter(c => c.sourceId === result.source.instanceId || c.sourceId === `${result.source.providerId}:${result.source.instanceId}`).length
+      app.setStatus(`${result.source.label} connected${added ? ` · ${plural(added, 'camera')} available` : ''}.`)
+      app.toast(`✓ ${result.source.label} connected.`)
+      stepRef.current = 'login'
+      props.onDone()
+    } catch (e) {
+      clearSecrets(); setCode(''); setBusy(false); setFailed(true)
+      setStatus(message(e))
+      if (step === 'mfa') setStep('login')
+    }
+  }
+
+  return (
+    <div className="source-form" onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') void submit(); if (e.key === 'Escape') { e.stopPropagation(); props.onDone() } }}>
+      <div className="source-steps" aria-hidden="true">
+        <span className={step === 'login' ? 'on' : 'done'}>1 · Sign in</span>
+        <span className={step === 'mfa' ? 'on' : ''}>2 · Verify</span>
+      </div>
+      <div className={`status${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'}>
+        {status || (step === 'mfa' ? `${plugin.name} sent a verification code to your phone or email.` : `Connect your ${plugin.name} account. You can add more than one.`)}
+      </div>
+      {busy && <Progress />}
+      {step === 'login' ? <>
+        {!hasLabelField && <label className="source-field">
+          <span>Source name <em>(optional)</em></span>
+          <input className="field" placeholder={plugin.name} maxLength={40} spellCheck={false} value={label} disabled={busy} autoFocus onChange={e => setLabel(e.target.value)} />
+        </label>}
+        {fields.map((f, i) => {
+          const problem = problems[i]
+          const show = !!touched[f.name] && !!problem
+          return (
+            <label key={f.name} className="source-field">
+              <span>{f.label}{!f.required && <em> (optional)</em>}</span>
+              <input className={`field${f.type === 'url' ? ' mono' : ''}${show ? ' invalid' : ''}`}
+                type={isSecret(f) ? 'password' : f.type === 'number' ? 'text' : f.type}
+                inputMode={f.type === 'number' ? 'decimal' : f.type === 'email' ? 'email' : f.type === 'url' ? 'url' : undefined}
+                placeholder={f.placeholder} required={f.required} aria-invalid={show || undefined}
+                autoComplete="off" spellCheck={false} value={val(f.name)} disabled={busy} autoFocus={hasLabelField && i === 0}
+                onChange={e => { const v = e.target.value; setValues(prev => ({ ...prev, [f.name]: v })) }}
+                onBlur={() => setTouched(t => ({ ...t, [f.name]: true }))} />
+              {show && <span className="field-error">{problem === 'required' ? `${f.label} is required.` : problem}</span>}
+            </label>
+          )
+        })}
+      </> : (
+        <label className="source-field">
+          <span>Verification code</span>
+          <input className="field code" inputMode="numeric" placeholder="123456" maxLength={10} value={code} disabled={busy} autoFocus autoComplete="one-time-code"
+            onChange={e => setCode(e.target.value.replace(/[^0-9]/g, ''))} />
+        </label>
+      )}
+      <div className="action-row">
+        <Button primary disabled={busy || (step === 'mfa' && !canSubmit)} onClick={() => void submit()}>{busy ? 'Connecting…' : step === 'mfa' ? 'Verify & connect' : `Connect ${plugin.name}  ›`}</Button>
+        <Button disabled={busy && step === 'login'} onClick={props.onDone}>Cancel</Button>
+      </div>
+      <Hint>{plugin.name} runs as an isolated connector plugin{plugin.author ? ` by ${plugin.author}` : ''}. Sign-in details are handed to it once and encrypted on this PC with Windows DPAPI.</Hint>
+    </div>
+  )
+}
+
+const CAPABILITY_LABEL: Record<PluginCapability, string> = {
+  rtsp: 'RTSP', hls: 'HLS', webrtc: 'WebRTC', mjpeg: 'MJPEG', history: 'Cloud history', pushEvents: 'Push alerts'
+}
+const PLUGIN_STATUS: Record<InstalledPluginInfo['status'], { text: string; badge: string }> = {
+  running: { text: 'Running', badge: 'connected' },
+  stopped: { text: 'Stopped', badge: 'off' },
+  crashed: { text: 'Crashed', badge: 'error' }
+}
+const HTTPS_RE = /^https:\/\/[^\s/]+\/\S*$/i
+
+function PluginsCard(props: { plugins: InstalledPluginInfo[]; loaded: boolean; onPlugins: (list: InstalledPluginInfo[]) => void }): React.JSX.Element {
+  const app = useApp()
+  const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState<'' | 'zip' | 'folder' | 'url'>('')
+  const [error, setError] = useState('')
+  const [removing, setRemoving] = useState<InstalledPluginInfo | null>(null)
+  const [removingId, setRemovingId] = useState('')
+  const urlOk = HTTPS_RE.test(url.trim())
+
+  const install = async (how: 'zip' | 'folder' | 'url'): Promise<void> => {
+    if (busy || (how === 'url' && !urlOk)) return
+    setBusy(how); setError('')
+    try {
+      const r = how === 'zip' ? await api.installPluginZip() : how === 'folder' ? await api.installPluginFolder() : await api.installPluginUrl(url.trim())
+      if (!r) return // picker cancelled
+      props.onPlugins(r.plugins)
+      if (how === 'url') setUrl('')
+      const p = r.installed
+      app.setStatus(`${p.name} v${p.version} installed${p.status === 'running' ? ' — it’s now available under Add camera source' : ''}.`)
+      app.toast(`✓ ${p.name} installed.`)
+    } catch (e) { setError(message(e)) } finally { setBusy('') }
+  }
+  const uninstall = (p: InstalledPluginInfo): void => {
+    setRemoving(null); setRemovingId(p.id); setError('')
+    api.uninstallPlugin(p.id).then(r => {
+      props.onPlugins(r.plugins); app.setSources(r.sources); app.setAllCameras(r.cameras)
+      app.setStatus(`${p.name} uninstalled.`)
+      app.toast(`${p.name} uninstalled.`)
+    }, e => setError(message(e))).finally(() => setRemovingId(''))
+  }
+
+  const count = props.plugins.length
+  return (
+    <SettingsCard icon={PLUGIN_ICON} title="Connector plugins"
+      description={count ? `${plural(count, 'plugin')} installed · ${props.plugins.filter(p => p.status === 'running').length} running` : 'Add support for more camera brands with community connectors.'}>
+      {props.loaded && count === 0 && <div className="onvif-empty">
+        No external plugins installed. Built-in RTSP, ONVIF, and Vivint are ready above — install additional brand connectors via .zip, folder, or HTTPS release URL.
+      </div>}
+      {count > 0 && <div className="source-list">
+        {props.plugins.map(p => {
+          const st = PLUGIN_STATUS[p.status]
+          const removingThis = removingId === p.id
+          return (
+            <div key={p.id} className={`source-row plugin-row ${p.status}`}>
+              <span className="source-icon" aria-hidden="true">{PLUGIN_ICON}</span>
+              <div className="source-text">
+                <div className="source-title">
+                  <span className="source-name">{p.name}</span>
+                  <span className="plugin-version">v{p.version}</span>
+                  <span className={`source-badge ${st.badge}`}><span className="source-dot" aria-hidden="true" />{st.text}</span>
+                </div>
+                <div className="source-sub">{[p.author ? `by ${p.author}` : '', p.id].filter(Boolean).join('  ·  ')}</div>
+                {p.description && <div className="plugin-desc">{p.description}</div>}
+                {p.capabilities.length > 0 && <div className="plugin-caps" aria-label="Capabilities">
+                  {p.capabilities.map(c => <span key={c} className="plugin-cap">{CAPABILITY_LABEL[c] ?? c}</span>)}
+                </div>}
+                {p.status === 'crashed' && <div className="source-detail">{p.error || 'The plugin process stopped unexpectedly.'}</div>}
+                {p.status === 'stopped' && p.error && <div className="source-detail muted">{p.error}</div>}
+              </div>
+              <div className="source-actions">
+                <Button className="small danger" disabled={removingThis || !!busy} onClick={() => setRemoving(p)}>{removingThis ? 'Removing…' : 'Uninstall'}</Button>
+              </div>
+            </div>
+          )
+        })}
+      </div>}
+
+      <div className="plugin-install">
+        <Subhead>Install a plugin</Subhead>
+        <div className="plugin-install-bar">
+          <input className={`field mono${url.trim() && !urlOk ? ' invalid' : ''}`} placeholder="https://github.com/.../releases/download/.../plugin.zip"
+            aria-label="Plugin release URL" spellCheck={false} autoComplete="off" value={url} disabled={!!busy}
+            onChange={e => { setUrl(e.target.value); setError('') }} onKeyDown={e => { if (e.key === 'Enter') void install('url') }} />
+          <Button primary disabled={!urlOk || !!busy} onClick={() => void install('url')}>{busy === 'url' ? 'Installing…' : 'Install'}</Button>
+        </div>
+        {url.trim() && !urlOk && <div className="field-error">Use a secure https:// link to a plugin .zip release.</div>}
+        <div className="action-row">
+          <Button className="small" disabled={!!busy} onClick={() => void install('zip')}>{busy === 'zip' ? 'Importing…' : '📦  Import .zip'}</Button>
+          <Button className="small" disabled={!!busy} onClick={() => void install('folder')}>{busy === 'folder' ? 'Importing…' : '📁  Import folder'}</Button>
+        </div>
+        {busy && <Progress />}
+        {error && <div className="probe-banner fail" role="alert"><span className="probe-icon" aria-hidden="true">!</span><div className="probe-body"><div className="probe-title">Plugin action failed</div><div className="probe-detail">{error}</div></div></div>}
+        <Hint>🔒 Plugins run in isolated background processes, render no UI of their own, and never store passwords on disk — ArgusView encrypts all source credentials with Windows DPAPI.</Hint>
+      </div>
+
+      {removing && <ConfirmDialog title={`Uninstall ${removing.name}?`} confirm="Uninstall plugin"
+        message={`ArgusView will stop ${removing.name}, delete its files and remove every source it connected — along with their saved sign-ins and cameras on this PC. You can reinstall it any time.`}
+        onClose={() => setRemoving(null)} onConfirm={() => uninstall(removing)} />}
     </SettingsCard>
   )
 }

@@ -1,6 +1,7 @@
 // Multi-camera SourceManager (Phase 2).
 // Owns the CameraProvider registry, aggregates cameras and history across all active sources,
 // and coordinates adding, verifying (MFA), renewing, and removing encrypted camera sources.
+import { randomBytes } from 'node:crypto'
 import { SafeError, safe } from './core/errors'
 import { Mutex } from './core/mutex'
 import {
@@ -46,6 +47,13 @@ type PendingAuth =
   | { mode: 'add'; label: string; client: VivintClient }
   | { mode: 'renew'; instanceId: string; client: VivintClient }
 
+interface PendingPluginAuth {
+  pluginId: string
+  instanceId: string
+  label: string
+  secrets: Record<string, string>
+}
+
 const EXPIRING_SOON_MS = 3 * 86400000
 const CAMERA_CACHE_MS = 5 * 60000
 
@@ -85,6 +93,7 @@ export class SourceManager {
   private readonly inventoryLock = new Mutex()
   private inventory: { session: string; version: string; until: number; cameras: Camera[] } | null = null
   private pending: PendingAuth | null = null
+  private pendingPlugin: PendingPluginAuth | null = null
 
   constructor(
     private readonly vault: SessionVault,
@@ -106,6 +115,18 @@ export class SourceManager {
 
   registerProvider(provider: CameraProvider): void {
     this.providers.set(provider.id, provider)
+    this.invalidateInventory()
+  }
+
+  unregisterProvider(providerId: string): void {
+    if (providerId === 'rtsp' || providerId === 'onvif') return
+    if (providerId === 'vivint') {
+      // Fall back to the built-in Vivint adapter if an external Vivint plugin is uninstalled.
+      this.providers.set('vivint', new BuiltInVivintProvider(this.vault))
+    } else {
+      this.providers.delete(providerId)
+    }
+    this.invalidateInventory()
   }
 
   getProvider(providerId: string): CameraProvider | undefined {
@@ -400,6 +421,88 @@ export class SourceManager {
   cancelAuth(): void {
     this.pending?.client.clear()
     this.pending = null
+    this.pendingPlugin = null
+  }
+
+  // ---- Generic declarative plugin connect / 2FA verify flow ----
+
+  private stagingSecretStore(bag: Record<string, string>): SecretStore {
+    return {
+      get: key => bag[key],
+      getAll: () => ({ ...bag }),
+      set: async (key, value) => { bag[key] = value },
+      setMany: async values => { Object.assign(bag, values) },
+      delete: async key => { delete bag[key] },
+      clear: async () => { for (const k of Object.keys(bag)) delete bag[k] }
+    }
+  }
+
+  private async finalizePluginConnect(
+    pluginId: string,
+    instanceId: string,
+    label: string,
+    secrets: Record<string, string>,
+    result: { expiresAt?: number; metadata?: Record<string, string> }
+  ): Promise<SourceAuthResult> {
+    const now = this.now()
+    const saved = await this.vault.sources.upsert({
+      instanceId,
+      providerId: pluginId,
+      label,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+      ...(result.expiresAt ? { issuedAt: now, lastSeenAt: now, expiresAt: result.expiresAt } : {}),
+      metadata: {
+        ...(result.metadata ?? {}),
+        status: 'connected',
+        error: ''
+      },
+      secrets: { ...secrets }
+    })
+    this.pendingPlugin = null
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    this.hooks.onSourcesChanged(this.listSummaries())
+    if (this.hooks.alertsEnabled() && this.hasAnyEnabledSource()) this.hooks.startAlerts()
+    return {
+      status: 'connected',
+      source: this.summarize(saved),
+      cameras: cameras.map(cameraView)
+    }
+  }
+
+  async connectPluginSource(pluginId: string, config: Record<string, string>, label?: string): Promise<SourceAuthResult> {
+    const provider = this.providers.get(pluginId)
+    if (!provider) throw new SafeError(`Plugin "${pluginId}" is not installed.`)
+    this.cancelAuth()
+    const instanceId = `${pluginId}-${randomBytes(6).toString('hex')}`
+    const cleanLabel = (label?.trim() || config.label?.trim() || provider.name).slice(0, 64)
+    const secretsBag: Record<string, string> = {}
+    const res = await provider.connect(instanceId, config, this.stagingSecretStore(secretsBag))
+    if (res.status === 'error') throw new SafeError(res.message || `Could not connect ${provider.name}.`)
+    if (res.status === 'mfa_required') {
+      this.pendingPlugin = { pluginId, instanceId, label: cleanLabel, secrets: secretsBag }
+      return { status: 'mfa_required', prompt: res.prompt || 'Enter the verification code.' }
+    }
+    return this.finalizePluginConnect(pluginId, instanceId, cleanLabel, secretsBag, res)
+  }
+
+  async verifyPluginSource(pluginId: string, code: string): Promise<SourceAuthResult> {
+    const pending = this.pendingPlugin
+    if (!pending || pending.pluginId !== pluginId) throw new SafeError('Start plugin sign-in again.')
+    const provider = this.providers.get(pluginId)
+    if (!provider || !provider.verify) throw new SafeError('This plugin does not support two-step verification.')
+    const res = await provider.verify(pending.instanceId, code.trim(), this.stagingSecretStore(pending.secrets))
+    if (res.status === 'error') {
+      this.pendingPlugin = null
+      throw new SafeError(res.message || 'Verification failed.')
+    }
+    if (res.status === 'mfa_required') {
+      return { status: 'mfa_required', prompt: res.prompt || 'Enter the next verification code.' }
+    }
+    return this.finalizePluginConnect(pending.pluginId, pending.instanceId, pending.label, pending.secrets, res)
   }
 
   private async completeVivintAdd(client: VivintClient, label: string): Promise<SourceAuthResult> {

@@ -16,6 +16,7 @@ import { detectAiHardware } from './motion/hardware'
 import { hasAccurateModel } from './motion/personDetector'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
+import { PluginManager } from './plugins/manager'
 import { SourceManager } from './sources'
 import { openStores } from './store'
 import { AppLockVault, SessionVault, SourceVault } from './vault'
@@ -138,6 +139,17 @@ app.whenReady().then(async () => {
     stopAlerts: () => alerts.stop(),
     alertsEnabled: () => options.enabled()
   })
+  const plugins = new PluginManager(join(userData, 'plugins'), sourceVault, {
+    onPluginLoaded: host => {
+      sources.registerProvider(host)
+      send('plugins:updated', plugins.list())
+    },
+    onPluginUnloaded: pluginId => {
+      sources.unregisterProvider(pluginId)
+      send('plugins:updated', plugins.list())
+    }
+  })
+  await plugins.loadInstalled()
   const access = new AccessController(appLock, stores.security, stores.alerts, {
     loadCameras: force => sources.listAllCameras(force),
     startAlerts: () => { if (sources.hasAnyEnabledSource()) alerts.start() },
@@ -254,7 +266,7 @@ app.whenReady().then(async () => {
   })
 
   ;({ releaseMainMedia } = registerIpc({
-    access, alerts, options, extras, localEvents, appLock, sources, vault, stores, session: appSession, live, media, cacheRoot,
+    access, alerts, options, extras, localEvents, appLock, sources, plugins, vault, stores, session: appSession, live, media, cacheRoot,
     recordingsDir: join(userData, 'recordings'), licensesDir: join(resources(), 'licenses'),
     mainWindowId: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : -1),
     popupId: () => popups.webContentsId,
@@ -483,6 +495,7 @@ app.whenReady().then(async () => {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll()
     alerts.dispose()
+    plugins.disposeAll()
     live.closeAll()
     releaseMainMedia()
     closeChannel()
