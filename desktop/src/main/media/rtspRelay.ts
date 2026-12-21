@@ -4,7 +4,7 @@
 // expire quickly; RTSP-over-TCP interleaved media passes through untouched.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, connect, type Server, type Socket } from 'node:net'
-import type { Stream } from '../core/vivint'
+import type { Stream } from '../core/provider'
 
 const TOKEN_TTL_MS = 30000
 const MAX_HEADER = 64 * 1024

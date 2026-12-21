@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { drawBoxes } from '../components/boxes'
-import { Button, ChoiceDialog, Dialog, Heading, Spinner } from '../components/ui'
+import { Button, ChoiceDialog, Dialog, Heading, SourceTag, Spinner } from '../components/ui'
 import { saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { cameraIcon, systemIcon } from '../icons'
-import { bool, display, eventTime, hourMinute, playbackClock, str, useApp, wallClock } from '../state'
+import { bool, cameraForEvent, display, eventTime, hasMultipleSources, hourMinute, playbackClock, str, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
 import { addMaskedBox } from '../../../shared/zones'
 
@@ -230,7 +230,9 @@ export function Activity(): React.JSX.Element {
   const summary = filters.tab === 'local'
     ? `${localItems.length} saved clip${localItems.length === 1 ? '' : 's'} · ${(localBytes / 1048576).toFixed(1)} MB used on this computer`
     : overview ? `${overview.arm} · History as of ${hourMinute(app.overviewAt)} · Auto refresh: 60s` : 'Loading activity…'
-  const target = (event: HistoryView) => app.allCameras.find(c => c.key === `${event.panel}:${event.device}`)
+  const target = (event: HistoryView) => cameraForEvent(app.allCameras, event)
+  const multiSource = hasMultipleSources(app)
+  const localSource = (item: LocalAiEvent): string => app.allCameras.find(c => c.key === item.cameraKey)?.sourceName ?? ''
 
   // Daily summary filter chips for Today's events.
   const todayStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() })()
@@ -329,7 +331,7 @@ export function Activity(): React.JSX.Element {
               {thumbsEnabled && <div className="thumb">{thumbs[eventKey(event)] ? <img className="photo" src={thumbs[eventKey(event)]} alt="Event thumbnail" /> : <img className="glyph" src={event.system ? systemIcon : cameraIcon} alt="" />}</div>}
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="title">{event.kind}</div>
-                <div className="sub">{sub}</div>
+                <div className="sub">{multiSource && (event.sourceName || camera?.sourceName) && <SourceTag name={event.sourceName || camera?.sourceName || ''} providerId={camera?.providerId} />}{sub}</div>
               </div>
               {event.playable && <span className="play">▶</span>}
             </div>
@@ -346,7 +348,7 @@ export function Activity(): React.JSX.Element {
             {thumbsEnabled && <div className="thumb">{localThumbs[item.id] ? <img className="photo" src={localThumbs[item.id]} alt="Detection snapshot" /> : <img className="glyph" src={cameraIcon} alt="" />}</div>}
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="title">{item.kind}{item.confidence > 0 ? ` · ${item.confidence}%` : ''}</div>
-              <div className="sub">{item.camera}  ·  {eventTime(item.time)}  ·  {item.hasClip ? 'Clip + Snapshot' : 'Snapshot'}</div>
+              <div className="sub">{multiSource && localSource(item) && <SourceTag name={localSource(item)} />}{item.camera}  ·  {eventTime(item.time)}  ·  {item.hasClip ? 'Clip + Snapshot' : 'Snapshot'}</div>
             </div>
             <div className="action-row" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
               {item.hasSnapshot && (
@@ -381,7 +383,7 @@ export function Activity(): React.JSX.Element {
             if (!res.added) { app.setStatus(res.reason ?? 'Could not mask this spot.'); return }
             void api.setPref('alerts', 'aiZone:' + it.cameraKey, res.serialized).then(p => {
               app.setPrefs(p)
-              app.setStatus(`Got it — VintLens will ignore that spot on ${it.camera}.`)
+              app.setStatus(`Got it — ArgusView will ignore that spot on ${it.camera}.`)
             }, e => app.setStatus(message(e)))
           } : undefined}
           onDelete={() => { const id = inspectLocal.item.id; setInspectLocal(null); void api.deleteLocalEvent(id).then(() => loadLocal()) }}
@@ -392,7 +394,7 @@ export function Activity(): React.JSX.Element {
 }
 
 function goLive(app: ReturnType<typeof useApp>, event: HistoryView | null): void {
-  const camera = event && app.allCameras.find(c => c.key === `${event.panel}:${event.device}`)
+  const camera = event && cameraForEvent(app.allCameras, event)
   if (camera) app.showSingle(camera, app.preferredHd(camera), 'grid')
   else app.go({ name: 'grid' })
 }

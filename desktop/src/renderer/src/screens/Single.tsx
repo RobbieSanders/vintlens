@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
-import { Button, ChoiceDialog, Heading, Spinner } from '../components/ui'
+import { Button, ChoiceDialog, Heading, SourceTag, Spinner } from '../components/ui'
 import { attachHls } from '../media/hls'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { getStill, LiveVideo } from '../media/LiveVideo'
-import { bool, orderCameras, playbackClock, useApp, wallClock } from '../state'
+import { bool, cameraForEvent, hasMultipleSources, orderCameras, playbackClock, useApp, wallClock } from '../state'
 import type { CameraView, DvrStatus } from '../../../shared/types'
 
 const LIVE_SYNC_S = 5
@@ -19,11 +19,15 @@ export function Single(props: Props): React.JSX.Element {
   // The quality is exactly what the user chose (SD unless HD was picked); it only changes when
   // this camera's HD turns out not to work at all, and then HD is no longer offered.
   const liveHd = props.hd
-  const hdAvailable = (app.allCameras.find(c => c.key === camera.key) ?? camera).qualities.includes('HD')
+  const liveCamera = app.allCameras.find(c => c.key === camera.key) ?? camera
+  const hdAvailable = liveCamera.qualities.includes('HD')
+  const audioSupported = liveCamera.capabilities.audio
+  const dvrSupported = liveCamera.capabilities.dvrSupported
+  const multiSource = hasMultipleSources(app)
   const [label, setLabel] = useState('Connecting to live camera…')
   const [epoch, setEpoch] = useState(0)
   const [options, setOptions] = useState(false)
-  const [dvrEnabled, setDvrEnabled] = useState(props.dvr && !notificationOnly)
+  const [dvrEnabled, setDvrEnabled] = useState(props.dvr && !notificationOnly && camera.capabilities.dvrSupported)
   const [dvrFailure, setDvrFailure] = useState('')
   const [status, setStatus] = useState<DvrStatus | null>(null)
   const [playerOpen, setPlayerOpen] = useState(false)
@@ -257,6 +261,7 @@ export function Single(props: Props): React.JSX.Element {
     app.go({ name: 'single', camera, hd: next, audio: props.audio, dvr: dvrEnabled, returnTo: props.returnTo, fullscreen })
   }
   const toggleAudio = (): void => {
+    if (!audioSupported) return
     if (dvrEnabled) { app.setStatus('DVR is muted. Turn DVR off to use live audio.'); setLabel('DVR is muted. Turn DVR off to use live audio.'); return }
     app.go({ name: 'single', camera, hd: liveHd, audio: !props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
   }
@@ -273,7 +278,7 @@ export function Single(props: Props): React.JSX.Element {
       if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
       if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleAudio(); return }
       if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); toggleQuality(); return }
-      if ((e.key === 'd' || e.key === 'D') && !notificationOnly) { e.preventDefault(); toggleDvr(); return }
+      if ((e.key === 'd' || e.key === 'D') && !notificationOnly && dvrSupported) { e.preventDefault(); toggleDvr(); return }
       if ((e.key === 'p' || e.key === 'P') && !notificationOnly) { e.preventDefault(); popout(); return }
       if (!dvrEnabled) {
         if (e.key === 'ArrowLeft' && !notificationOnly) { e.preventDefault(); step(-1) }
@@ -290,7 +295,7 @@ export function Single(props: Props): React.JSX.Element {
 
   const dvrLabel = dvrEnabled ? (ready ? 'DVR: On' : 'DVR: Starting') : dvrFailure ? 'DVR: Retry' : 'DVR: Off'
   const toggleDvr = (): void => {
-    if (notificationOnly) return
+    if (notificationOnly || (!dvrSupported && !dvrEnabled)) return
     if (dvrEnabled) { leaveDvr(''); return }
     setDvrFailure(''); setDvrEnabled(true)
   }
@@ -311,8 +316,8 @@ export function Single(props: Props): React.JSX.Element {
         <Button disabled={notificationOnly} onClick={() => step(-1)} title="Previous camera"><span onMouseEnter={() => prewarm(-1)}>‹ Prev</span></Button>
         <Button disabled={notificationOnly} onClick={() => step(1)} title="Next camera"><span onMouseEnter={() => prewarm(1)}>Next ›</span></Button>
         {hdAvailable && <Button onClick={toggleQuality} title="Toggle HD / SD (H)">{liveHd ? 'HD' : 'SD'}</Button>}
-        <Button onClick={toggleAudio} title="Toggle audio (M)">{props.audio ? 'Mute' : 'Audio'}</Button>
-        {!notificationOnly && <Button onClick={toggleDvr} title="Toggle local DVR (D)">{dvrLabel}</Button>}
+        {audioSupported && <Button onClick={toggleAudio} title="Toggle audio (M)">{props.audio ? 'Mute' : 'Audio'}</Button>}
+        {!notificationOnly && dvrSupported && <Button onClick={toggleDvr} title="Toggle local DVR (D)">{dvrLabel}</Button>}
         <Button onClick={() => setFullscreen(v => !v)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : '⛶ Full screen'}</Button>
         <Button onClick={() => setOptions(true)}>More</Button>
         <Button onClick={() => app.leaveSingle(props.returnTo)}>{props.returnTo === 'exit' || notificationOnly ? 'Close' : 'Back'}</Button>
@@ -323,7 +328,7 @@ export function Single(props: Props): React.JSX.Element {
   const dvrMarkers = ready && windowStart > 0 && available > 0 ? (() => {
     const endWall = windowStart + available
     const combined: { time: number; kind: string }[] = [
-      ...(app.overview?.events ?? []).filter(e => `${e.panel}:${e.device}` === camera.key && !e.system).map(e => ({ time: e.time, kind: e.kind })),
+      ...(app.overview?.events ?? []).filter(e => !e.system && cameraForEvent([camera], e) !== undefined).map(e => ({ time: e.time, kind: e.kind })),
       ...dvrLocalEvents
     ]
     return combined
@@ -380,14 +385,15 @@ export function Single(props: Props): React.JSX.Element {
   const dvrStill = dvrEnabled && (!playerOpen || !firstFrame) ? getStill(camera.key) : undefined
   return (
     <div className={`page${fullscreen ? ' fullscreen' : ''}`}>
-      {!fullscreen && <Heading title={camera.name} status={app.status || label} />}
+      {!fullscreen && <Heading title={camera.name} status={app.status || label}
+        tag={multiSource ? <SourceTag name={liveCamera.sourceName} providerId={liveCamera.providerId} /> : undefined} />}
       <div ref={stage} className={`stage${overlay ? ' floating' : ''}${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`} onWheel={onWheel} onMouseDown={zp.onMouseDown}
         onDoubleClick={e => { if (zp.consumeDrag()) return; const tag = (e.target as HTMLElement).tagName; if (tag === 'VIDEO' || tag === 'CANVAS') setFullscreen(v => !v) }}
         onContextMenu={e => { e.preventDefault(); setOptions(true) }}>
-        {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name} · {app.status || label}</div>}
+        {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name}{multiSource && liveCamera.sourceName ? ` · ${liveCamera.sourceName}` : ''} · {app.status || label}</div>}
         <div className="zoom-layer" style={zp.style}>
           {!dvrEnabled && (
-            <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio} mode="single" transcode={app.transcode} paused={!app.windowVisible}
+            <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio && audioSupported} mode="single" transcode={app.transcode} paused={!app.windowVisible}
               onLabel={text => setLabel(text)}
               onHdUnavailable={view => app.setAllCameras(app.allCameras.map(c => (c.key === view.key ? view : c)))}
               onFirstFrame={d => {

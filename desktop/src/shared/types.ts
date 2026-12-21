@@ -3,16 +3,38 @@
 
 export type Quality = 'SD' | 'HD'
 
+export interface CameraCapabilities {
+  /** False for sleeping battery cams or rate-limited cloud streams that cannot run 24/7. */
+  continuousStream: boolean
+  /** True when continuous local frame pulling for offline AI is safe. */
+  localAiSupported: boolean
+  /** True when continuous local TimeShift DVR recording is supported. */
+  dvrSupported: boolean
+  /** True when the stream can provide audio. */
+  audio: boolean
+  /** True when the provider exposes cloud event history / recorded clips. */
+  cloudHistory: boolean
+  /** True when the provider can push real-time motion/doorbell events. */
+  pushEvents: boolean
+}
+
 export interface CameraView {
   name: string
   key: string
   qualities: Quality[]
+  sourceId: string
+  sourceName: string
+  providerId: string
+  capabilities: CameraCapabilities
 }
 
 export interface HistoryView {
   id: string
   kind: string
   camera: string
+  cameraKey?: string
+  sourceId?: string
+  sourceName?: string
   time: number
   panel: string
   device: string

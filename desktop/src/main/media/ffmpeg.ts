@@ -4,7 +4,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import ffmpegStatic from 'ffmpeg-static'
-import type { Stream } from '../core/vivint'
+import type { Stream } from '../core/provider'
 import type { RtspRelay } from './rtspRelay'
 import { createHash } from 'node:crypto'
 

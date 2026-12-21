@@ -177,14 +177,19 @@ export class AlertPreferences {
       localMotionSession: AlertLogic.hash(session)
     })
   }
-  /** Effective Local AI camera keys: explicit selection if saved, else all cameras enabled in Notifications (up to 6). */
-  effectiveLocalCameras(session: string, cameras: { key: string; name: string }[]): string[] {
-    if (this.hasExplicitLocalCameras(session)) return this.localMotionCameras(session)
+  /** Effective Local AI camera keys: explicit selection if saved, else all AI-capable cameras enabled in Notifications (up to 6). */
+  effectiveLocalCameras(session: string, cameras: { key: string; name: string; capabilities?: { localAiSupported: boolean } }[]): string[] {
+    const aiCapable = cameras.filter(c => c.capabilities?.localAiSupported !== false)
+    const allowedKeys = new Set(aiCapable.map(c => c.key))
+    if (this.hasExplicitLocalCameras(session)) {
+      const saved = this.localMotionCameras(session)
+      return cameras.length ? saved.filter(k => allowedKeys.has(k)) : saved
+    }
     const legacy = this.localMotionCamera(session)
-    if (legacy) return [legacy]
-    return cameras.filter(c => this.cameraEnabled(AlertLogic.panel(c.key), c.name)).map(c => c.key).slice(0, 6)
+    if (legacy) return !cameras.length || allowedKeys.has(legacy) ? [legacy] : []
+    return aiCapable.filter(c => this.cameraEnabled(AlertLogic.panel(c.key), c.name)).map(c => c.key).slice(0, 6)
   }
-  localMotionMatches(a: Alert, session: string, cameras?: { key: string; name: string }[]): boolean {
+  localMotionMatches(a: Alert, session: string, cameras?: { key: string; name: string; capabilities?: { localAiSupported: boolean } }[]): boolean {
     const selected = cameras ? this.effectiveLocalCameras(session, cameras) : this.localMotionCameras(session)
     const keyMatch = selected.length ? selected.some(k => a.key.startsWith(k + ':local-motion:')) : !this.hasExplicitLocalCameras(session)
     return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a) && keyMatch && this.matches(a)
@@ -193,9 +198,9 @@ export class AlertPreferences {
     if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
     if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     const local = AlertPreferences.isLocalMotion(a)
-    const camKey = local ? a.key.split(':local-motion:')[0] : a.history ? `${a.history.panel}:${a.history.device}` : ''
+    const camKey = local ? a.key.split(':local-motion:')[0] : a.cameraKey ?? (a.history?.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : ''))
     if (camKey && this.cameraSnoozedNow(camKey)) return false
-    const always = local && this.localAlwaysAlertFor(camKey)
+    const always = local && (this.localAlwaysAlertFor(camKey) || (!!camKey && !camKey.startsWith('vivint:') && !/^[0-9]+:/.test(camKey)))
     return SecurityPolicy.permitted(a.kind, a.arm, always || this.get('stay', true), always || this.get('away', true), always || this.get('disarmed', false),
       this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
   }

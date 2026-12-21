@@ -1,27 +1,15 @@
 // Provider-agnostic camera, stream, capability, and plugin contract.
 // Built-in sources (RTSP/ONVIF) and external connector plugins (Vivint, Ring, etc.)
 // all expose cameras and events through these interfaces.
+import type { CameraCapabilities } from '../../shared/types'
 
+export type { CameraCapabilities }
 export type StreamTransport = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg'
-
-export interface CameraCapabilities {
-  /** False for sleeping battery cams or rate-limited cloud streams that cannot run 24/7. */
-  continuousStream: boolean
-  /** True when continuous local frame pulling for offline AI is safe. */
-  localAiSupported: boolean
-  /** True when continuous local TimeShift DVR recording is supported. */
-  dvrSupported: boolean
-  /** True when the stream can provide audio. */
-  audio: boolean
-  /** True when the provider exposes cloud event history / recorded clips. */
-  cloudHistory: boolean
-  /** True when the provider can push real-time motion/doorbell events. */
-  pushEvents: boolean
-}
 
 export interface ProviderStream {
   label: string
-  transport: StreamTransport
+  /** Defaults to `'rtsp'` when omitted. */
+  transport?: StreamTransport
   /** Never sent to renderer windows. */
   address: string
   username: string
@@ -42,6 +30,10 @@ export interface ProviderCamera {
   streams: ProviderStream[]
   capabilities: CameraCapabilities
 }
+
+/** Neutral aliases for media/motion pipelines (provider-agnostic). */
+export type Stream = ProviderStream
+export type Camera = ProviderCamera
 
 export interface SetupField {
   name: string
@@ -90,7 +82,7 @@ export interface CameraProvider {
   setupSchema(): SetupField[]
   connect(instanceId: string, config: Record<string, string>, secrets: SecretStore): Promise<ConnectResult>
   verify?(instanceId: string, code: string, secrets: SecretStore): Promise<ConnectResult>
-  listCameras(instanceId: string, secrets: SecretStore): Promise<ProviderCamera[]>
+  listCameras(instanceId: string, secrets: SecretStore, label?: string): Promise<ProviderCamera[]>
   resolveStream?(cameraKey: string, quality: 'SD' | 'HD'): Promise<ProviderStream>
   fetchHistory?(instanceId: string, secrets: SecretStore): Promise<ProviderEvent[]>
   subscribeEvents?(instanceId: string, secrets: SecretStore, onEvent: (e: ProviderEvent) => void): () => void
@@ -116,6 +108,21 @@ function cleanSegment(value: string): string {
 /** Builds a globally unique, source-scoped camera key (`<provider>:<instance>:<camera>`). */
 export function makeCameraKey(providerId: string, instanceId: string, cameraId: string): string {
   return `${cleanSegment(providerId)}:${cleanSegment(instanceId)}:${cameraId.trim()}`
+}
+
+/** Parses a namespaced `<providerId>:<instanceId>:<cameraId>` key (returns null for legacy un-namespaced keys). */
+export function parseCameraKey(key: string): { providerId: string; instanceId: string; cameraId: string } | null {
+  const first = key.indexOf(':')
+  if (first <= 0) return null
+  const providerId = key.slice(0, first)
+  if (/^[0-9]+$/.test(providerId)) return null
+  const second = key.indexOf(':', first + 1)
+  if (second <= first + 1 || second >= key.length - 1) return null
+  return {
+    providerId,
+    instanceId: key.slice(first + 1, second),
+    cameraId: key.slice(second + 1)
+  }
 }
 
 /** Picks the best matching HD or SD stream, preferring non-workaround labels first. */

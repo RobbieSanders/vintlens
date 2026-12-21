@@ -1,9 +1,8 @@
 // Camera-access state machine (decoupled from any camera provider / Vivint auth).
 // Grants live in the main process and are backed solely by AppLockVault.
 import { SafeError, safe } from './core/errors'
-import { selectStream } from './core/provider'
+import { selectStream, type Camera } from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
-import type { Camera } from './core/vivint'
 import { hdStatus } from './media/ffmpeg'
 import type { Store } from './store'
 import type { AppLockVault } from './vault'
@@ -43,7 +42,15 @@ export function cameraView(camera: Camera): CameraView {
     if (hd && hdHidden) continue
     qualities.add(hd ? 'HD' : 'SD')
   }
-  return { name: camera.name, key: camera.key, qualities: [...qualities] }
+  return {
+    name: camera.name,
+    key: camera.key,
+    qualities: [...qualities],
+    sourceId: camera.sourceId,
+    sourceName: camera.sourceName,
+    providerId: camera.providerId,
+    capabilities: { ...camera.capabilities }
+  }
 }
 
 export class AccessController {

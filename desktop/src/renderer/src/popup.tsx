@@ -302,7 +302,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
   const remaining = Math.max(0, Math.ceil((shownAt + payload.durationMs - now) / 1000))
   return (
     <div className="popup" ref={root} onMouseDown={() => void api.popupDiag('popupFocus', `Popup clicked · ${display(Date.now())}`)}>
-      <header><span>VintLens</span><span className="countdown">Closes in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</span></header>
+      <header><span>ArgusView</span><span className="countdown">Closes in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</span></header>
       <div className="detail">{payload.title}{'\n'}{payload.camera} · {payload.arm}</div>
       {(payload.previewAllowed || payload.local) && (
         <div className="preview">

@@ -98,7 +98,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
       valid: true
     },
     {
-      title: 'When should VintLens alert you?',
+      title: 'When should ArgusView alert you?',
       body: <>
         <Option selected={when === 'armed'} label={WHEN_LABELS.armed + ' (recommended)'} description="Quiet while disarmed, when you're likely home and moving around." onClick={() => setWhen('armed')} />
         <Option selected={when === 'away'} label={WHEN_LABELS.away} description="Only while nobody is supposed to be home." onClick={() => setWhen('away')} />

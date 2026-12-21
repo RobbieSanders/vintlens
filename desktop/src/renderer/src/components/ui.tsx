@@ -33,15 +33,30 @@ export function Hint(props: { children: ReactNode }): React.JSX.Element {
   return <div className="hint">{props.children}</div>
 }
 
-export function Heading(props: { title: string; status?: string; back?: { label: string; onClick: () => void; onMouseEnter?: () => void }; actions?: ReactNode }): React.JSX.Element {
+const PROVIDER_GLYPH: Record<string, string> = { vivint: '☁', rtsp: '⌁', onvif: '◎' }
+
+/** Compact, low-key pill naming the camera source (shown only when more than one source exists). */
+export function SourceTag(props: { name: string; providerId?: string; className?: string }): React.JSX.Element | null {
+  if (!props.name) return null
+  const provider = (props.providerId ?? '').toLowerCase()
+  return (
+    <span className={`source-tag${provider ? ' ' + provider : ''}${props.className ? ' ' + props.className : ''}`} title={`Source: ${props.name}`}>
+      <span className="source-tag-glyph" aria-hidden="true">{PROVIDER_GLYPH[provider] ?? '•'}</span>
+      <span className="source-tag-text">{props.name}</span>
+    </span>
+  )
+}
+
+export function Heading(props: { title: string; status?: string; back?: { label: string; onClick: () => void; onMouseEnter?: () => void }; actions?: ReactNode; tag?: ReactNode }): React.JSX.Element {
   return (
     <>
       <div className="heading-row">
         {props.back && <Button className="back" onClick={props.back.onClick} onMouseEnter={props.back.onMouseEnter} title={props.back.label}>‹ {props.back.label}</Button>}
         <img src={markIcon} alt="" />
         <h1>{props.title}</h1>
+        {props.tag}
         {props.actions}
-        <span className="brand">VINTLENS</span>
+        <span className="brand">ARGUSVIEW</span>
       </div>
       <div className="status">{props.status ?? ''}</div>
     </>

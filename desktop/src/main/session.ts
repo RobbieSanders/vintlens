@@ -1,11 +1,12 @@
 // Per-app camera inventory, history handles and session-scoped thumbnail cache (RAM + disk)
-// that automatically prunes thumbnails once their event rolls out of Vivint history.
+// that aggregates across all active camera sources using namespaced camera keys.
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { thumbnailUrl, trusted } from './core/eventClip'
 import { validId } from './core/historyClipApi'
-import type { Camera, History, Overview } from './core/vivint'
+import { makeCameraKey, type Camera } from './core/provider'
+import type { History, Overview } from './core/vivint'
 import type { HistoryView, OverviewView } from '../shared/types'
 
 export class AppSession {
@@ -18,10 +19,33 @@ export class AppSession {
   constructor(private readonly thumbDir: string = '') {}
 
   setCameras(cameras: Camera[]): void { this.cameras = [...cameras] }
-  camera(key: string): Camera | undefined { return this.cameras.find(c => c.key === key) }
+
+  /**
+   * Looks up a camera by its namespaced key (`<provider>:<instance>:<id>`).
+   * Falls back to suffix matching for legacy un-namespaced `${panel}:${device}` keys when unambiguous.
+   */
+  camera(key: string): Camera | undefined {
+    const exact = this.cameras.find(c => c.key === key)
+    if (exact) return exact
+    if (/^[0-9]+:[A-Za-z0-9_-]+$/.test(key)) {
+      const suffix = ':' + key
+      const matches = this.cameras.filter(c => c.key.endsWith(suffix))
+      if (matches.length === 1) return matches[0]
+    }
+    return undefined
+  }
 
   private static eventId(event: History): string {
-    return createHash('sha256').update(`${event.panel}|${event.device}|${event.historyId}|${event.time}|${event.kind}`).digest('hex').slice(0, 20)
+    return createHash('sha256')
+      .update(`${event.sourceId ?? ''}|${event.panel}|${event.device}|${event.historyId}|${event.time}|${event.kind}`)
+      .digest('hex')
+      .slice(0, 20)
+  }
+
+  static eventCameraKey(event: History): string {
+    if (event.cameraKey) return event.cameraKey
+    if (event.sourceId) return makeCameraKey('vivint', event.sourceId, `${event.panel}:${event.device}`)
+    return `${event.panel}:${event.device}`
   }
 
   overview(value: Overview, sessionMarker = ''): OverviewView {
@@ -35,21 +59,31 @@ export class AppSession {
       const id = dup === 0 ? base : `${base}-${dup}`
       this.history.set(id, event)
       const system = event.kind.startsWith('System ')
-      const target = this.camera(`${event.panel}:${event.device}`)
+      const camKey = AppSession.eventCameraKey(event)
+      const target = this.camera(camKey)
       return {
-        id, kind: event.kind, camera: event.camera, time: event.time, panel: event.panel, device: event.device, system,
+        id,
+        kind: event.kind,
+        camera: event.camera,
+        cameraKey: target?.key ?? camKey,
+        sourceId: event.sourceId ?? target?.sourceId,
+        sourceName: event.sourceName ?? target?.sourceName,
+        time: event.time,
+        panel: event.panel,
+        device: event.device,
+        system,
         playable: !!target && !system && (trusted(event.clip) !== null || validId(event.historyId)),
         hasThumbnail: !!target && !system && thumbnailUrl(event.storageProvider, event.thumbnail) !== null
       }
     })
     if (value.historyAvailable && sessionMarker) this.pruneThumbs(value.events, sessionMarker)
-    const signature = JSON.stringify([value.historyAvailable, value.stats.report(), value.events.map(e => [e.time, e.kind, e.camera])])
+    const signature = JSON.stringify([value.historyAvailable, value.stats.report(), value.events.map(e => [e.sourceId ?? '', e.time, e.kind, e.camera])])
     return { arm: value.arm, dvr: value.dvr, historyAvailable: value.historyAvailable, events, signature }
   }
 
   event(id: string): History | undefined { return this.history.get(id) ?? this.previousHistory.get(id) }
 
-  static thumbKey(e: History): string { return `${e.panel}:${e.device}:${e.historyId}:${e.time}` }
+  static thumbKey(e: History): string { return `${e.sourceId ?? ''}:${e.panel}:${e.device}:${e.historyId}:${e.time}` }
 
   static thumbFile(e: History, sessionMarker: string): string {
     return createHash('sha256').update(`${sessionMarker}|${AppSession.thumbKey(e)}`).digest('hex').slice(0, 24) + '.jpg'
@@ -83,7 +117,7 @@ export class AppSession {
     } catch { /* disk cache is best-effort */ }
   }
 
-  /** Deletes cached thumbnails whose events are no longer present in Vivint history. */
+  /** Deletes cached thumbnails whose events are no longer present in active history. */
   pruneThumbs(events: History[], sessionMarker: string): void {
     const keepFiles = new Set<string>()
     const keepKeys = new Set<string>()

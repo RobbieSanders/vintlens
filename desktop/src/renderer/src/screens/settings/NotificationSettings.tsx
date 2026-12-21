@@ -46,7 +46,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
     ) : (
       <SettingsCard tone="hero" icon="🔔" title="Notifications" description="Your current alert setup at a glance.">
         <Toggle label="Camera notifications" checked={enabled} onChange={v => { if (v && !setupDone) setup(); else kit.set('alerts', 'enabled', v) }}
-          description={enabled ? (snoozed ? `Snoozed until ${new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : 'On') : 'Off — you won’t get any alerts from VintLens.'} />
+          description={enabled ? (snoozed ? `Snoozed until ${new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : 'On') : 'Off — you won’t get any alerts from ArgusView.'} />
         {cams && enabled && (
           <div className="summary-lines">
             {summary(a, cams.filter(c => c.enabled).length, cams.length).map(line => {
@@ -109,9 +109,9 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {kit.toggle('Play a sound', 'chime', false, 'A different chime for each kind of alert.')}
         {kit.toggle('Read alerts out loud', 'speakAlerts', false, 'For example, “Person at Front Door”. Works offline.')}
         {kit.toggle('Faster doorbell alerts', 'realtime', false, 'Doorbell presses arrive in about a second.')}
-        {kit.toggle('Start VintLens when Windows starts', 'startWithWindows', true, 'Runs quietly in the background so you never miss an alert.')}
-        {kit.toggle('Keyboard shortcuts', 'globalHotkeys', false, 'Ctrl+Alt+V show/hide VintLens · Ctrl+Alt+D dismiss popup · Ctrl+Alt+M Do not disturb.')}
-        <Hint>While notifications are on, closing the window keeps VintLens running near the clock in the taskbar.</Hint>
+        {kit.toggle('Start ArgusView when Windows starts', 'startWithWindows', true, 'Runs quietly in the background so you never miss an alert.')}
+        {kit.toggle('Keyboard shortcuts', 'globalHotkeys', false, 'Ctrl+Alt+V show/hide ArgusView · Ctrl+Alt+D dismiss popup · Ctrl+Alt+M Do not disturb.')}
+        <Hint>While notifications are on, closing the window keeps ArgusView running near the clock in the taskbar.</Hint>
       </SettingsCard>
       <SettingsCard icon="🗺️" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your Vivint app.">
         {(cams ?? []).filter(c => c.enabled).map(c => (

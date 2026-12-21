@@ -1,5 +1,5 @@
-import { Button, Hint, Toggle } from '../../components/ui'
-import { bool, num, orderCameras, useApp } from '../../state'
+import { Button, Hint, SourceTag, Toggle } from '../../components/ui'
+import { bool, hasMultipleSources, num, orderCameras, useApp } from '../../state'
 import { LayoutCard } from '../Cameras'
 import { SettingRow, SettingsCard, type Kit } from './kit'
 
@@ -8,6 +8,7 @@ export function CamerasSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const layout = num(app.prefs.layout, 'layout', 0)
   const ordered = orderCameras(app.allCameras, app.prefs.layout)
   const shownCount = app.cameras.length
+  const multiSource = hasMultipleSources(app)
   const setLayout = (value: number): void => { void app.setPref('layout', 'layout', value); app.setGridPage(0) }
   return <>
     <SettingsCard icon="🔲" title="Dashboard layout" description="How your cameras are arranged on the main screen.">
@@ -30,7 +31,7 @@ export function CamerasSettings({ kit }: { kit: Kit }): React.JSX.Element {
           <div key={camera.key} className={`manage-row${hidden ? ' muted-row' : ''}`}>
             <div className="manage-info">
               <div className="manage-name">{camera.name}</div>
-              <div className="manage-meta">{hd ? 'HD video' : 'Standard video'}{favorite ? ' · Favorite' : ''}{hidden ? ' · Hidden from dashboard' : ''}</div>
+              <div className="manage-meta">{multiSource && <SourceTag name={camera.sourceName} providerId={camera.providerId} />}{hd ? 'HD video' : 'Standard video'}{favorite ? ' · Favorite' : ''}{hidden ? ' · Hidden from dashboard' : ''}</div>
             </div>
             <div className="manage-actions">
               <Button className="small" title={favorite ? 'Remove from favorites' : 'Add to favorites'} onClick={() => void app.setPref('layout', 'favorite:' + camera.key, !favorite)}>{favorite ? '★' : '☆'}</Button>
@@ -44,7 +45,7 @@ export function CamerasSettings({ kit }: { kit: Kit }): React.JSX.Element {
       </div>
     </SettingsCard>
     <SettingsCard icon="🔄" title="Camera list & Activity">
-      <SettingRow title="Look for new cameras" subtitle="Checks your Vivint account for cameras you’ve added or renamed." value={`${app.allCameras.length} found`}
+      <SettingRow title="Look for new cameras" subtitle="Checks your camera sources for cameras you’ve added or renamed." value={`${app.allCameras.length} found`}
         onClick={() => app.go({ name: 'refresh', from: 'settings' })} />
       <Toggle label="Show pictures in Activity" description="Small previews next to each event. Stored on this computer and cleaned up automatically."
         checked={bool(kit.a, 'activityThumbnails', true)} onChange={v => kit.set('alerts', 'activityThumbnails', v)} />

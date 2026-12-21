@@ -16,7 +16,7 @@ import { detectAiHardware } from './motion/hardware'
 import { hasAccurateModel } from './motion/personDetector'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
-import { SourceCoordinator } from './sources'
+import { SourceManager } from './sources'
 import { openStores } from './store'
 import { AppLockVault, SessionVault, SourceVault } from './vault'
 import { loadWindowBounds, nextPopoutBounds } from './windowBounds'
@@ -128,7 +128,7 @@ app.whenReady().then(async () => {
     } catch { /* shortcut may already be claimed by another app */ }
   }
   let pendingRenewSource: { instanceId: string; label: string } | null = null
-  const sources = new SourceCoordinator(vault, {
+  const sources = new SourceManager(vault, {
     onCamerasLoaded: cameras => {
       appSession.setCameras(cameras)
       send('cameras:updated', cameras.map(cameraView))
@@ -139,11 +139,11 @@ app.whenReady().then(async () => {
     alertsEnabled: () => options.enabled()
   })
   const access = new AccessController(appLock, stores.security, stores.alerts, {
-    loadCameras: force => vault.cameraInventory(force),
-    startAlerts: () => { if (vault.usable()) alerts.start() },
+    loadCameras: force => sources.listAllCameras(force),
+    startAlerts: () => { if (sources.hasAnyEnabledSource()) alerts.start() },
     stopAlerts: () => alerts.stop(),
     alertsEnabled: () => options.enabled(),
-    clearSources: () => { sources.cancelAuth(); sourceVault.clearSync(); vault.invalidateCameraInventory() },
+    clearSources: () => { sources.cancelAuth(); sourceVault.clearSync(); sources.invalidateInventory() },
     clearAlertHistory: () => extras.clear(),
     disableAlerts: () => stores.alerts.set('enabled', false),
     onCamerasLoaded: cameras => appSession.setCameras(cameras),
@@ -237,7 +237,7 @@ app.whenReady().then(async () => {
   }
 
   alerts = new AlertService({
-    vault, options, extras, localEvents, diagnostics: stores.diagnostics, security: stores.security, access, popups, live, media, cacheRoot, icon,
+    vault, sources, options, extras, localEvents, diagnostics: stores.diagnostics, security: stores.security, access, popups, live, media, cacheRoot, icon,
     awake: () => awake,
     transcode: () => stores.app.bool('transcodeVideo', false),
     keepWarmKey: () => (stores.app.bool('keepConnectedBackground', false) ? stores.app.str('keepConnected', '') : ''),
@@ -494,7 +494,7 @@ app.whenReady().then(async () => {
   app.on('window-all-closed', () => { /* stays in the tray while notifications are enabled */ })
 
   createMain(startHidden)
-  if (vault.usable() && options.enabled()) alerts.start()
+  if (appLock.exists() && sources.hasAnyEnabledSource() && options.enabled()) alerts.start()
   applyLoginItem()
   applyGlobalHotkeys()
 }).catch(() => app.exit(1))

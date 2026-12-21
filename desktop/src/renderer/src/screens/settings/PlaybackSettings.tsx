@@ -18,7 +18,7 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
       <SegmentRow title="Cycle through cameras" subtitle="Automatically flips between cameras on the dashboard."
         value={patrol} options={[{ value: 0, label: 'Off' }, { value: 10, label: '10s' }, { value: 20, label: '20s' }, { value: 30, label: '30s' }, { value: 60, label: '60s' }]}
         onChange={v => kit.set('layout', 'patrolSeconds', v)} />
-      <Toggle label="Reopen pop-out windows" description="Brings back any cameras you popped out the next time VintLens opens."
+      <Toggle label="Reopen pop-out windows" description="Brings back any cameras you popped out the next time ArgusView opens."
         checked={bool(app.prefs.app, 'reopenPopouts', false)} onChange={v => kit.set('app', 'reopenPopouts', v)} />
     </SettingsCard>
     <SettingsCard icon="🚀" title="Faster start-up" description="Some cameras, like doorbells, take a few seconds to connect.">
@@ -36,7 +36,7 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
         onChange={v => kit.set('security', 'dvrRetentionMinutes', v)} />
       <Hint>Rewind video is muted and is cleared when you leave the camera, unless you save a clip.</Hint>
     </SettingsCard>
-    <SettingsCard icon="🧰" title="Fix video problems" description="VintLens tests each camera’s HD video and switches to a safer mode on its own if needed.">
+    <SettingsCard icon="🧰" title="Fix video problems" description="ArgusView tests each camera’s HD video and switches to a safer mode on its own if needed.">
       <Toggle label="Compatibility mode for all cameras" description="Try this if video is black, frozen or won’t play. Uses a bit more computer power."
         checked={bool(app.prefs.app, 'transcodeVideo', false)} onChange={v => kit.set('app', 'transcodeVideo', v)} />
       <SettingRow title="Re-test HD video" subtitle="Forget earlier fixes and check every camera’s HD video again." value="Re-test"

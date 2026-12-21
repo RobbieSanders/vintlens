@@ -5,7 +5,7 @@
 // viewers, kept warm briefly after the last viewer leaves, and new viewers start immediately
 // from the cached init segment plus the most recent keyframe group (GOP).
 import { randomUUID } from 'node:crypto'
-import type { Stream } from '../core/vivint'
+import type { Stream } from '../core/provider'
 import { FfmpegProcess, hostOf, isFormatError, markDirect, markLongProbe, onCameraRefused, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
 
 export interface LiveOptions {

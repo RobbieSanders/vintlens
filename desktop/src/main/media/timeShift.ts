@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TimeShiftPlaylist } from '../core/timeShiftPlaylist'
-import type { Stream } from '../core/vivint'
+import type { Stream } from '../core/provider'
 import { FfmpegProcess, hostOf, isFormatError, markDirect, markLongProbe, rtspInput, usesRelay, videoEncoderArgs } from './ffmpeg'
 
 export const MIN_FREE = 256 * 1024 * 1024

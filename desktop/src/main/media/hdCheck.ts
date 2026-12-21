@@ -2,7 +2,7 @@
 // plays in the normal player, needs TV-style playback, or does not work at all. Vivint cameras
 // allow one stream at a time, so a check runs only for a camera that has no open connection,
 // one camera at a time, and stops immediately when that camera is wanted.
-import type { Stream } from '../core/vivint'
+import type { Stream } from '../core/provider'
 import { FfmpegProcess, isFormatError, markLongProbe, rtspInput, type HdStatus } from './ffmpeg'
 import { fragmentStartsWithKeyframe } from './liveStreams'
 

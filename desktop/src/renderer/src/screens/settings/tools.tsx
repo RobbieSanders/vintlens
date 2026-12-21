@@ -104,10 +104,10 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
   return (
     <Dialog title={`Live test · ${props.camera}`} onClose={props.onClose} wide>
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <canvas ref={canvas} className="sample" width={640} height={360} aria-label="What VintLens sees right now, with boxes around anything it recognizes" />
+      <canvas ref={canvas} className="sample" width={640} height={360} aria-label="What ArgusView sees right now, with boxes around anything it recognizes" />
       <div className="test-headline">{headline}</div>
-      <div className="meter" title={ai ? 'How sure VintLens is' : 'How much is moving'}><div style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
-      <Hint>Boxes show what VintLens recognizes. The bar shows how {ai ? 'sure it is' : 'much is moving'}. No alerts are sent while this window is open.</Hint>
+      <div className="meter" title={ai ? 'How sure ArgusView is' : 'How much is moving'}><div style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
+      <Hint>Boxes show what ArgusView recognizes. The bar shows how {ai ? 'sure it is' : 'much is moving'}. No alerts are sent while this window is open.</Hint>
       <button type="button" className="more-toggle" aria-expanded={showTech} onClick={() => setShowTech(v => !v)}>
         <span className="more-caret" aria-hidden="true">›</span>Technical details
       </button>

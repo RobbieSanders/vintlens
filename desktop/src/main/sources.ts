@@ -1,14 +1,23 @@
-// Camera source lifecycle coordinator (Phase 1).
-// Owns adding, verifying (MFA), renewing, listing, and removing encrypted camera sources
-// independently of the local AppLockVault PIN.
+// Multi-camera SourceManager (Phase 2).
+// Owns the CameraProvider registry, aggregates cameras and history across all active sources,
+// and coordinates adding, verifying (MFA), renewing, and removing encrypted camera sources.
 import { SafeError, safe } from './core/errors'
+import { Mutex } from './core/mutex'
+import {
+  makeCameraKey,
+  type Camera,
+  type CameraProvider,
+  type ConnectResult,
+  type SecretStore,
+  type SetupField
+} from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
-import { VivintClient, type Camera } from './core/vivint'
+import { EventStats, VivintClient, type Alert, type AlertBatch, type History, type Overview } from './core/vivint'
 import { cameraView } from './access'
 import type { SessionVault, SourceRecord } from './vault'
 import type { CameraView, SourceAuthResult, SourceSummary } from '../shared/types'
 
-export interface SourceCoordinatorHooks {
+export interface SourceManagerHooks {
   onCamerasLoaded(cameras: Camera[]): void
   onSourcesChanged(sources: SourceSummary[]): void
   startAlerts(): void
@@ -21,19 +30,69 @@ type PendingAuth =
   | { mode: 'renew'; instanceId: string; client: VivintClient }
 
 const EXPIRING_SOON_MS = 3 * 86400000
+const CAMERA_CACHE_MS = 5 * 60000
 
-export class SourceCoordinator {
+/** In-tree Vivint CameraProvider adapter backed by SessionVault. */
+class BuiltInVivintProvider implements CameraProvider {
+  readonly id = 'vivint'
+  readonly name = 'Vivint'
+
+  constructor(private readonly vault: SessionVault) {}
+
+  setupSchema(): SetupField[] {
+    return [
+      { name: 'label', type: 'text', label: 'Source name', placeholder: 'Home Vivint', required: false },
+      { name: 'email', type: 'email', label: 'Vivint email', placeholder: 'you@example.com', required: true },
+      { name: 'password', type: 'password', label: 'Vivint password', required: true, secret: true }
+    ]
+  }
+
+  async connect(): Promise<ConnectResult> {
+    return { status: 'error', message: 'Use vivintLogin/vivintVerify for interactive Vivint MFA setup.' }
+  }
+
+  listCameras(instanceId: string, _secrets: SecretStore): Promise<Camera[]> {
+    return this.vault.vivintCamerasFor(instanceId)
+  }
+
+  async disconnect(instanceId: string): Promise<void> {
+    await this.vault.removeSource(instanceId)
+  }
+}
+
+export class SourceManager {
+  private readonly providers = new Map<string, CameraProvider>()
+  private readonly inventoryLock = new Mutex()
+  private inventory: { session: string; version: string; until: number; cameras: Camera[] } | null = null
   private pending: PendingAuth | null = null
 
   constructor(
     private readonly vault: SessionVault,
-    private readonly hooks: SourceCoordinatorHooks,
+    private readonly hooks: SourceManagerHooks,
     private readonly now: () => number = Date.now
   ) {
+    this.registerProvider(new BuiltInVivintProvider(vault))
     this.vault.onSourceChanged = () => {
+      this.inventory = null
       this.hooks.onSourcesChanged(this.listSummaries())
     }
   }
+
+  // ---- Provider registry ----
+
+  registerProvider(provider: CameraProvider): void {
+    this.providers.set(provider.id, provider)
+  }
+
+  getProvider(providerId: string): CameraProvider | undefined {
+    return this.providers.get(providerId)
+  }
+
+  listProviders(): CameraProvider[] {
+    return [...this.providers.values()]
+  }
+
+  // ---- Source summaries & status ----
 
   summarize(record: SourceRecord): SourceSummary {
     const now = this.now()
@@ -100,20 +159,228 @@ export class SourceCoordinator {
     return this.listSummaries().filter(s => s.enabled && s.status === 'expiring')
   }
 
+  /** True when at least one enabled camera source is configured (any provider). */
+  hasAnyEnabledSource(): boolean {
+    return this.vault.sources.list().some(s => s.enabled)
+  }
+
+  /** Active Vivint source IDs that currently have valid 30-day sessions. */
+  activeVivintSourceIds(): string[] {
+    return this.vault.activeVivintSources().map(s => s.instanceId)
+  }
+
+  // ---- Multi-provider camera aggregation ----
+
+  private versionStamp(): string {
+    return this.vault.sources.list()
+      .filter(s => s.enabled)
+      .map(s => `${s.instanceId}:${s.providerId}:${s.issuedAt ?? 0}:${s.updatedAt}`)
+      .join('|')
+  }
+
+  invalidateInventory(): void {
+    this.inventory = null
+    this.vault.invalidateCameraInventory()
+  }
+
+  /** Cached camera inventory across all providers for fast popup previews & Local AI. */
+  async previewInventory(): Promise<{ cameras: Camera[]; cached: boolean }> {
+    const marker = this.vault.sessionMarker()
+    if (!marker) return { cameras: [], cached: true }
+    const ver = this.versionStamp()
+    const cache = this.inventory
+    if (cache && cache.session === marker && cache.version === ver && this.now() < cache.until) {
+      return { cameras: [...cache.cameras], cached: true }
+    }
+    return { cameras: await this.listAllCameras(false), cached: false }
+  }
+
+  /**
+   * Aggregates cameras across all enabled sources and registered providers.
+   * Individual source errors or expired cloud tokens are isolated per source so healthy
+   * cameras from other sources always load.
+   */
+  listAllCameras(force: boolean): Promise<Camera[]> {
+    return this.inventoryLock.run(async () => {
+      const marker = this.vault.sessionMarker()
+      if (!marker) return []
+      const ver = this.versionStamp()
+      const cache = this.inventory
+      if (!force && cache && cache.session === marker && cache.version === ver && this.now() < cache.until) {
+        return [...cache.cameras]
+      }
+      this.inventory = null
+      const records = this.vault.sources.list().filter(r => r.enabled)
+      if (!records.length) return []
+
+      const combined: Camera[] = []
+      const seenKeys = new Set<string>()
+      for (const rec of records) {
+        const provider = this.providers.get(rec.providerId)
+        if (!provider) continue
+        try {
+          const cams = await provider.listCameras(rec.instanceId, this.vault.sources.secretStore(rec.instanceId), rec.label)
+          for (const c of cams) {
+            if (seenKeys.has(c.key)) continue
+            seenKeys.add(c.key)
+            combined.push(c)
+          }
+        } catch (e) {
+          const msg = e instanceof SafeError ? e.message : `Could not load cameras from ${rec.label}.`
+          const latest = this.vault.sources.get(rec.instanceId)
+          if (latest && latest.metadata.status !== 'expired') {
+            await this.vault.markSourceError(rec.instanceId, msg)
+          }
+        }
+      }
+
+      if (marker !== this.vault.sessionMarker()) throw new SafeError('Session changed. Try again.')
+      this.inventory = {
+        session: marker,
+        version: this.versionStamp(),
+        until: this.now() + CAMERA_CACHE_MS,
+        cameras: [...combined]
+      }
+      return combined
+    })
+  }
+
+  // ---- Multi-source history & alert aggregation ----
+
+  /** Aggregates Vivint event history across all active Vivint sources, tagged with sourceId & namespaced cameraKey. */
+  async fetchAllOverviews(localTime: boolean): Promise<Overview> {
+    const active = this.vault.activeVivintSources()
+    const merged: Overview = { arm: 'Unknown', dvr: false, historyAvailable: false, events: [], stats: new EventStats() }
+    if (!active.length) return merged
+
+    const arms = new Set<string>()
+    const results = await Promise.allSettled(active.map(async rec => {
+      const ov = await this.vault.use(c => c.overview(localTime), rec.instanceId)
+      return { rec, ov }
+    }))
+
+    for (const res of results) {
+      if (res.status !== 'fulfilled') {
+        merged.stats.historyFailures++
+        continue
+      }
+      const { rec, ov } = res.value
+      if (ov.historyAvailable) merged.historyAvailable = true
+      if (ov.dvr) merged.dvr = true
+      if (ov.arm && ov.arm !== 'Unknown') arms.add(ov.arm)
+
+      merged.stats.historyResponses += ov.stats.historyResponses
+      merged.stats.historyFailures += ov.stats.historyFailures
+      merged.stats.received += ov.stats.received
+      merged.stats.recognized += ov.stats.recognized
+      merged.stats.unknown += ov.stats.unknown
+      merged.stats.invalidTime += ov.stats.invalidTime
+      merged.stats.unmatched += ov.stats.unmatched
+      merged.stats.iconFields += ov.stats.iconFields
+      merged.stats.messageFields += ov.stats.messageFields
+      merged.stats.deviceFields += ov.stats.deviceFields
+      merged.stats.contextFields += ov.stats.contextFields
+      merged.stats.knownTypesBeforeTime += ov.stats.knownTypesBeforeTime
+      merged.stats.tooOld += ov.stats.tooOld
+      merged.stats.future += ov.stats.future
+      merged.stats.assumedZone = ov.stats.assumedZone
+      if (ov.stats.latestReceived > merged.stats.latestReceived) merged.stats.latestReceived = ov.stats.latestReceived
+      if (ov.stats.lastEventTime >= merged.stats.lastEventTime && ov.stats.lastKind) {
+        merged.stats.lastEventTime = ov.stats.lastEventTime
+        merged.stats.lastKind = ov.stats.lastKind
+      }
+      if (ov.stats.lastUnknownTime >= merged.stats.lastUnknownTime && ov.stats.lastUnknownCategory) {
+        merged.stats.lastUnknownTime = ov.stats.lastUnknownTime
+        merged.stats.lastUnknownCategory = ov.stats.lastUnknownCategory
+      }
+      for (const [k, v] of ov.stats.formats) merged.stats.formats.set(k, (merged.stats.formats.get(k) ?? 0) + v)
+      for (const [k, v] of ov.stats.recognizedTypes) merged.stats.recognizedTypes.set(k, (merged.stats.recognizedTypes.get(k) ?? 0) + v)
+      for (const [k, v] of ov.stats.unknownCategories) merged.stats.unknownCategories.set(k, (merged.stats.unknownCategories.get(k) ?? 0) + v)
+
+      for (const e of ov.events) {
+        const tagged: History = {
+          ...e,
+          sourceId: rec.instanceId,
+          sourceName: rec.label,
+          cameraKey: makeCameraKey('vivint', rec.instanceId, `${e.panel}:${e.device}`)
+        }
+        merged.events.push(tagged)
+      }
+    }
+
+    merged.events.sort((a, b) => b.time - a.time)
+    if (arms.size === 1) merged.arm = [...arms][0]
+    else if (arms.size > 1) merged.arm = [...arms].join(' / ')
+    return merged
+  }
+
+  /** Polls alerts across all active Vivint sources and namespaces alert keys & cameraArms. */
+  async pollVivintAlerts(localTime: boolean): Promise<AlertBatch> {
+    const active = this.vault.activeVivintSources()
+    const combined: AlertBatch = { cameraArms: new Map<string, string>(), events: [], stats: new EventStats() }
+    if (!active.length) return combined
+
+    const results = await Promise.allSettled(active.map(async rec => {
+      const batch = await this.vault.use(c => c.alerts(localTime), rec.instanceId)
+      return { rec, batch }
+    }))
+
+    let firstError: unknown = null
+    let succeeded = 0
+    for (const res of results) {
+      if (res.status !== 'fulfilled') {
+        if (!firstError) firstError = res.reason
+        combined.stats.historyFailures++
+        continue
+      }
+      succeeded++
+      const { rec, batch } = res.value
+      combined.stats.historyResponses += batch.stats.historyResponses
+      combined.stats.historyFailures += batch.stats.historyFailures
+      combined.stats.received += batch.stats.received
+      combined.stats.recognized += batch.stats.recognized
+      combined.stats.unknown += batch.stats.unknown
+      combined.stats.invalidTime += batch.stats.invalidTime
+      combined.stats.unmatched += batch.stats.unmatched
+      for (const [rawKey, arm] of batch.cameraArms) {
+        combined.cameraArms.set(makeCameraKey('vivint', rec.instanceId, rawKey), arm)
+      }
+      for (const a of batch.events) {
+        const camKey = a.history ? makeCameraKey('vivint', rec.instanceId, `${a.history.panel}:${a.history.device}`) : undefined
+        const taggedHistory: History | null = a.history
+          ? { ...a.history, sourceId: rec.instanceId, sourceName: rec.label, cameraKey: camKey }
+          : null
+        const taggedAlert: Alert = {
+          ...a,
+          key: `vivint:${rec.instanceId}:${a.key}`,
+          sourceId: rec.instanceId,
+          cameraKey: camKey,
+          history: taggedHistory
+        }
+        combined.events.push(taggedAlert)
+      }
+    }
+
+    if (succeeded === 0 && firstError) throw firstError
+    return combined
+  }
+
+  // ---- Interactive Vivint auth (add / verify / renew / remove) ----
+
   cancelAuth(): void {
     this.pending?.client.clear()
     this.pending = null
   }
 
   private async completeVivintAdd(client: VivintClient, label: string): Promise<SourceAuthResult> {
-    // Verify the account actually returns usable local streams before saving.
     await client.cameras()
     const saved = await this.vault.saveVivintSource(client, label)
     client.clear()
     if (this.pending?.client === client) this.pending = null
-    const cameras = await this.vault.cameraInventory(true)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
     this.hooks.onCamerasLoaded(cameras)
-    if (this.hooks.alertsEnabled() && this.vault.usable()) this.hooks.startAlerts()
+    if (this.hooks.alertsEnabled() && this.hasAnyEnabledSource()) this.hooks.startAlerts()
     return {
       status: 'connected',
       source: this.summarize(saved),
@@ -125,9 +392,10 @@ export class SourceCoordinator {
     const saved = await this.vault.renewVivintSource(instanceId, client)
     client.clear()
     if (this.pending?.client === client) this.pending = null
-    const cameras = await this.vault.cameraInventory(true)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
     this.hooks.onCamerasLoaded(cameras)
-    if (this.hooks.alertsEnabled() && this.vault.usable()) this.hooks.startAlerts()
+    if (this.hooks.alertsEnabled() && this.hasAnyEnabledSource()) this.hooks.startAlerts()
     return {
       status: 'connected',
       source: this.summarize(saved),
@@ -206,12 +474,19 @@ export class SourceCoordinator {
 
   async remove(instanceId: string): Promise<{ sources: SourceSummary[]; cameras: CameraView[] }> {
     if (this.pending?.mode === 'renew' && this.pending.instanceId === instanceId) this.cancelAuth()
-    const removed = await this.vault.removeSource(instanceId)
-    if (!removed) throw new SafeError('Camera source not found.')
-    const cameras = await this.vault.cameraInventory(true)
+    const rec = this.vault.sources.get(instanceId)
+    if (!rec) throw new SafeError('Camera source not found.')
+    const provider = this.providers.get(rec.providerId)
+    if (provider) await provider.disconnect(instanceId).catch(() => {})
+    await this.vault.removeSource(instanceId)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
     this.hooks.onCamerasLoaded(cameras)
-    if (!this.vault.usable()) this.hooks.stopAlerts()
+    if (!this.hasAnyEnabledSource()) this.hooks.stopAlerts()
     const sources = this.listSummaries()
     return { sources, cameras: cameras.map(cameraView) }
   }
 }
+
+export { SourceManager as SourceCoordinator }
+export type { SourceManagerHooks as SourceCoordinatorHooks }

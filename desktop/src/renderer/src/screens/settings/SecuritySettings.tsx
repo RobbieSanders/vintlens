@@ -12,14 +12,14 @@ export function SecuritySettings({ kit }: { kit: Kit }): React.JSX.Element {
   const modeLabel = MODE_LABELS[MODES.indexOf(mode)] ?? MODE_LABELS[1]
   return <>
     <SettingsCard icon="🔑" title="Your PIN" description="Your PIN keeps other people who use this computer from seeing your cameras.">
-      <SettingRow title="Ask for my PIN" subtitle={mode === 'strict' ? 'Every time you open VintLens.' : mode === 'convenience' ? 'Cameras open without a PIN; Settings still need it.' : `Once every ${hoursLabel}.`} value={modeLabel}
+      <SettingRow title="Ask for my PIN" subtitle={mode === 'strict' ? 'Every time you open ArgusView.' : mode === 'convenience' ? 'Cameras open without a PIN; Settings still need it.' : `Once every ${hoursLabel}.`} value={modeLabel}
         onClick={() => kit.ask({
-          title: 'When should VintLens ask for your PIN?',
+          title: 'When should ArgusView ask for your PIN?',
           options: MODE_LABELS,
           details: [
             'Open your cameras without a PIN. Settings are still protected.',
-            'Enter your PIN once, and VintLens remembers it for a while. Recommended.',
-            'Most private. Asks each time you open VintLens.'
+            'Enter your PIN once, and ArgusView remembers it for a while. Recommended.',
+            'Most private. Asks each time you open ArgusView.'
           ],
           selected: modeLabel,
           apply: (_v, i) => kit.set('security', 'mode', MODES[i])
@@ -28,7 +28,7 @@ export function SecuritySettings({ kit }: { kit: Kit }): React.JSX.Element {
         <SettingRow title="Remember my PIN for" value={hoursLabel}
           onClick={() => {
             const values = [1, 12, 24, 168, 720], labels = ['1 hour', '12 hours', '1 day', '7 days', '30 days']
-            kit.ask({ title: 'How long should VintLens remember your PIN?', options: labels, selected: labels[values.indexOf(hours)], apply: (_v, i) => kit.set('security', 'hours', values[i]) })
+            kit.ask({ title: 'How long should ArgusView remember your PIN?', options: labels, selected: labels[values.indexOf(hours)], apply: (_v, i) => kit.set('security', 'hours', values[i]) })
           }} />
       )}
       {kit.toggleSecurity('Open alerts without a PIN', 'notification', true, 'Lets you view a camera straight from an alert popup.')}

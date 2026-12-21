@@ -63,9 +63,13 @@ export interface Camera { name: string; key: string; streams: Stream[] }
 export interface History {
   kind: string; camera: string; time: number; panel: string; device: string; clip: string; thumbnail: string
   storageProvider: string; clipAuth: string; hdAuth: string; historyId: string
+  sourceId?: string; sourceName?: string; cameraKey?: string
 }
 
-export interface Alert { key: string; camera: string; kind: string; arm: string; time: number; history: History | null }
+export interface Alert {
+  key: string; camera: string; kind: string; arm: string; time: number; history: History | null
+  cameraKey?: string; sourceId?: string
+}
 
 export class EventStats {
   received = 0; recognized = 0; unknown = 0; invalidTime = 0; unmatched = 0; historyResponses = 0; historyFailures = 0

@@ -44,7 +44,7 @@ export class RealtimeSubscriber {
   private pending: AbortController | null = null
   private wake: (() => void) | null = null
 
-  constructor(private readonly vault: SessionVault, private readonly listener: RealtimeListener) {}
+  constructor(private readonly vault: SessionVault, private readonly listener: RealtimeListener, readonly instanceId?: string) {}
 
   start(): void { void this.run() }
 
@@ -71,7 +71,7 @@ export class RealtimeSubscriber {
         this.status('Discovering account subscription')
         const marker = this.vault.sessionMarker()
         if (!marker) { this.status('Session unavailable; history fallback'); await this.sleep(30000); continue }
-        const config = await this.vault.use(c => c.realtimeConfig())
+        const config = await this.vault.use(c => c.realtimeConfig(), this.instanceId)
         if (!this.liveSession(marker)) break
         let cursor = '0', region = 0
         while (this.liveSession(marker)) {

@@ -10,9 +10,9 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { SafeError } from './core/errors'
 import { Mutex } from './core/mutex'
-import type { SecretStore } from './core/provider'
+import { defaultCapabilities, makeCameraKey, type Camera, type SecretStore } from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
-import { VivintClient, type Camera } from './core/vivint'
+import { VivintClient, type Camera as RawVivintCamera } from './core/vivint'
 
 const derive = promisify(pbkdf2)
 const CAMERA_CACHE_MS = 5 * 60000
@@ -397,6 +397,42 @@ export class SessionVault {
     return this.vivintSources().filter(r => this.isRecordValid(r))
   }
 
+  /** All enabled Vivint source records whose 30-day session is currently valid. */
+  activeVivintSources(): SourceRecord[] {
+    return this.activeVivintRecords()
+  }
+
+  private toProviderCamera(record: SourceRecord, raw: RawVivintCamera): Camera {
+    return {
+      key: makeCameraKey('vivint', record.instanceId, raw.key),
+      sourceId: record.instanceId,
+      sourceName: record.label,
+      providerId: 'vivint',
+      name: raw.name,
+      streams: raw.streams.map(s => ({ ...s, transport: 'rtsp' as const })),
+      capabilities: defaultCapabilities({ cloudHistory: true, pushEvents: true })
+    }
+  }
+
+  /** Fetches namespaced ProviderCameras for a single Vivint source record. */
+  async vivintCamerasFor(instanceId: string): Promise<Camera[]> {
+    const rec = this.sources.get(instanceId)
+    if (!rec || rec.providerId !== 'vivint' || !rec.enabled) return []
+    if (!this.isRecordValid(rec)) {
+      if (rec.secrets.refresh || rec.metadata.status !== 'expired') {
+        await this.markSourceExpired(rec.instanceId, '30-day Vivint session expired. Renew to reconnect.')
+      }
+      return []
+    }
+    const rawCameras = await this.use(client => client.cameras(), rec.instanceId)
+    const fresh = this.sources.get(rec.instanceId)
+    if (fresh && (fresh.metadata.status !== 'connected' || fresh.metadata.error)) {
+      await this.sources.update(rec.instanceId, r => { r.metadata.status = 'connected'; r.metadata.error = '' })
+      this.onSourceChanged?.()
+    }
+    return rawCameras.map(c => this.toProviderCamera(rec, c))
+  }
+
   private sourceVersion(): string {
     return this.vivintSources().map(s => `${s.instanceId}:${s.issuedAt ?? 0}:${s.updatedAt}`).join('|')
   }
@@ -548,8 +584,9 @@ export class SessionVault {
           continue
         }
         try {
-          const cams = await this.useRecordUnlocked(rec.instanceId, client => client.cameras())
-          for (const c of cams) {
+          const rawCams = await this.useRecordUnlocked(rec.instanceId, client => client.cameras())
+          for (const raw of rawCams) {
+            const c = this.toProviderCamera(rec, raw)
             if (seenKeys.has(c.key)) continue
             seenKeys.add(c.key)
             combined.push(c)

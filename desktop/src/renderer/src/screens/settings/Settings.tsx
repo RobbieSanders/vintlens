@@ -19,7 +19,7 @@ const CATEGORIES = [
   { id: 'Sources', label: 'Camera sources', icon: '📡', subtitle: 'Connect, renew and remove the accounts and streams your cameras come from.' },
   { id: 'Cameras', label: 'Cameras', icon: '📷', subtitle: 'Choose your dashboard layout, favorite cameras and which cameras to show.' },
   { id: 'Playback', label: 'Video & playback', icon: '▶️', subtitle: 'How live video plays, instant rewind, and fixes for choppy video.' },
-  { id: 'Security', label: 'Privacy & PIN', icon: '🔒', subtitle: 'When VintLens asks for your PIN and how your cameras stay private.' },
+  { id: 'Security', label: 'Privacy & PIN', icon: '🔒', subtitle: 'When ArgusView asks for your PIN and how your cameras stay private.' },
   { id: 'Notifications', label: 'Notifications', icon: '🔔', subtitle: 'Choose what alerts you, when it alerts you, and quiet times.' },
   { id: 'AI camera settings', label: 'Smart detection', icon: '✨', subtitle: 'Spots people, vehicles and animals right on this computer — fewer false alarms, nothing sent to the cloud.' },
   { id: 'Popups', label: 'Alert popups', icon: '🪟', subtitle: 'Where alert windows appear, how big they are and how long they stay.' },

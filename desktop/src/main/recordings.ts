@@ -22,7 +22,7 @@ export async function link(vault: SessionVault, event: History, allowed: Allowed
     try {
       const began = performance.now()
       status(attempt === 0 ? 'Connecting to recording…' : 'Retrying connection…')
-      const url = await vault.use(c => c.resolveHistoryClip(event, timing))
+      const url = await vault.use(c => c.resolveHistoryClip(event, timing), event.sourceId)
       timing(`Link total (including session queue): ${Math.round(performance.now() - began)} ms`)
       if (!allowed() || session !== vault.sessionMarker()) throw new Error('Playback canceled')
       return url
@@ -44,7 +44,7 @@ export async function load(vault: SessionVault, event: History, directory: strin
     try {
       const start = performance.now()
       status(attempt === 0 ? 'Requesting authorized recording…' : 'Retrying recording (2 of 2)…')
-      const url = await vault.use(c => c.resolveHistoryClip(event, timing))
+      const url = await vault.use(c => c.resolveHistoryClip(event, timing), event.sourceId)
       const linked = performance.now()
       timing(`Link total (including session queue): ${Math.round(linked - start)} ms`)
       if (!valid()) throw new Error('Playback canceled')

@@ -22,7 +22,7 @@ export function SafeReportButton(): React.JSX.Element {
       setBusy(true)
       api.safeReport(rendererInfo()).then(text => { setReport(text); app.setStatus('Safe report copied to the clipboard.') }, e => app.setStatus(message(e))).finally(() => setBusy(false))
     }}>{busy ? 'Preparing report…' : '📋 Copy problem report'}</Button>
-    <Hint>Copies details about VintLens and your settings so you can paste them to the developer. Camera names are replaced with numbers, and passwords, sign-in info and addresses are never included.</Hint>
+    <Hint>Copies details about ArgusView and your settings so you can paste them to the developer. Camera names are replaced with numbers, and passwords, sign-in info and addresses are never included.</Hint>
     {report !== null && <Dialog title="Problem report (copied — just paste it)" onClose={() => setReport(null)} wide><pre>{report}</pre></Dialog>}
   </>
 }

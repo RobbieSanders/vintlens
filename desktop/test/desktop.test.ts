@@ -305,9 +305,18 @@ describe('stream selection & HD hiding with Opus streams', () => {
     expect(selectStream(streams, false)?.address).toBe('rtsp://10.0.0.2/sd,audio=opus')
     const primaryHd = selectStream(streams, true)!
     expect(primaryHd.address).toBe('rtsp://10.0.0.2/hd,audio=opus')
-    expect(cameraView({ name: 'Doorbell', key: '1:10', streams }).qualities).toEqual(['SD', 'HD'])
+    const baseCam = {
+      name: 'Doorbell',
+      key: 'vivint:home:1:10',
+      sourceId: 'home',
+      sourceName: 'Home Vivint',
+      providerId: 'vivint',
+      capabilities: { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: true, pushEvents: true },
+      streams
+    }
+    expect(cameraView(baseCam).qualities).toEqual(['SD', 'HD'])
     setHdStatus(primaryHd, 'unavailable')
-    expect(cameraView({ name: 'Doorbell', key: '1:10', streams }).qualities).toEqual(['SD'])
+    expect(cameraView(baseCam).qualities).toEqual(['SD'])
   })
 })
 

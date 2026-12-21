@@ -178,7 +178,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
       <Hint>
         {zone.mode === 'full'
-          ? 'VintLens is watching the entire picture. To focus on your porch or driveway, pick “Only watch areas I draw”. To skip a busy street, swaying trees or a TV, pick “Ignore areas I draw”.'
+          ? 'ArgusView is watching the entire picture. To focus on your porch or driveway, pick “Only watch areas I draw”. To skip a busy street, swaying trees or a TV, pick “Ignore areas I draw”.'
           : zone.mode === 'include'
             ? 'Click and drag on the picture to draw up to 6 green boxes. You’ll only get alerts for things inside them. Drag a box to move it, or pull a corner to resize.'
             : 'Click and drag on the picture to draw up to 6 red boxes. Anything inside them will be ignored. Drag a box to move it, or pull a corner to resize.'}

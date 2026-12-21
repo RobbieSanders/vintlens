@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
-import { Button, ChoiceDialog, Heading, Section, Spinner } from '../components/ui'
+import { Button, ChoiceDialog, Heading, Section, SourceTag, Spinner } from '../components/ui'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
-import { bool, eventTime, num, orderCameras, useApp } from '../state'
+import { bool, eventTime, hasMultipleSources, num, orderCameras, useApp } from '../state'
 import type { CameraView, HistoryView, LocalAiEvent, SourceStatus } from '../../../shared/types'
 
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
-  alertKind?: string; snoozedUntil?: number; isSpotlightMain?: boolean; canSpotlight?: boolean; onSpotlight?: () => void;
+  showSource?: boolean; alertKind?: string; snoozedUntil?: number; isSpotlightMain?: boolean; canSpotlight?: boolean; onSpotlight?: () => void;
   onToggleAudio: () => void; onSnapshot: (source: HTMLVideoElement | HTMLCanvasElement | null) => void;
   onPopout: () => void; onOpen: (fullscreen: boolean) => void;
   onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void
@@ -33,7 +33,7 @@ function Tile(props: {
   useEffect(() => () => { if (clickTimer.current) window.clearTimeout(clickTimer.current) }, [])
   const stop = (e: React.MouseEvent): void => { e.stopPropagation() }
   return (
-    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera`}
+    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}`}
       title="Click to open · double-click for full screen · right-click for more"
       onClick={click} onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
       onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
@@ -54,7 +54,7 @@ function Tile(props: {
           {props.canSpotlight && !props.isSpotlightMain && (
             <button type="button" className="tile-btn" title="Move to Spotlight" onClick={props.onSpotlight}>⤢</button>
           )}
-          <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}>{props.audioOn ? '🔊' : '🔇'}</button>
+          {props.camera.capabilities.audio && <button type="button" className={`tile-btn${props.audioOn ? ' on' : ''}`} title={props.audioOn ? 'Mute tile audio' : 'Listen to this camera'} onClick={props.onToggleAudio}>{props.audioOn ? '🔊' : '🔇'}</button>}
           <button type="button" className="tile-btn" title="Save snapshot" onClick={() => props.onSnapshot(source())}>📷</button>
           <button type="button" className="tile-btn" title="Pop out (always on top)" onClick={props.onPopout}>⧉</button>
           <button type="button" className="tile-btn" title="Open full screen" onClick={() => props.onOpen(true)}>⛶</button>
@@ -64,6 +64,7 @@ function Tile(props: {
         <span className={`live-dot${live ? ' on' : ''}`} aria-hidden="true" />
         <span className="tile-label">{favorite ? '★  ' : ''}{props.camera.name}</span>
         {props.audioOn && <span className="tile-badge">Audio</span>}
+        {props.showSource && <SourceTag name={props.camera.sourceName} providerId={props.camera.providerId} />}
       </div>
     </div>
   )
@@ -129,9 +130,9 @@ export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Elemen
     <div className={props.global ? 'app-update-bar' : undefined}>
       <div className="banner update" role="status">
         <span className="banner-title">
-          {u.state === 'available' ? `★  New update available: VintLens ${u.version}`
-            : u.state === 'downloading' ? `⬇  Downloading VintLens ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}…`
-            : `★  VintLens ${u.version} is ready to install!`}
+          {u.state === 'available' ? `★  New update available: ArgusView ${u.version}`
+            : u.state === 'downloading' ? `⬇  Downloading ArgusView ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}…`
+            : `★  ArgusView ${u.version} is ready to install!`}
         </span>
         <div className="banner-actions">
           {u.state === 'available' && <Button className="update-btn" onClick={() => void api.downloadUpdate()}>Download update</Button>}
@@ -167,6 +168,7 @@ export function Grid(): React.JSX.Element {
   const savedSpot = typeof app.prefs.layout.spotlightCamera === 'string' ? app.prefs.layout.spotlightCamera : ''
   const camSnoozeFor = (key: string): number => { const u = num(app.prefs.alerts, 'snoozeCam:' + key, 0); return u > Date.now() ? u : 0 }
   const snoozedCams = cameras.filter(c => camSnoozeFor(c.key) > 0)
+  const multiSource = hasMultipleSources(app)
 
   useEffect(() => { if (page !== app.gridPage) app.setGridPage(page) }, [page, app])
   useEffect(() => {
@@ -249,10 +251,10 @@ export function Grid(): React.JSX.Element {
   }
   const feedItems = feedOpen ? (() => {
     const vivint = (overview?.events ?? []).filter(e => !e.system).slice(0, 12).map(e => ({
-      id: 'v:' + e.id, time: e.time, camera: e.camera, kind: e.kind, source: 'Vivint' as const, confidence: 0, vivint: e as HistoryView | null, local: null as LocalAiEvent | null
+      id: 'v:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: e.sourceName ?? '', source: 'Vivint' as const, confidence: 0, vivint: e as HistoryView | null, local: null as LocalAiEvent | null
     }))
     const local = feedLocal.slice(0, 12).map(e => ({
-      id: 'l:' + e.id, time: e.time, camera: e.camera, kind: e.kind, source: 'Local AI' as const, confidence: e.confidence, vivint: null as HistoryView | null, local: e as LocalAiEvent | null
+      id: 'l:' + e.id, time: e.time, camera: e.camera, kind: e.kind, sourceName: app.allCameras.find(c => c.key === e.cameraKey)?.sourceName ?? '', source: 'Local AI' as const, confidence: e.confidence, vivint: null as HistoryView | null, local: e as LocalAiEvent | null
     }))
     return [...local, ...vivint].sort((a, b) => b.time - a.time).slice(0, 12)
   })() : []
@@ -263,7 +265,7 @@ export function Grid(): React.JSX.Element {
 
   return (
     <div className="page">
-      <Heading title="VintLens" status={app.status || status} />
+      <Heading title="ArgusView" status={app.status || status} />
       <RenewBanner />
       {snoozed && (
         <div className="banner info" role="status">
@@ -332,7 +334,7 @@ export function Grid(): React.JSX.Element {
           <div className={`grid ${gridClass}`} key={`${page}:${gridClass}:${visible.length}`}>
             {visible.map((camera, local) => (
               <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
-                audioOn={audioKey === camera.key}
+                audioOn={audioKey === camera.key && camera.capabilities.audio} showSource={multiSource}
                 alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
                 snoozedUntil={camSnoozeFor(camera.key)}
                 isSpotlightMain={isSpotlight && local === 0}
@@ -367,7 +369,7 @@ export function Grid(): React.JSX.Element {
                       <span className="alert-feed-kind">{item.kind}{item.confidence > 0 ? ` · ${item.confidence}%` : ''}</span>
                       <span className={`alert-feed-src${item.source === 'Local AI' ? ' local' : ''}`}>{item.source}</span>
                     </div>
-                    <div className="alert-feed-sub">{item.camera} · {eventTime(item.time)}</div>
+                    <div className="alert-feed-sub">{item.camera} · {eventTime(item.time)}{multiSource && item.sourceName && <SourceTag name={item.sourceName} />}</div>
                   </button>
                 ))}
               </div>
@@ -407,6 +409,7 @@ export function Grid(): React.JSX.Element {
 
 export function List(): React.JSX.Element {
   const app = useApp()
+  const multiSource = hasMultipleSources(app)
   return (
     <div className="page">
       <Heading title="All cameras" status={app.status || `${app.allCameras.length} cameras · Select a camera to view live`} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }), onMouseEnter: app.prewarmDashboard }} />
@@ -420,14 +423,14 @@ export function List(): React.JSX.Element {
           const hidden = bool(app.prefs.layout, 'hidden:' + c.key, false)
           const favorite = bool(app.prefs.layout, 'favorite:' + c.key, false)
           return (
-            <div key={c.key} className="card" tabIndex={0} role="button" aria-label={`${c.name} camera. View live.`}
+            <div key={c.key} className="card" tabIndex={0} role="button" aria-label={`${c.name} camera${multiSource ? ` from ${c.sourceName}` : ''}. View live.`}
               onMouseEnter={() => void api.prewarm(c.key, false, app.transcode)}
               onClick={() => { void app.setPref('layout', 'lastCamera', c.key); app.setSelected(c.key); app.showSingle(c, app.preferredHd(c), 'list') }}
               onKeyDown={e => { if (e.key === 'Enter') app.showSingle(c, app.preferredHd(c), 'list') }}>
               <img className="icon glass" src={markIcon} alt="" />
               <div style={{ minWidth: 0 }}>
                 <div className="title">{favorite ? '★  ' : ''}{c.name}</div>
-                <div className="sub">{hidden ? 'Hidden from dashboard · View live' : 'View live'}</div>
+                <div className="sub">{multiSource && <SourceTag name={c.sourceName} providerId={c.providerId} />}{hidden ? 'Hidden from dashboard · View live' : 'View live'}</div>
               </div>
               <span className="chev">›</span>
             </div>
@@ -474,6 +477,7 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
   const isFav = (c: CameraView): boolean => bool(layout, 'favorite:' + c.key, false)
   const favorites = ordered.filter(isFav)
   const others = ordered.filter(c => !isFav(c))
+  const multiSource = hasMultipleSources(app)
 
   const saveGroupOrder = async (group: CameraView[], isFavoritesGroup: boolean): Promise<void> => {
     const merged = isFavoritesGroup ? [...group, ...others] : [...favorites, ...group]
@@ -515,7 +519,7 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
             <span className="manage-num">{offset + i + 1}</span>
             <div className="manage-info">
               <div className="manage-name">{camera.name}</div>
-              <div className="manage-meta">{hidden ? 'Hidden from dashboard (still in All cameras)' : favorite ? 'Pinned to top of dashboard' : 'Shown on dashboard'}</div>
+              <div className="manage-meta">{multiSource && <SourceTag name={camera.sourceName} providerId={camera.providerId} />}{hidden ? 'Hidden from dashboard (still in All cameras)' : favorite ? 'Pinned to top of dashboard' : 'Shown on dashboard'}</div>
             </div>
             <div className="manage-actions">
               <Button className="small" onClick={() => void app.setPref('layout', 'favorite:' + camera.key, !favorite)} title={favorite ? 'Remove from favorites' : 'Pin as favorite'}>{favorite ? '★ Favorite' : '☆ Favorite'}</Button>
@@ -572,7 +576,7 @@ export function Refresh(props: { from?: 'settings' }): React.JSX.Element {
   }, [attempt]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="page">
-      <Heading title="Refreshing cameras" status={error || 'Checking your Vivint account for new cameras…'} back={{ label: 'Cancel', onClick: leave }} />
+      <Heading title="Refreshing cameras" status={error || 'Checking your camera sources for new cameras…'} back={{ label: 'Cancel', onClick: leave }} />
       {!error && <div style={{ display: 'flex', justifyContent: 'center', padding: 30 }}><Spinner /></div>}
       <div className="stack" style={{ maxWidth: 420 }}>
         {error && <Button primary onClick={() => setAttempt(a => a + 1)}>Try again</Button>}

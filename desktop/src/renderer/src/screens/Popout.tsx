@@ -24,7 +24,7 @@ export function Popout(): React.JSX.Element {
     api.popoutCamera().then(info => {
       if (!info) { window.close(); return }
       setCamera(info.camera); setHd(info.hd && info.camera.qualities.includes('HD'))
-      document.title = `${info.camera.name} · VintLens`
+      document.title = `${info.camera.name} · ArgusView`
     }, () => window.close())
     api.prefs().then(p => setTranscode(bool(p.app, 'transcodeVideo', false)), () => {})
     // Activity in the pop-out keeps the PIN idle timer alive.

@@ -5,8 +5,9 @@ import { cpus, freemem, totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { AlertPreferences } from '../alertPrefs'
 import * as AlertLogic from '../core/alertLogic'
+import { selectStream, type Camera, type Stream } from '../core/provider'
 import * as SecurityPolicy from '../core/securityPolicy'
-import { selectStream, type Alert, type Camera, type Stream } from '../core/vivint'
+import type { Alert } from '../core/vivint'
 import type { AiHardwareProfile, CameraAiStatus } from '../../shared/types'
 import { FfmpegProcess, hdStatus, needsConversion, rtspInput } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
@@ -22,6 +23,8 @@ export const HEIGHT = FRAME_HEIGHT
 
 export interface MotionContext {
   vault: SessionVault
+  /** Multi-provider camera lookup (falls back to vault.cameraInventory when omitted). */
+  listCameras?(): Promise<Camera[]>
   options: AlertPreferences
   diagnostics: Store
   cacheRoot: string
@@ -274,9 +277,11 @@ export class LocalMotionMonitor {
     const usingLive = wantLive && !this.liveFallback
     if (!personMode && this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     const arm = arms.get(key)
-    const effectiveArm = arm ?? (alwaysAlert ? 'Disarmed' : undefined)
-    const eligibleArm = effectiveArm !== undefined && (alwaysAlert || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
-      && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, alwaysAlert || this.options.get('stay', true), alwaysAlert || this.options.get('away', true), alwaysAlert || this.options.get('disarmed', false), false, false, true, true)
+    const panelLess = !key.startsWith('vivint:') && !/^[0-9]+:/.test(key)
+    const bypassAlarmMode = alwaysAlert || panelLess
+    const effectiveArm = arm ?? (bypassAlarmMode ? 'Disarmed' : undefined)
+    const eligibleArm = effectiveArm !== undefined && (bypassAlarmMode || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
+      && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, bypassAlarmMode || this.options.get('stay', true), bypassAlarmMode || this.options.get('away', true), bypassAlarmMode || this.options.get('disarmed', false), false, false, true, true)
     const suppression = this.options.get('dnd', false) ? 'Do not disturb enabled' : this.options.snoozedNow() ? 'Alerts snoozed' : this.options.cameraSnoozedNow(key) ? 'Camera snoozed' : this.options.quietNow() ? 'Quiet hours'
       : this.options.cameraOutsideSchedule(key) ? 'Outside camera active schedule'
       : !eligibleArm ? (arm === undefined ? 'Alarm mode not yet available' : 'Notifications disabled or stale for ' + arm) : ''
@@ -295,8 +300,10 @@ export class LocalMotionMonitor {
     if (!this.recorder) {
       if (now < this.retryAt) { this.report(`Retrying camera in ${Math.ceil((this.retryAt - now) / 1000)}s`); return null }
       try {
-        this.camera = (await this.ctx.vault.cameraInventory(false)).find(c => c.key === key) ?? null
+        const inventory = this.ctx.listCameras ? await this.ctx.listCameras() : await this.ctx.vault.cameraInventory(false)
+        this.camera = inventory.find(c => c.key === key) ?? null
         if (!this.camera || !this.current(marker, key)) { this.pause('Selected camera unavailable or session changed'); this.retryAt = now + 15000; return null }
+        if (!this.camera.capabilities.localAiSupported) { this.pause('Camera does not support 24/7 local AI'); return null }
         if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), this.camera.name)) { this.pause('Camera notifications disabled'); return null }
         const stream = this.selectStream(this.camera, quality)
         if (!stream) { this.pause('No compatible stream for selected camera'); this.retryAt = now + 30000; return null }

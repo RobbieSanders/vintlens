@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, ConfirmDialog, Hint, Toggle } from '../../components/ui'
-import { bool, minuteLabel, num, orderCameras, str, useApp } from '../../state'
+import { Button, ConfirmDialog, Hint, SourceTag, Toggle } from '../../components/ui'
+import { bool, hasMultipleSources, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
 import type { AiHardwareProfile, CameraAiStatus, PrefValue } from '../../../../shared/types'
 import { MoreOptions, SegmentRow, SettingRow, SettingsCard, Subhead, previewLabel, previewMode, type Kit } from './kit'
@@ -59,7 +59,11 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     return () => { active = false; window.clearInterval(t) }
   }, [])
 
-  const ordered = orderCameras(app.allCameras, app.prefs.layout)
+  // Only cameras that can stream around the clock can run 24/7 smart detection.
+  const allOrdered = orderCameras(app.allCameras, app.prefs.layout)
+  const ordered = allOrdered.filter(c => c.capabilities.localAiSupported)
+  const unsupported = allOrdered.filter(c => !c.capabilities.localAiSupported)
+  const multiSource = hasMultipleSources(app)
   const selectedCameras = ordered.filter(c => selectedKeys.includes(c.key))
   const currentCam = ordered.find(c => c.key === activeKey) ?? selectedCameras[0] ?? ordered[0] ?? null
   const enabled = bool(a, 'localDetectionEnabled', true)
@@ -183,7 +187,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
   return <>
     <SettingsCard tone="hero" icon="✨" title={enabled ? 'Smart detection is on' : 'Smart detection is off'}
-      description="VintLens watches your cameras right here on this computer and can tell people, vehicles and animals apart from shadows, bugs and swaying trees. Nothing is uploaded anywhere.">
+      description="ArgusView watches your cameras right here on this computer and can tell people, vehicles and animals apart from shadows, bugs and swaying trees. Nothing is uploaded anywhere.">
       <Toggle label="Use smart detection" checked={enabled} onChange={v => kit.set('alerts', 'localDetectionEnabled', v)}
         description={enabled ? 'On — you’ll get fast alerts for the cameras you choose below.' : 'Off — you’ll only get the alerts the Vivint app sends.'} />
       {enabled && (
@@ -193,7 +197,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <span className="status-chip">📷 {watching} of {ordered.length} camera{ordered.length === 1 ? '' : 's'} watched</span>
         </div>
       )}
-      <Hint>These settings only affect VintLens. They don’t change anything in your Vivint app.</Hint>
+      <Hint>These settings only affect ArgusView. They don’t change anything in your Vivint app.</Hint>
     </SettingsCard>
 
     {enabled && (
@@ -211,7 +215,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
                   {cam.name}
                   {badge && <span className={`ai-status-pill ${badge.tone}`} title={badge.detail || undefined}>{badge.text}</span>}
                 </div>
-                <div className="manage-meta">{active ? cameraSummary(cam.key) : 'Not watched · you’ll still get Vivint’s own alerts'}</div>
+                <div className="manage-meta">{multiSource && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}{active ? cameraSummary(cam.key) : 'Not watched · you’ll still get Vivint’s own alerts'}</div>
               </div>
               <div className="manage-actions" onClick={e => e.stopPropagation()}>
                 {snoozed && <Button className="small" onClick={() => { void api.snoozeCamera(cam.key, 0).then(app.setPrefs) }}>Unsnooze</Button>}
@@ -222,7 +226,16 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             </div>
           )
         })}
-        {!ordered.length && <Hint>No cameras yet. Use Settings › Cameras › Refresh camera list.</Hint>}
+        {!ordered.length && !unsupported.length && <Hint>No cameras yet. Use Settings › Cameras › Refresh camera list.</Hint>}
+        {unsupported.length > 0 && (
+          <div className="capability-hint" role="note">
+            <span aria-hidden="true">🔋</span>
+            <span>
+              <b>{unsupported.length === 1 ? unsupported[0].name : `${unsupported.length} cameras`}</b>
+              {unsupported.length === 1 ? ' isn’t' : ' aren’t'} listed because battery and on-demand cameras only wake up when something happens, so they can’t run smart detection around the clock. You’ll still get {unsupported.length === 1 ? 'its' : 'their'} own motion alerts.
+            </span>
+          </div>
+        )}
       </SettingsCard>
     )}
 
@@ -330,7 +343,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     )}
 
     {enabled && (
-      <SettingsCard icon="⚡" title="Speed & accuracy" description="VintLens picks what works best for your computer. Most people should leave these on Automatic.">
+      <SettingsCard icon="⚡" title="Speed & accuracy" description="ArgusView picks what works best for your computer. Most people should leave these on Automatic.">
         {hardware && (
           <div className="hw-profile-box">
             <div className="hw-profile-title">🖥️ Your computer: {hardware.summary}</div>
@@ -362,8 +375,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             details: [
               hardware?.hasCapableGpu
                 ? `Uses your ${hardware.gpuName} so detection is faster and your computer stays responsive.`
-                : 'No suitable graphics card was found, so VintLens uses your processor.',
-              'Always try the graphics card. If it doesn’t work, VintLens switches back to the processor by itself.',
+                : 'No suitable graphics card was found, so ArgusView uses your processor.',
+              'Always try the graphics card. If it doesn’t work, ArgusView switches back to the processor by itself.',
               'Only use the processor. Pick this if you notice problems in games or other apps.'
             ],
             selected: gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : 'Automatic (recommended)',
@@ -413,7 +426,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <SegmentRow title="Space to use" subtitle="The oldest clips are deleted automatically to stay under this."
             value={capMb} options={[{ value: 250, label: '250 MB' }, { value: 500, label: '500 MB' }, { value: 1000, label: '1 GB' }, { value: 2000, label: '2 GB' }]}
             onChange={v => kit.set('alerts', 'localEventsCapMb', v)} />
-          <SettingRow icon="📁" title="Save location" subtitle={archiveDir?.dir ?? 'VintLens’s private folder'}
+          <SettingRow icon="📁" title="Save location" subtitle={archiveDir?.dir ?? 'ArgusView’s private folder'}
             value={archiveDir?.custom ? 'Custom folder' : 'Default'}
             onClick={() => { void api.chooseLocalEventsDir().then(res => { if (res) { setArchiveDir(res); app.setStatus(`Clips will now be saved to ${res.dir}`) } }, e => app.setStatus(message(e))) }} />
         </>}

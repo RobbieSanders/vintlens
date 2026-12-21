@@ -85,6 +85,16 @@ export function orderCameras(all: CameraView[], layout: Record<string, PrefValue
   return [...all].sort((a, b) => (favorite(a) ? 0 : 1) - (favorite(b) ? 0 : 1) || num(layout, 'order:' + a.key, Number.MAX_SAFE_INTEGER) - num(layout, 'order:' + b.key, Number.MAX_SAFE_INTEGER))
 }
 
+/** True when cameras come from more than one source, so source badges add useful context. */
+export function hasMultipleSources(app: Pick<AppContext, 'allCameras' | 'sources'>): boolean {
+  return app.sources.length > 1 || new Set(app.allCameras.map(c => c.sourceId)).size > 1
+}
+
+/** Resolves a history event to its camera (namespaced key first, legacy panel:device fallback). */
+export function cameraForEvent(all: CameraView[], event: HistoryView): CameraView | undefined {
+  return all.find(c => (event.cameraKey && c.key === event.cameraKey) || c.key === `${event.panel}:${event.device}`)
+}
+
 const timeFormat = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
 const dayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 const shortTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
