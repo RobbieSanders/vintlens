@@ -157,8 +157,8 @@ export function rtspUrl(stream: Stream): string {
 // Streams are keyed by a hash of address and user name; no address is stored.
 export type HdStatus = 'ok' | 'decode' | 'unavailable'
 export interface StreamFix { long?: boolean; probe?: number; convert?: boolean; hd?: HdStatus; hdv?: number; at: number }
-// Raised when the HD rules change, so older results are checked again (2: must be smooth).
-const HD_RULES = 2
+// Raised when the HD rules change, so older results are checked again (3: must sustain flow past initial IDR).
+const HD_RULES = 3
 let fixes: Record<string, StreamFix> = {}
 let saveFixes: (value: Record<string, StreamFix>) => void = () => {}
 const FIX_DAYS = 30

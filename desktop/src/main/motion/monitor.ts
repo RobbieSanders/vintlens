@@ -8,7 +8,7 @@ import * as AlertLogic from '../core/alertLogic'
 import { selectStream, type Alert, type Camera, type Stream } from '../core/provider'
 import * as SecurityPolicy from '../core/securityPolicy'
 import type { AiHardwareProfile, CameraAiStatus } from '../../shared/types'
-import { FfmpegProcess, hdStatus, needsConversion, rtspInput } from '../media/ffmpeg'
+import { FfmpegProcess, hdStatus, needsConversion, rtspInput, setHdStatus } from '../media/ffmpeg'
 import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
 import type { Store } from '../store'
 import type { SessionVault } from '../vault'
@@ -38,6 +38,8 @@ export interface MotionContext {
   aiHardware?(): AiHardwareProfile | null
   /** Reference-counted live-session crash guard managed once by AlertService. */
   onLiveGuard?(active: boolean): boolean
+  /** Called when an HD stream stalls/fails so the UI can disable HD for this camera. */
+  onHdUnavailable?(): void
 }
 
 interface Sample { session: string; data: Uint8Array; boxes: Box[]; at: number }
@@ -69,6 +71,7 @@ export class LocalMotionMonitor {
   private lastInferenceAt = 0
   private recorder: TimeShiftRecorder | null = null
   private camera: Camera | null = null
+  private activeStream: Stream | null = null
   private session = ''; private lastSegment = ''; private lastReport = ''
   private currentKey = ''
   private statusState: CameraAiStatus['state'] = 'idle'
@@ -167,6 +170,18 @@ export class LocalMotionMonitor {
   }
 
   private fallbackLive(reason: string, now: number): void {
+    // If HD stalled/failed on a camera that also has SD, mark HD unavailable and keep the fast Live engine on SD.
+    const cam = this.camera
+    const active = this.activeStream
+    if (cam && active && active.label.startsWith('HD') && cam.streams.some(s => !s.label.startsWith('HD'))) {
+      this.hdFallback = true
+      setHdStatus(active, 'unavailable')
+      this.ctx.onHdUnavailable?.()
+      this.error(reason)
+      this.pause('HD stream stalled · Recovering with SD')
+      this.retryAt = now + 1000
+      return
+    }
     this.liveFallback = true
     this.d.setMany({ liveEngine54: 'Buffered fallback', liveFallback54: reason })
     this.error(reason)
@@ -306,6 +321,7 @@ export class LocalMotionMonitor {
         if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), this.camera.name)) { this.pause('Camera notifications disabled'); return null }
         const stream = this.selectStream(this.camera, quality)
         if (!stream) { this.pause('No compatible stream for selected camera'); this.retryAt = now + 30000; return null }
+        this.activeStream = stream
         this.d.set('aiSource52', stream.label + (this.hdFallback ? ' (HD recovery)' : quality === 'HD' && !stream.label.startsWith('HD') ? ' (HD unavailable)' : ''))
         this.session = marker
         if (usingLive) {
@@ -401,6 +417,10 @@ export class LocalMotionMonitor {
         if (quality === 'HD' && this.decodeFails >= 2) {
           this.hdFallback = true
           this.decodeFails = 0
+          if (this.activeStream?.label.startsWith('HD') && camera.streams.some(s => !s.label.startsWith('HD'))) {
+            setHdStatus(this.activeStream, 'unavailable')
+            this.ctx.onHdUnavailable?.()
+          }
           this.pause('HD frame decoding failed · Recovering with SD')
           this.retryAt = now + 1000
           return null
@@ -578,7 +598,7 @@ export class LocalMotionMonitor {
       else { this.d.set('liveActive54', false); this.d.commit() }
       this.liveGuard = false
     }
-    this.camera = null; this.session = ''; this.lastSegment = ''; this.decodeFails = 0
+    this.camera = null; this.activeStream = null; this.session = ''; this.lastSegment = ''; this.decodeFails = 0
     this.detector.reset(); this.scene.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
     this.statusState = reason.startsWith('AI failed') || reason.startsWith('Motion analysis failed') ? 'error' : 'paused'
     this.d.setMany({ aiConfirm52: 0, aiPresent53: false })

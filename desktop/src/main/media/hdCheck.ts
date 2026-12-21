@@ -31,15 +31,24 @@ export function containsIdr(mdat: Buffer, hevc: boolean): boolean {
   return false
 }
 
-/** Step 1: copy to fragmented MP4; a keyframe within 12 s means the normal player can start. */
+/** Step 1: copy to fragmented MP4; a real IDR keyframe followed by 3 s of steady fragments means the normal player can run smoothly. */
 function copyCheck(stream: Stream, cancelled: () => boolean): { result: Promise<'ok' | 'nokey' | 'none' | 'format' | null>; stop(): void } {
   const args = [...rtspInput(stream, { lowLatency: false }), '-map', '0:v:0', '-c:v', 'copy', '-an',
     '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', 'pipe:1']
   const process = new FfmpegProcess(args, { stdout: true })
   let pending = Buffer.alloc(0), moof: Buffer | null = null, fragments = 0, settled = false, hevc = false
+  let idrAt = 0, lastMdatAt = 0, postIdrFragments = 0, maxGap = 0
+  let windowTimer: NodeJS.Timeout | undefined
   let resolve!: (v: 'ok' | 'nokey' | 'none' | 'format' | null) => void
   const result = new Promise<'ok' | 'nokey' | 'none' | 'format' | null>(r => { resolve = r })
-  const finish = (v: 'ok' | 'nokey' | 'none' | 'format' | null): void => { if (settled) return; settled = true; clearTimeout(timer); process.kill(); resolve(cancelled() ? null : v) }
+  const finish = (v: 'ok' | 'nokey' | 'none' | 'format' | null): void => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    clearTimeout(windowTimer)
+    process.kill()
+    resolve(cancelled() ? null : v)
+  }
   const timer = setTimeout(() => finish(fragments > 0 ? 'nokey' : 'none'), COPY_MS)
   process.child.stdout!.on('data', (chunk: Buffer) => {
     let buffer = pending.length ? Buffer.concat([pending, chunk]) : chunk
@@ -52,8 +61,26 @@ function copyCheck(stream: Stream, cancelled: () => boolean): { result: Promise<
       const type = box.toString('latin1', 4, 8)
       if (type === 'moov') hevc = box.includes('hvcC') || box.includes('hvc1') || box.includes('hev1')
       else if (type === 'moof') moof = Buffer.from(box)
-      // FFmpeg also flags intra-refresh recovery points as keyframes; Chromium needs a real IDR.
-      else if (type === 'mdat' && moof) { fragments++; if (fragmentStartsWithKeyframe(moof) && containsIdr(box, hevc)) { finish('ok'); return } moof = null }
+      // FFmpeg also flags intra-refresh recovery points as keyframes; Chromium needs a real IDR,
+      // and some indoor cameras send 1 IDR then stall — verify steady flow for WINDOW_MS.
+      else if (type === 'mdat' && moof) {
+        const now = Date.now()
+        fragments++
+        if (idrAt) {
+          postIdrFragments++
+          maxGap = Math.max(maxGap, now - lastMdatAt)
+          lastMdatAt = now
+        } else if (fragmentStartsWithKeyframe(moof) && containsIdr(box, hevc)) {
+          idrAt = lastMdatAt = now
+          clearTimeout(timer)
+          windowTimer = setTimeout(() => {
+            const tailGap = Date.now() - lastMdatAt
+            const steady = postIdrFragments >= 6 && Math.max(maxGap, tailGap) <= 1500
+            finish(steady ? 'ok' : 'nokey')
+          }, WINDOW_MS)
+        }
+        moof = null
+      }
     }
     pending = Buffer.from(buffer.subarray(offset))
   })

@@ -47,6 +47,7 @@ export interface AlertDeps {
   openCamera(camera: string, lifetimeMs: number): void
   foregroundToast(text: string): boolean
   notifyDashboard?(payload: { camera: string; cameraKey: string; kind: string; time: number }): void
+  onCamerasChanged?(): void
   trayStatus(text: string | null): void
 }
 
@@ -235,7 +236,8 @@ export class AlertService {
       testActive: () => this.deps.access.motionTestActive(), transcode: () => this.deps.transcode(),
       acquireAi: () => this.acquireSharedAi(),
       aiHardware: () => this.deps.aiHardware?.() ?? null,
-      onLiveGuard: active => this.setLiveGuard(active)
+      onLiveGuard: active => this.setLiveGuard(active),
+      onHdUnavailable: () => this.deps.onCamerasChanged?.()
     })
   }
 

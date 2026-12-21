@@ -266,6 +266,7 @@ app.whenReady().then(async () => {
     },
     foregroundToast: text => { if (!windowShown()) return false; send('toast', text); return true },
     notifyDashboard: payload => { if (windowShown()) send('alert:camera', payload) },
+    onCamerasChanged: () => send('cameras:updated', appSession.cameras.map(cameraView)),
     trayStatus: text => updateTray(text)
   })
 
