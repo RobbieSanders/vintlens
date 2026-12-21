@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, ChoiceDialog, Heading, SourceTag, Spinner } from '../components/ui'
 import { Icon } from '../components/Icon'
@@ -209,6 +209,10 @@ export function Single(props: Props): React.JSX.Element {
   }, [camera.key, dvrEnabled, notificationOnly, app.windowVisible]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Full screen with auto-hiding controls ----
+  // Hide the global command bar before paint; always release it when leaving this camera.
+  const setAppFullscreen = app.setIsFullscreen
+  useLayoutEffect(() => { setAppFullscreen(fullscreen) }, [fullscreen, setAppFullscreen])
+  useLayoutEffect(() => () => setAppFullscreen(false), [setAppFullscreen])
   useEffect(() => {
     fullscreenViews += fullscreen ? 1 : 0
     if (fullscreen) void api.fullscreen(true)

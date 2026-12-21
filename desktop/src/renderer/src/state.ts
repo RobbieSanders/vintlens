@@ -66,6 +66,12 @@ export interface AppContext {
   update: UpdateStatus | null
   updateDismissed: boolean
   dismissUpdate(): void
+  /** True while a camera or recording is in full screen (hides the global command bar). */
+  isFullscreen: boolean
+  setIsFullscreen(on: boolean): void
+  /** Camera Patrol pause state, shared by the dashboard and the header's Quick controls. */
+  patrolPaused: boolean
+  setPatrolPaused(paused: boolean | ((prev: boolean) => boolean)): void
 }
 
 export const Ctx = createContext<AppContext | null>(null)

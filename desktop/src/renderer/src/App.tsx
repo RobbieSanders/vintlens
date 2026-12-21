@@ -10,6 +10,7 @@ import { Settings } from './screens/settings/Settings'
 import { NotificationSetup } from './screens/settings/NotificationSetup'
 import { Renew } from './screens/Renew'
 import { Progress, Heading } from './components/ui'
+import { AppHeader, showsAppHeader } from './components/AppHeader'
 import { clearStills } from './media/LiveVideo'
 
 const EMPTY_PREFS: PrefsSnapshot = { alerts: {}, security: {}, layout: {}, app: {} }
@@ -45,6 +46,8 @@ export function App(): React.JSX.Element {
   sourcesRef.current = sources
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [updateDismissed, setUpdateDismissed] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [patrolPaused, setPatrolPaused] = useState(false)
   const refreshSources = useCallback(async (): Promise<void> => {
     try { setSources(await api.sources()) } catch { /* keep the last known list */ }
   }, [])
@@ -256,13 +259,19 @@ export function App(): React.JSX.Element {
     refreshAccess,
     update,
     updateDismissed,
-    dismissUpdate: () => setUpdateDismissed(true)
+    dismissUpdate: () => setUpdateDismissed(true),
+    isFullscreen,
+    setIsFullscreen,
+    patrolPaused,
+    setPatrolPaused
   }
+  const header = !isFullscreen && !notificationOnly && showsAppHeader(screen)
 
   return (
     <Ctx.Provider value={context}>
-      <div className="app">
+      <div className={`app${header ? ' has-app-header' : ''}`}>
         {screen.name !== 'blank' && <UpdateBanner global />}
+        {header && <AppHeader />}
         <ScreenView screen={screen} />
         {toastText && <div key={toastText} className="toast" role="status">{toastText}</div>}
       </div>

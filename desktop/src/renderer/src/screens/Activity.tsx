@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { drawBoxes } from '../components/boxes'
 import { Button, ChoiceDialog, Dialog, Heading, SourceTag, Spinner } from '../components/ui'
@@ -476,6 +476,9 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   const prevEvent = currentEventIdx > 0 ? playableList[currentEventIdx - 1] : null
   const nextEvent = currentEventIdx >= 0 && currentEventIdx + 1 < playableList.length ? playableList[currentEventIdx + 1] : null
 
+  const setAppFullscreen = app.setIsFullscreen
+  useLayoutEffect(() => { setAppFullscreen(fullscreen) }, [fullscreen, setAppFullscreen])
+  useLayoutEffect(() => () => setAppFullscreen(false), [setAppFullscreen])
   useEffect(() => {
     if (fullscreen) void api.fullscreen(true)
     return () => { if (fullscreen) void api.fullscreen(false) }

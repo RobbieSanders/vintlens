@@ -846,6 +846,25 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
   .dash-chip, .dash-note { display: none; }
 }
 
+/* ── Global app header (shared command bar on every unlocked screen) ── */
+.app-header { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 24px 0; position: relative; z-index: 20; }
+.app-update-bar + .app-header { padding-top: 8px; }
+.app:has(.page.fullscreen) .app-header { display: none; }
+.has-app-header .page { padding-top: 10px; }
+.has-app-header .page.fullscreen { padding: 0; }
+/* The command bar carries the brand, so inner headings drop their duplicate mark + wordmark. */
+.has-app-header .heading-row > img, .has-app-header .heading-row > .brand { display: none; }
+.has-app-header .heading-row h1 { font-size: 22px; }
+.app-header .quick-panel { animation: quick-in .14s ease-out; }
+@keyframes quick-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.dash-home { display: inline-flex; align-items: center; gap: 10px; flex: none; margin: -4px 0 -4px -6px; padding: 4px 10px 4px 6px; border-radius: 10px;
+  border: 1px solid transparent; background: transparent; color: inherit; font: inherit; cursor: pointer; transition: background .12s, border-color .12s; }
+.dash-home:hover:not(.current) { background: rgba(163, 221, 255, .08); border-color: rgba(163, 221, 255, .18); }
+.dash-home:hover:not(.current) h1 { color: var(--accent-strong); }
+.dash-home:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dash-home.current { cursor: default; }
+.dash-home h1 { transition: color .12s; }
+
 /* ── Drag-and-drop tile reordering ─────────────────────────────────── */
 .tile[draggable='true'] { -webkit-user-drag: element; }
 .tile { transition: opacity .15s, transform .15s, box-shadow .15s, border-color .15s; }
