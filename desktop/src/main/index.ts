@@ -30,7 +30,7 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,Ba
 const startHidden = process.argv.includes('--background')
 const smoke = !app.isPackaged ? process.env.VINTLENS_SMOKE : undefined
 if (!app.requestSingleInstanceLock()) app.exit(0)
-app.setAppUserModelId('com.gathin.vintlens')
+app.setAppUserModelId('com.gathin.argusview')
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -165,7 +165,7 @@ app.whenReady().then(async () => {
       : nextPopoutBounds(existing, area)
     const win = new BrowserWindow({
       ...bounds, minWidth: 320, minHeight: 220, alwaysOnTop: true,
-      backgroundColor: '#000000', title: 'VintLens camera', icon, autoHideMenuBar: true, show: false,
+      backgroundColor: '#000000', title: 'ArgusView camera', icon, autoHideMenuBar: true, show: false,
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })
     win.setAlwaysOnTop(true, 'floating')
@@ -271,8 +271,8 @@ app.whenReady().then(async () => {
       if (status.version && status.version !== updateNotifiedVersion && Notification.isSupported() && !windowShown()) {
         updateNotifiedVersion = status.version
         const n = new Notification({
-          title: status.state === 'ready' ? `VintLens ${status.version} is ready` : `VintLens ${status.version} is available`,
-          body: status.state === 'ready' ? 'Click to open VintLens and restart to install.' : 'Click to open VintLens and download the update.',
+          title: status.state === 'ready' ? `ArgusView ${status.version} is ready` : `ArgusView ${status.version} is available`,
+          body: status.state === 'ready' ? 'Click to open ArgusView and restart to install.' : 'Click to open ArgusView and download the update.',
           icon
         })
         n.on('click', () => showMain())
@@ -291,7 +291,7 @@ app.whenReady().then(async () => {
     const days = Math.max(1, Math.ceil(left / 86400000))
     if (!options.enabled() || Date.now() - stores.app.num('renewNoticeAt', 0) < 20 * 3600000 || !Notification.isSupported()) return
     stores.app.set('renewNoticeAt', Date.now())
-    const n = new Notification({ title: 'VintLens: sign in again soon', body: `Sign in again within ${days} day${days === 1 ? '' : 's'} to keep notifications. Select to renew now.`, icon })
+    const n = new Notification({ title: 'ArgusView: sign in again soon', body: `Sign in again within ${days} day${days === 1 ? '' : 's'} to keep notifications. Select to renew now.`, icon })
     n.on('click', () => {
       pendingRenewPrompt = true
       showMain()
@@ -318,13 +318,13 @@ app.whenReady().then(async () => {
   function updateTray(status: string | null): void {
     trayText = status
     if (!tray) return
-    tray.setToolTip(status ? `VintLens · ${status}` : 'VintLens')
+    tray.setToolTip(status ? `ArgusView · ${status}` : 'ArgusView')
     const updateState = updates.status()
     const alertsOn = vault.exists() && options.enabled()
     const snoozed = options.snoozedNow()
     const dnd = options.get('dnd', false)
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Open VintLens', click: () => showMain() },
+      { label: 'Open ArgusView', click: () => showMain() },
       { label: status ?? 'Notifications off', enabled: false },
       { label: 'Dismiss active popup', click: () => alerts.dismissPopup('Dismiss from tray') },
       ...(alertsOn ? [
@@ -344,7 +344,7 @@ app.whenReady().then(async () => {
       ...(updateState.state === 'available' ? [{ label: `Download update (${updateState.version})`, click: () => { showMain(); void updates.download() } }] : []),
       ...(updateState.state === 'ready' ? [{ label: `Restart to update to ${updateState.version}`, click: () => { quitting = true; updates.install() } }] : []),
       { type: 'separator' },
-      { label: 'Quit VintLens', click: () => { quitting = true; app.quit() } }
+      { label: 'Quit ArgusView', click: () => { quitting = true; app.quit() } }
     ]))
   }
 
@@ -353,7 +353,7 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({
       width: saved.width, height: saved.height,
       ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
-      minWidth: 960, minHeight: 600, show: false, backgroundColor: '#0b1420', title: 'VintLens', icon,
+      minWidth: 960, minHeight: 600, show: false, backgroundColor: '#0b1420', title: 'ArgusView', icon,
       autoHideMenuBar: true,
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })

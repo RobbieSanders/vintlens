@@ -1,7 +1,5 @@
-// Updates (electron-updater). Active only in packaged builds published with app-update.yml.
-// Checks automatically and notifies the user, but never downloads until the user clicks Download.
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+// Updates (electron-updater). Disabled on the multi-camera development branch so dev builds
+// never check for updates against RobbieSanders/vintlens or prompt to downgrade back to VintLens.
 import { app } from 'electron'
 import electronUpdater from 'electron-updater'
 
@@ -12,13 +10,15 @@ export interface UpdateStatus {
   percent?: number
 }
 
+const APP_NAME = 'ArgusView'
+
 export class Updates {
-  private current: UpdateStatus = { state: 'not-configured', version: '', detail: 'Automatic update checks are not configured for this build.' }
+  private current: UpdateStatus = { state: 'not-configured', version: '', detail: `Automatic update checks are disabled in this ${APP_NAME} development build.` }
   private timer: NodeJS.Timeout | null = null
   private lastCheck = 0
   onChange: ((status: UpdateStatus) => void) | null = null
 
-  get configured(): boolean { return app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml')) }
+  get configured(): boolean { return false }
 
   start(): void {
     if (!this.configured) return
@@ -27,13 +27,13 @@ export class Updates {
     updater.autoInstallOnAppQuit = false
     const set = (status: UpdateStatus): void => { this.current = status; this.onChange?.(status) }
     updater.on('checking-for-update', () => set({ state: 'checking', version: '', detail: 'Checking for updates…' }))
-    updater.on('update-available', info => set({ state: 'available', version: info.version, detail: `VintLens ${info.version} is available.` }))
+    updater.on('update-available', info => set({ state: 'available', version: info.version, detail: `${APP_NAME} ${info.version} is available.` }))
     updater.on('download-progress', progress => {
       const pct = Math.max(0, Math.min(100, Math.round(progress.percent)))
-      set({ state: 'downloading', version: this.current.version, percent: pct, detail: `Downloading VintLens ${this.current.version}… ${pct}%` })
+      set({ state: 'downloading', version: this.current.version, percent: pct, detail: `Downloading ${APP_NAME} ${this.current.version}… ${pct}%` })
     })
-    updater.on('update-not-available', () => set({ state: 'current', version: app.getVersion(), detail: 'VintLens is up to date.' }))
-    updater.on('update-downloaded', info => set({ state: 'ready', version: info.version, percent: 100, detail: `VintLens ${info.version} is ready. Restart to update.` }))
+    updater.on('update-not-available', () => set({ state: 'current', version: app.getVersion(), detail: `${APP_NAME} is up to date.` }))
+    updater.on('update-downloaded', info => set({ state: 'ready', version: info.version, percent: 100, detail: `${APP_NAME} ${info.version} is ready. Restart to update.` }))
     updater.on('error', () => set({ state: 'error', version: '', detail: 'Update check failed. Try again later.' }))
     this.current = { state: 'idle', version: '', detail: 'Update checks are on.' }
     void this.check()
@@ -57,7 +57,7 @@ export class Updates {
   async download(): Promise<UpdateStatus> {
     if (!this.configured || this.current.state !== 'available') return this.current
     const version = this.current.version
-    this.current = { state: 'downloading', version, percent: 0, detail: `Downloading VintLens ${version}…` }
+    this.current = { state: 'downloading', version, percent: 0, detail: `Downloading ${APP_NAME} ${version}…` }
     this.onChange?.(this.current)
     try { await electronUpdater.autoUpdater.downloadUpdate() } catch { /* reported through the error event */ }
     return this.current

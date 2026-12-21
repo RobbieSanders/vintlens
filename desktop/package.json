@@ -1,8 +1,8 @@
 {
-  "name": "vintlens-desktop",
-  "productName": "VintLens",
+  "name": "argusview-desktop",
+  "productName": "ArgusView",
   "version": "0.60.9",
-  "description": "Independent, unofficial Vivint camera viewer for Windows desktop.",
+  "description": "Multi-camera & local AI viewer for Windows desktop (development build).",
   "author": "@1TickRob",
   "license": "UNLICENSED",
   "private": true,
