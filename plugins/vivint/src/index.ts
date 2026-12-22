@@ -25,6 +25,35 @@ interface PushEmitter {
 const pending = new Map<string, VivintClient>()
 const subscriptions = new Map<string, RealtimeSubscriber>()
 const renewing = new Map<string, Promise<void>>()
+const allowedCamerasCache = new Map<string, { keys: Set<string>; until: number }>()
+const allowedCamerasPending = new Map<string, Promise<Set<string>>>()
+
+const ALLOWED_CACHE_MS = 60000
+
+function cacheAllowedCameras(instanceId: string, rawKeys: Iterable<string>): void {
+  allowedCamerasCache.set(instanceId, { keys: new Set(rawKeys), until: Date.now() + ALLOWED_CACHE_MS })
+}
+
+async function isThumbnailCameraAllowed(instanceId: string, event: History, secrets: SecretStore): Promise<boolean> {
+  if (!/^[0-9]+$/.test(event.panel) || !/^[0-9]+$/.test(event.device)) return false
+  const target = `${event.panel}:${event.device}`
+  const hit = allowedCamerasCache.get(instanceId)
+  if (hit && hit.until > Date.now()) return hit.keys.has(target)
+  let inflight = allowedCamerasPending.get(instanceId)
+  if (!inflight) {
+    inflight = withClient(instanceId, secrets, async client => {
+      const cams = await client.cameras()
+      const keys = new Set(cams.map(c => c.key))
+      cacheAllowedCameras(instanceId, keys)
+      return keys
+    }).finally(() => {
+      allowedCamerasPending.delete(instanceId)
+    })
+    allowedCamerasPending.set(instanceId, inflight)
+  }
+  const keys = await inflight
+  return keys.has(target)
+}
 
 function makeKey(instanceId: string, rawKey: string): string {
   return `vivint:${instanceId}:${rawKey}`
@@ -162,6 +191,7 @@ const vivintPlugin = {
   async listCameras(instanceId: string, secrets: SecretStore, label?: string) {
     return withClient(instanceId, secrets, async client => {
       const raw = await client.cameras()
+      cacheAllowedCameras(instanceId, raw.map(c => c.key))
       const sourceName = label || 'Vivint'
       return raw.map(cam => ({
         key: makeKey(instanceId, cam.key),
@@ -237,7 +267,7 @@ const vivintPlugin = {
   async fetchThumbnail(instanceId: string, event: History, secrets: SecretStore): Promise<string | null> {
     const url = thumbnailUrl(event.storageProvider, event.thumbnail)
     if (!url) return null
-    const allowed = await withClient(instanceId, secrets, client => client.recordingCameraAllowed(event))
+    const allowed = await isThumbnailCameraAllowed(instanceId, event, secrets)
     if (!allowed) return null
     const response = await fetch(url, {
       headers: { Accept: 'image/jpeg, image/png, image/webp' },
@@ -298,6 +328,8 @@ const vivintPlugin = {
   async disconnect(instanceId: string): Promise<void> {
     pending.get(instanceId)?.clear()
     pending.delete(instanceId)
+    allowedCamerasCache.delete(instanceId)
+    allowedCamerasPending.delete(instanceId)
     subscriptions.get(instanceId)?.close()
     subscriptions.delete(instanceId)
   }
