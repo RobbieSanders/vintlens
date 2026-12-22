@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
-import { Button, ChoiceDialog, Heading, SourceTag, Spinner } from '../components/ui'
+import { Button, ChoiceDialog, SourceTag, Spinner } from '../components/ui'
 import { Icon } from '../components/Icon'
+import { FORWARD, PBtn, Scrubber, StatusPill, type PillTone } from '../components/player'
 import { attachHls } from '../media/hls'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { getStill, LiveVideo } from '../media/LiveVideo'
-import { bool, cameraForEvent, hasMultipleSources, orderCameras, playbackClock, useApp, wallClock } from '../state'
+import { bool, cameraForEvent, filteredCameras, hasMultipleSources, orderCameras, playbackClock, useApp, wallClock } from '../state'
 import type { CameraView, DvrStatus } from '../../../shared/types'
 
 const LIVE_SYNC_S = 5
@@ -22,6 +23,7 @@ export function Single(props: Props): React.JSX.Element {
   const liveHd = props.hd
   const liveCamera = app.allCameras.find(c => c.key === camera.key) ?? camera
   const hdAvailable = liveCamera.qualities.includes('HD')
+  const canSwitchQuality = hdAvailable && liveCamera.qualities.includes('SD')
   const audioSupported = liveCamera.capabilities.audio
   const dvrSupported = liveCamera.capabilities.dvrSupported
   const multiSource = hasMultipleSources(app)
@@ -46,6 +48,7 @@ export function Single(props: Props): React.JSX.Element {
   }, [hdAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
   const [idle, setIdle] = useState(false)
   const [clipDialog, setClipDialog] = useState(false)
+  const [dvrEpoch, setDvrEpoch] = useState(0)
   const [dvrLocalEvents, setDvrLocalEvents] = useState<{ time: number; kind: string }[]>([])
   const stage = useRef<HTMLDivElement>(null)
   const [queued, setQueued] = useState<number | null>(null)
@@ -102,7 +105,7 @@ export function Single(props: Props): React.JSX.Element {
     loadMarkers()
     const markerTimer = window.setInterval(loadMarkers, 15000)
     return () => { active = false; window.clearInterval(markerTimer); stopDvr() }
-  }, [dvrEnabled]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dvrEnabled, dvrEpoch]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Recorder health polling (pollShift equivalent).
   useEffect(() => {
@@ -176,20 +179,27 @@ export function Single(props: Props): React.JSX.Element {
   }
   const togglePause = (): void => {
     if (!v || !ready) return
-    if (!v.paused) { setFollowLive(false); v.pause() } else void v.play().catch(() => {})
+    if (!v.paused) { setFollowLive(false); v.pause() }
+    else {
+      if (v.currentTime < seekStart) v.currentTime = Math.min(liveEnd, seekStart + 0.25)
+      void v.play().catch(() => {})
+    }
     setTick(t => t + 1)
   }
 
+  const navCameras = props.returnTo === 'grid'
+    ? filteredCameras(app.cameras, app.sourceFilter)
+    : orderCameras(app.allCameras, app.prefs.layout)
+  const canStep = !notificationOnly && navCameras.length > 1
   const neighbor = (delta: number): CameraView | null => {
-    if (notificationOnly || !app.allCameras.length) return null
-    const all = orderCameras(app.allCameras, app.prefs.layout)
-    const index = Math.max(0, all.findIndex(c => c.key === camera.key))
-    return all[(index + delta + all.length) % all.length]
+    if (!canStep) return null
+    const index = Math.max(0, navCameras.findIndex(c => c.key === camera.key))
+    return navCameras[(index + delta + navCameras.length) % navCameras.length]
   }
   const step = (delta: number): void => {
     const next = neighbor(delta)
-    if (!next) return
-    const visibleIndex = app.cameras.findIndex(c => c.key === next.key)
+    if (!next || next.key === camera.key) return
+    const visibleIndex = navCameras.findIndex(c => c.key === next.key)
     if (visibleIndex >= 0) { app.setSelected(next.key); app.setGridPage(Math.floor(visibleIndex / app.capacity())) }
     app.showSingle(next, app.preferredHd(next), props.returnTo === 'exit' ? 'grid' : props.returnTo, fullscreen)
   }
@@ -261,7 +271,7 @@ export function Single(props: Props): React.JSX.Element {
   }
 
   const toggleQuality = (): void => {
-    if (!hdAvailable) return
+    if (!canSwitchQuality) return
     const next = !liveHd
     app.rememberQuality(camera, next)
     app.go({ name: 'single', camera, hd: next, audio: props.audio, dvr: dvrEnabled, returnTo: props.returnTo, fullscreen })
@@ -275,15 +285,17 @@ export function Single(props: Props): React.JSX.Element {
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
-      if (document.querySelector('.backdrop')) return
+      if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
       if (e.key === 'Escape' || e.key === 'BrowserBack') { if (fullscreen) setFullscreen(false); else app.leaveSingle(props.returnTo); return }
-      if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); setFullscreen(v => !v); return }
+      if (e.key === 'F11') { e.preventDefault(); setFullscreen(v => !v); return }
+      if (e.ctrlKey || e.altKey || e.metaKey) return
+      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); setFullscreen(v => !v); return }
       if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
       if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
       if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
       if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
-      if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleAudio(); return }
-      if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); toggleQuality(); return }
+      if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleAudio(); return }
+      if ((e.key === 'h' || e.key === 'H') && canSwitchQuality) { e.preventDefault(); toggleQuality(); return }
       if ((e.key === 'd' || e.key === 'D') && !notificationOnly && dvrSupported) { e.preventDefault(); toggleDvr(); return }
       if ((e.key === 'p' || e.key === 'P') && !notificationOnly) { e.preventDefault(); popout(); return }
       if (!dvrEnabled) {
@@ -306,27 +318,52 @@ export function Single(props: Props): React.JSX.Element {
     setDvrFailure(''); setDvrEnabled(true)
   }
 
-  const shiftText = (): string => {
-    if (!dvrEnabled) return dvrFailure ? `${dvrFailure} · Live restored · Select DVR to retry` : ''
-    if (queued !== null) return `Seeking · ${wallClock(windowStart + (available - queued))}`
-    if (!ready) return `Preparing DVR · ${playbackClock(status?.availableMs ?? 0)} recorded / ${retention} min`
+  // DVR strip status: a colored pill (state) plus a concise detail line.
+  const shiftState = (): { tone: PillTone; pill: string; text: string } => {
+    if (!dvrEnabled) return { tone: 'warn', pill: 'DVR off', text: dvrFailure ? `${dvrFailure} · Live restored · Select DVR to retry` : '' }
+    if (queued !== null) return { tone: 'busy', pill: 'Seeking', text: wallClock(windowStart + (available - queued)) }
+    if (!ready) return { tone: 'busy', pill: 'Starting', text: `Preparing DVR · ${playbackClock(status?.availableMs ?? 0)} recorded / ${retention} min` }
     const loading = !firstFrame || (v ? v.readyState < 3 && !v.paused : true)
-    const state = loading ? 'Loading' : v?.paused ? 'PAUSED' : followLive ? 'LIVE (buffered)' : 'REPLAY'
-    const pos = followLive ? '' : ` · ${wallClock(windowStart + Math.max(0, (v ? v.currentTime - seekStart : 0) * 1000))}`
-    return `${state}${pos} · ${playbackClock(available)} available to rewind / ${retention} min`
+    const [tone, pill]: [PillTone, string] = loading ? ['busy', 'Loading'] : v?.paused ? ['paused', 'Paused'] : followLive ? ['live', 'Live'] : ['replay', 'Replay']
+    const pos = followLive ? '' : `${wallClock(windowStart + Math.max(0, (v ? v.currentTime - seekStart : 0) * 1000))} · `
+    return { tone, pill, text: `${pos}${playbackClock(available)} buffered${followLive && !loading && !v?.paused ? ' (live)' : ''} / ${retention} min` }
   }
 
+  const liveTone: PillTone = dvrEnabled ? (ready ? 'replay' : 'busy') : label.startsWith('Live') ? 'live' : /fail|error|unavailable|offline/i.test(label) ? 'bad' : 'busy'
+  const liveText = dvrEnabled ? 'DVR' : label.startsWith('Live') ? 'Live' : liveTone === 'bad' ? 'Offline' : 'Connecting'
+  const dvrTone = dvrEnabled ? (ready ? 'ok' : 'busy') : dvrFailure ? 'warn' : 'off'
+  const closeLabel = props.returnTo === 'exit' || notificationOnly ? 'Close' : 'Back'
+
   const bar = (
-    <div className="controls glass">
-      <div className="toolbar">
-        <Button disabled={notificationOnly} onClick={() => step(-1)} title="Previous camera"><span onMouseEnter={() => prewarm(-1)}>‹ Prev</span></Button>
-        <Button disabled={notificationOnly} onClick={() => step(1)} title="Next camera"><span onMouseEnter={() => prewarm(1)}>Next ›</span></Button>
-        {hdAvailable && <Button onClick={toggleQuality} title="Toggle HD / SD (H)">{liveHd ? 'HD' : 'SD'}</Button>}
-        {audioSupported && <Button onClick={toggleAudio} title="Toggle audio (M)">{props.audio ? 'Mute' : 'Audio'}</Button>}
-        {!notificationOnly && dvrSupported && <Button onClick={toggleDvr} title="Toggle local DVR (D)">{dvrLabel}</Button>}
-        <Button onClick={() => setFullscreen(v => !v)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : <><Icon name="fullscreen" size={15} /> Full screen</>}</Button>
-        <Button onClick={() => setOptions(true)}>More</Button>
-        <Button onClick={() => app.leaveSingle(props.returnTo)}>{props.returnTo === 'exit' || notificationOnly ? 'Close' : 'Back'}</Button>
+    <div className="plyr-bar">
+      <div className="plyr-zone left">
+        <div className="plyr-group">
+          <PBtn icon={closeLabel === 'Close' ? 'x' : 'chevronLeft'} label={closeLabel} onClick={() => app.leaveSingle(props.returnTo)} title={`${closeLabel} (Esc)`} />
+        </div>
+        <div className="plyr-group" role="group" aria-label="Switch camera">
+          <PBtn icon="chevronLeft" label="Prev" disabled={!canStep} onClick={() => step(-1)} onMouseEnter={() => prewarm(-1)} title="Previous camera (←)" />
+          <span className="plyr-divider" aria-hidden="true" />
+          <PBtn label="Next" disabled={!canStep} onClick={() => step(1)} onMouseEnter={() => prewarm(1)} title="Next camera (→)"><Icon name="chevronRight" size={16} /></PBtn>
+        </div>
+      </div>
+      <div className="plyr-zone center">
+        {(canSwitchQuality || audioSupported || (!notificationOnly && dvrSupported)) && (
+          <div className="plyr-group">
+            {canSwitchQuality && <PBtn className="plyr-quality" label={liveHd ? 'HD' : 'SD'} on={liveHd} onClick={toggleQuality} title="Toggle HD / SD (H)" />}
+            {audioSupported && <PBtn icon={props.audio && !dvrEnabled ? 'volume' : 'volumeOff'} label={props.audio && !dvrEnabled ? 'Audio' : 'Muted'} on={props.audio && !dvrEnabled} onClick={toggleAudio} title={dvrEnabled ? 'DVR playback is muted' : props.audio ? 'Mute audio (M)' : 'Turn audio on (M)'} />}
+            {!notificationOnly && dvrSupported && (
+              <PBtn on={dvrEnabled} onClick={toggleDvr} title={`${dvrLabel} · Toggle local DVR (D)`}>
+                <span className={`plyr-dvr-dot ${dvrTone}`} aria-hidden="true" /><span className="lbl">{dvrFailure && !dvrEnabled ? 'Retry DVR' : dvrEnabled && !ready ? 'DVR…' : 'DVR'}</span>
+              </PBtn>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="plyr-zone right">
+        <div className="plyr-group">
+          <PBtn icon="fullscreen" label={fullscreen ? 'Exit' : 'Full screen'} on={fullscreen} onClick={() => setFullscreen(v => !v)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'} />
+          <PBtn icon="sliders" label="More" onClick={() => setOptions(true)} title="More camera options" />
+        </div>
       </div>
     </div>
   )
@@ -347,11 +384,30 @@ export function Single(props: Props): React.JSX.Element {
       }))
   })() : []
 
+  const ss = shiftState()
+  const shiftValue = queued !== null ? Math.max(0, available - queued) : followLive ? Math.round(available) : Math.round(Math.max(0, available - behind))
   const shift = !notificationOnly && (dvrEnabled || dvrFailure) && (
-    <div className="shift glass" onWheel={e => { e.stopPropagation(); onWheel(e) }}>
-      <div className="shift-status">{shiftText()}</div>
+    <div className={`shift plyr-shift${ready ? '' : ' compact'}`} onWheel={e => { e.stopPropagation(); onWheel(e) }}>
+      <div className="plyr-meta">
+        <StatusPill tone={ss.tone}>{ss.pill}</StatusPill>
+        <span className="plyr-note">{ss.text}</span>
+        {ready && (
+          <div className="plyr-shift-ctl">
+            <div className="plyr-group">
+              <PBtn className="small" icon={v?.paused ? 'play' : 'pause'} onClick={togglePause} title={v?.paused ? 'Play (Space)' : 'Pause (Space)'} />
+              <PBtn className="small" icon="rewind" label="10s" onClick={() => moveBehind(10000)} title="Rewind 10 seconds (J)" />
+              <PBtn className="small" label="10s" onClick={() => moveBehind(-10000)} title="Forward 10 seconds (L)"><Icon name="rewind" size={16} style={FORWARD} /></PBtn>
+            </div>
+            <PBtn className={`plyr-live small${followLive && queued === null && !v?.paused ? ' at-live' : ' hot'}`} onClick={returnToLive} title="Jump to live">
+              <span className="plyr-live-dot" aria-hidden="true" /><span className="lbl">{followLive && queued === null && !v?.paused ? 'Live' : 'Go live'}</span>
+            </PBtn>
+          </div>
+        )}
+      </div>
       {ready && <>
-        <div className="shift-track">
+        <div className="plyr-track with-times">
+          <span className="plyr-stamp">{wallClock(windowStart)}</span>
+          <div className="shift-track">
           {dvrMarkers.length > 0 && (
             <div className="shift-markers" aria-label="Event markers on timeline">
               {dvrMarkers.map((m, idx) => {
@@ -365,38 +421,52 @@ export function Single(props: Props): React.JSX.Element {
               })}
             </div>
           )}
-          <input type="range" min={0} max={Math.max(1, Math.round(available))} step={1000} aria-label="Live rewind timeline"
-            value={queued !== null ? Math.max(0, available - queued) : followLive ? Math.round(available) : Math.round(Math.max(0, available - behind))}
-            onChange={e => {
-              const value = Number(e.target.value)
-              const target = Math.max(0, available - value)
-              setQueued(target)
-              if (seekTimer.current) window.clearTimeout(seekTimer.current)
-              seekTimer.current = window.setTimeout(() => { setQueued(null); if (target <= 500) returnToLive(); else requestReplay(target) }, 180)
-            }} />
-        </div>
-        <div className="shift-times"><span>{wallClock(windowStart)}</span><span>LIVE · {wallClock(windowStart > 0 ? windowStart + available : 0)}</span></div>
-        <div className="toolbar">
-          <Button onClick={togglePause} title={v?.paused ? 'Play' : 'Pause'}><Icon name={v?.paused ? 'play' : 'pause'} size={16} /></Button>
-          <Button onClick={() => moveBehind(10000)} title="Rewind 10 seconds"><Icon name="rewind" size={15} /> 10s</Button>
-          <Button onClick={() => moveBehind(-10000)} title="Forward 10 seconds">10s <Icon name="rewind" size={15} style={{ transform: 'scaleX(-1)' }} /></Button>
-          <Button onClick={returnToLive}>Go live</Button>
+            <Scrubber max={Math.round(available)} value={shiftValue} step={1000} label="Live rewind timeline"
+              onChange={value => {
+                const target = Math.max(0, available - value)
+                setQueued(target)
+                if (seekTimer.current) window.clearTimeout(seekTimer.current)
+                seekTimer.current = window.setTimeout(() => { setQueued(null); if (target <= 500) returnToLive(); else requestReplay(target) }, 180)
+              }} />
+          </div>
+          <span className="plyr-stamp live">{wallClock(windowStart > 0 ? windowStart + available : 0)}</span>
         </div>
       </>}
     </div>
   )
 
   const overlay = floating || fullscreen
+  const dock = (
+    <div className={`plyr-dock${overlay ? ' overlay' : ''}${shift ? ' has-shift' : ''}`}>
+      {shift}
+      {bar}
+    </div>
+  )
   const moreOptions = ['Reconnect', 'Save snapshot', ...(notificationOnly ? [] : ['Pop out (always on top)']), ...(ready ? ['Save DVR clip…'] : [])]
   const dvrStill = dvrEnabled && (!playerOpen || !firstFrame) ? getStill(camera.key) : undefined
   return (
-    <div className={`page${fullscreen ? ' fullscreen' : ''}`}>
-      {!fullscreen && <Heading title={camera.name} status={app.status || label}
-        tag={multiSource ? <SourceTag name={liveCamera.sourceName} providerId={liveCamera.providerId} /> : undefined} />}
+    <div className={`page player-page${fullscreen ? ' fullscreen' : ''}`}>
+      {!fullscreen && (
+        <header className="plyr-head">
+          <div className="plyr-head-title">
+            <h1>{camera.name}</h1>
+            {(multiSource || liveCamera.sourceName) && <SourceTag name={liveCamera.sourceName} providerId={liveCamera.providerId} />}
+            <span className="plyr-head-sub">{app.status || label}</span>
+          </div>
+          <StatusPill tone={liveTone}>{liveText}{liveHd && !dvrEnabled ? ' · HD' : ''}</StatusPill>
+        </header>
+      )}
       <div ref={stage} className={`stage${overlay ? ' floating' : ''}${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`} onWheel={onWheel} onMouseDown={zp.onMouseDown}
         onDoubleClick={e => { if (zp.consumeDrag()) return; const tag = (e.target as HTMLElement).tagName; if (tag === 'VIDEO' || tag === 'CANVAS') setFullscreen(v => !v) }}
         onContextMenu={e => { e.preventDefault(); setOptions(true) }}>
-        {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{camera.name}{multiSource && liveCamera.sourceName ? ` · ${liveCamera.sourceName}` : ''} · {app.status || label}</div>}
+        {fullscreen && (
+          <div className="plyr-caption">
+            <StatusPill tone={liveTone}>{liveText}</StatusPill>
+            <span className="plyr-caption-title">{camera.name}</span>
+            {multiSource && liveCamera.sourceName && <span className="plyr-caption-src">{liveCamera.sourceName}</span>}
+            <span className="plyr-caption-sub">{app.status || label}</span>
+          </div>
+        )}
         <div className="zoom-layer" style={zp.style}>
           {!dvrEnabled && (
             <LiveVideo key={epoch} camera={camera} hd={props.hd} audio={props.audio && audioSupported} mode="single" transcode={app.transcode} paused={!app.windowVisible}
@@ -418,17 +488,16 @@ export function Single(props: Props): React.JSX.Element {
             <Button className="small" onClick={zp.reset} title="Reset zoom (0)">Reset</Button>
           </div>
         )}
-        {overlay && <div className="controls" style={{ position: 'absolute', left: 12, right: 12, bottom: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>{shift}{bar}</div>}
+        {overlay && dock}
       </div>
-      {!overlay && shift}
-      {!overlay && bar}
+      {!overlay && dock}
       {options && <ChoiceDialog title="Camera options" options={moreOptions} onClose={() => setOptions(false)}
         onChoose={choice => {
           setOptions(false)
           if (choice === 'Save snapshot') snapshot()
           else if (choice === 'Pop out (always on top)') popout()
           else if (choice === 'Save DVR clip…') setClipDialog(true)
-          else if (dvrEnabled) { stopDvr(); setDvrEnabled(false); window.setTimeout(() => setDvrEnabled(true), 50) }
+          else if (dvrEnabled) setDvrEpoch(e => e + 1)
           else { openedAt.current = performance.now(); setEpoch(e => e + 1) }
         }} />}
       {clipDialog && <ChoiceDialog title="Save DVR clip" options={['Last 30 seconds', 'Last 2 minutes', 'Last 5 minutes', 'Everything in the buffer']} onClose={() => setClipDialog(false)}

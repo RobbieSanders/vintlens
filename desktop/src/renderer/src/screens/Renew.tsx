@@ -39,7 +39,12 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
   const val = (name: string): string => values[name] ?? ''
   const problems = fields.map(f => fieldInvalid(f, val(f.name)))
   const canSubmit = !busy && (props.step === 'login' ? problems.every(p => !p) : /^[0-9]{4,10}$/.test(code.trim()))
-  const clearSecrets = (): void => setValues(v => Object.fromEntries(Object.entries(v).filter(([k]) => !fields.some(f => f.name === k && isSecret(f)))))
+  // Clearing a secret also forgets it was touched, so "required" doesn't flash red before the user types again.
+  const clearSecrets = (): void => {
+    const secret = (k: string): boolean => fields.some(f => f.name === k && isSecret(f))
+    setValues(v => Object.fromEntries(Object.entries(v).filter(([k]) => !secret(k))))
+    setTouched(t => Object.fromEntries(Object.entries(t).filter(([k]) => !secret(k))))
+  }
 
   const leave = (): void => {
     if (props.returnTo === 'settings') { app.setSettingsCategory('Sources'); app.go({ name: 'settings' }) } else app.go({ name: 'grid' })
@@ -67,9 +72,10 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
     }
   }
 
+  const backSafe = (): void => { if (!busy) back() }
   return (
-    <div className="page" onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') void submit(); if (e.key === 'Escape') back() }}>
-      <Heading title={`Renew ${props.label}`} status="Your PIN, other camera sources and settings stay the same." back={{ label: 'Cancel', onClick: back }} />
+    <div className="page scroll" onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') void submit(); if (e.key === 'Escape') backSafe() }}>
+      <Heading title={`Renew ${props.label}`} status="Your PIN, other camera sources and settings stay the same." back={{ label: 'Cancel', onClick: backSafe }} />
       <div style={{ display: 'flex', justifyContent: 'center' }}>
         <div className="auth-card glass">
           <div className="step">{props.step === 'mfa' ? 'Two-step verification' : plugin ? `${plugin.name} sign-in` : 'Sign in again'}</div>

@@ -35,7 +35,7 @@ export function summary(a: Record<string, PrefValue>, enabledCameras: number, to
   const events = eventChoice(a), when = whenChoice(a), style = styleChoice(a)
   return [
     `Alerts for: ${events ? EVENT_LABELS[events] : 'Custom event choices'}`,
-    `Cameras: ${enabledCameras === totalCameras ? `All ${totalCameras}` : `${enabledCameras} of ${totalCameras}`}`,
+    `Cameras: ${totalCameras === 0 ? 'None' : enabledCameras === totalCameras ? `All ${totalCameras}` : `${enabledCameras} of ${totalCameras}`}`,
     `When: ${when ? WHEN_LABELS[when] : 'Custom alarm modes'}${bool(a, 'quietEnabled', false) ? ' · quiet hours on' : ''}${bool(a, 'dnd', false) ? ' · do not disturb' : ''}`,
     `Shown as: ${style === 'windows' ? 'Windows notification' : style === 'popup' ? 'ArgusView popup (text only)' : `ArgusView popup with ${previewLabel(previewMode(a)).toLowerCase()}`}`
   ]

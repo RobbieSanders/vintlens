@@ -99,17 +99,20 @@ function decodeCheck(stream: Stream, cancelled: () => boolean): { result: Promis
   const result = new Promise<boolean | null>(r => { resolve = r })
   const finish = (v: boolean | null): void => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(window); process.kill(); resolve(cancelled() ? null : v) }
   let window: NodeJS.Timeout | undefined
-  const enough = (): boolean => frames >= MIN_FPS * (WINDOW_MS / 1000) && maxGap <= MAX_GAP_MS
+  const enough = (): boolean => frames >= MIN_FPS * (WINDOW_MS / 1000) && Math.max(maxGap, Date.now() - lastAt) <= MAX_GAP_MS
   const timer = setTimeout(() => finish(false), DECODE_MS)
+  let tail = Buffer.alloc(0)
   process.child.stdout!.on('data', (chunk: Buffer) => {
-    // Each picture starts with "FRAME"; counting markers is enough for a check.
-    for (let i = chunk.indexOf('FRAME'); i >= 0; i = chunk.indexOf('FRAME', i + 5)) {
+    const buf = tail.length ? Buffer.concat([tail, chunk]) : chunk
+    // Each picture starts with "FRAME\n"; carry trailing 5 bytes across chunks so markers are never split.
+    for (let i = buf.indexOf('FRAME\n'); i >= 0; i = buf.indexOf('FRAME\n', i + 6)) {
       const now = Date.now()
       if (!firstAt) { firstAt = lastAt = now; clearTimeout(timer); window = setTimeout(() => finish(enough()), WINDOW_MS); continue }
       maxGap = Math.max(maxGap, now - lastAt); lastAt = now
       frames++
       if (maxGap > 1000) { finish(false); return }
     }
+    tail = buf.length > 5 ? Buffer.from(buf.subarray(buf.length - 5)) : Buffer.from(buf)
   })
   process.onExit(() => finish(firstAt > 0 && enough()))
   return { result, stop: () => finish(null) }
@@ -121,15 +124,17 @@ export function checkHdStream(stream: Stream): HdCheck {
   let stopCurrent: () => void = () => {}
   const result = (async (): Promise<HdStatus | null> => {
     for (let round = 0; round < 3; round++) {
+      if (cancelled) return null
       const copy = copyCheck(stream, () => cancelled); stopCurrent = copy.stop
       const outcome = await copy.result
-      if (outcome === null) return null
+      if (cancelled || outcome === null) return null
       if (outcome === 'ok') return 'ok'
       if (outcome === 'format') { markLongProbe(stream); continue }
       if (outcome === 'none') return 'unavailable'
+      if (cancelled) return null
       const decode = decodeCheck(stream, () => cancelled); stopCurrent = decode.stop
       const decoded = await decode.result
-      if (decoded === null) return null
+      if (cancelled || decoded === null) return null
       return decoded ? 'decode' : 'unavailable'
     }
     return 'unavailable'

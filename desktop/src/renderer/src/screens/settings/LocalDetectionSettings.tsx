@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, SourceTag, Toggle } from '../../components/ui'
 import { Icon } from '../../components/Icon'
@@ -43,6 +43,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   }, [app.settingsTab]) // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [activeKey, setActiveKey] = useState('')
+  const [swapSeq, setSwapSeq] = useState(0)
+  const [connector, setConnector] = useState<{ x1: number; x2: number; y1: number; y2: number } | null>(null)
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [motionTest, setMotionTest] = useState(false)
   const [engine, setEngine] = useState(false)
@@ -52,7 +54,15 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const [statuses, setStatuses] = useState<Record<string, CameraAiStatus>>({})
   const [hardware, setHardware] = useState<AiHardwareProfile | null>(null)
 
-  useEffect(() => { api.localCameras().then(setSelectedKeys, () => {}) }, [app.prefs])
+  const selectedRef = useRef<string[]>([])
+  const togglingRef = useRef<Promise<void>>(Promise.resolve())
+  const splitRef = useRef<HTMLDivElement>(null)
+  const listCardRef = useRef<HTMLElement>(null)
+  const detailCardRef = useRef<HTMLElement>(null)
+  const selectedRowRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    api.localCameras().then(list => { selectedRef.current = list; setSelectedKeys(list) }, () => {})
+  }, [app.prefs, app.allCameras])
   useEffect(() => { api.localEventsDir().then(setArchiveDir, () => {}) }, [])
   useEffect(() => { api.aiHardware().then(setHardware, () => {}) }, [])
   useEffect(() => {
@@ -74,7 +84,58 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const unsupported = allOrdered.filter(c => !c.capabilities.localAiSupported)
   const selectedCameras = ordered.filter(c => selectedKeys.includes(c.key))
   const currentCam = ordered.find(c => c.key === activeKey) ?? selectedCameras[0] ?? ordered[0] ?? null
+  const currentIndex = currentCam ? ordered.findIndex(c => c.key === currentCam.key) : -1
   const enabled = bool(a, 'localDetectionEnabled', true)
+
+  const selectCamera = useCallback((key: string): void => {
+    if (key !== currentCam?.key) setSwapSeq(s => s + 1)
+    setActiveKey(key)
+  }, [currentCam?.key])
+
+  const measureConnector = useCallback((): void => {
+    const split = splitRef.current
+    const listCard = listCardRef.current
+    const detailCard = detailCardRef.current
+    const row = selectedRowRef.current
+    if (!split || !listCard || !detailCard || !row) {
+      setConnector(prev => (prev ? null : prev))
+      return
+    }
+    const splitRect = split.getBoundingClientRect()
+    const listRect = listCard.getBoundingClientRect()
+    const detailRect = detailCard.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    // Only show the horizontal bridge when the list and detail cards sit side by side.
+    if (detailRect.left <= listRect.right + 4) {
+      setConnector(prev => (prev ? null : prev))
+      return
+    }
+    const x1 = Math.round(listRect.right - splitRect.left)
+    const x2 = Math.round(detailRect.left - splitRect.left)
+    const y1 = Math.round(rowRect.top + rowRect.height / 2 - splitRect.top)
+    const detailTop = detailRect.top - splitRect.top
+    const detailBottom = detailRect.bottom - splitRect.top
+    const y2 = Math.round(Math.max(detailTop + 22, Math.min(detailBottom - 22, y1)))
+    setConnector(prev => (prev && prev.x1 === x1 && prev.x2 === x2 && prev.y1 === y1 && prev.y2 === y2 ? prev : { x1, x2, y1, y2 }))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!enabled || tab !== 'cameras' || !currentCam) {
+      setConnector(null)
+      return
+    }
+    measureConnector()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measureConnector)
+    if (splitRef.current) ro.observe(splitRef.current)
+    if (listCardRef.current) ro.observe(listCardRef.current)
+    if (detailCardRef.current) ro.observe(detailCardRef.current)
+    window.addEventListener('resize', measureConnector)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', measureConnector)
+    }
+  }, [enabled, tab, currentCam?.key, ordered.length, selectedKeys, measureConnector])
 
   const has = (key: string): boolean => Object.prototype.hasOwnProperty.call(a, key)
   const camBool = (camKey: string, base: string, fallback: boolean): boolean =>
@@ -86,14 +147,29 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
 
   const toggleCamera = (key: string): void => {
-    const turningOn = !selectedKeys.includes(key)
-    if (turningOn && selectedKeys.length >= 6) {
-      app.setStatus('Smart detection can watch up to 6 cameras at once. Turn one off first.')
-      return
-    }
-    const next = turningOn ? [...selectedKeys, key] : selectedKeys.filter(k => k !== key)
-    if (turningOn) setActiveKey(key)
-    void api.setLocalCameras(next).then(p => { app.setPrefs(p); return api.localCameras() }).then(setSelectedKeys, e => app.setStatus(message(e)))
+    togglingRef.current = togglingRef.current.then(async () => {
+      const current = selectedRef.current
+      const activeSet = new Set(ordered.map(c => c.key))
+      const validCurrent = current.filter(k => activeSet.has(k))
+      const turningOn = !validCurrent.includes(key)
+      if (turningOn && validCurrent.length >= 6) {
+        app.setStatus('Smart detection can watch up to 6 cameras at once. Turn one off first.')
+        return
+      }
+      const next = turningOn ? [...validCurrent, key] : validCurrent.filter(k => k !== key)
+      selectedRef.current = next
+      setSelectedKeys(next)
+      if (turningOn) selectCamera(key)
+      try {
+        const p = await api.setLocalCameras(next)
+        app.setPrefs(p)
+        const synced = await api.localCameras()
+        selectedRef.current = synced
+        setSelectedKeys(synced)
+      } catch (e) {
+        app.setStatus(message(e))
+      }
+    })
   }
 
   const lookingFor = (key: string): string => {
@@ -117,25 +193,31 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     if (!currentCam || ordered.length < 2) return
     setCopying(true)
     try {
+      const srcIsBasic = camStr(currentCam.key, 'localDetectionMode', 'AI person') === 'Basic motion'
       const targets = (selectedCameras.length > 1 ? selectedCameras : ordered).filter(c => c.key !== currentCam.key)
-      const batch: Record<string, PrefValue> = {}
-      for (const target of targets) {
-        for (const base of PER_CAM_BOOLS) {
-          batch[base + ':' + target.key] = camBool(currentCam.key, base, base === 'aiDetectPerson' || base === 'aiIgnoreStatic')
+      let latest = app.prefs
+      for (let i = 0; i < targets.length; i += 6) {
+        const chunk = targets.slice(i, i + 6)
+        const batch: Record<string, PrefValue> = {}
+        for (const target of chunk) {
+          for (const base of PER_CAM_BOOLS) {
+            batch[base + ':' + target.key] = camBool(currentCam.key, base, base === 'aiDetectPerson' || base === 'aiIgnoreStatic')
+          }
+          for (const base of PER_CAM_STRS) {
+            const def = base === 'localDetectionMode' ? 'AI person' : base === 'localMotionSensitivity' ? 'Normal' : base === 'aiConfirmMode' ? 'Balanced' : base === 'aiQuality' ? 'SD' : 'Full view'
+            const val = camStr(currentCam.key, base, def)
+            batch[base + ':' + target.key] = base === 'aiQuality' && val === 'HD' && !target.qualities.includes('HD') ? 'SD' : val
+          }
+          for (const base of PER_CAM_NUMS) {
+            const def = base === 'aiScheduleStart' ? 22 * 60 : base === 'aiScheduleEnd' ? 6 * 60 : base === 'aiCooldownSeconds' ? (srcIsBasic ? 60 : 0) : 0
+            batch[base + ':' + target.key] = camNum(currentCam.key, base, def)
+          }
         }
-        for (const base of PER_CAM_STRS) {
-          const def = base === 'localDetectionMode' ? 'AI person' : base === 'localMotionSensitivity' ? 'Normal' : base === 'aiConfirmMode' ? 'Balanced' : base === 'aiQuality' ? 'SD' : 'Full view'
-          const val = camStr(currentCam.key, base, def)
-          batch[base + ':' + target.key] = base === 'aiQuality' && val === 'HD' && !target.qualities.includes('HD') ? 'SD' : val
-        }
-        for (const base of PER_CAM_NUMS) {
-          const def = base === 'aiScheduleStart' ? 22 * 60 : base === 'aiScheduleEnd' ? 6 * 60 : 0
-          batch[base + ':' + target.key] = camNum(currentCam.key, base, def)
-        }
+        latest = await api.setPrefs('alerts', batch)
       }
-      const latest = await api.setPrefs('alerts', batch)
       app.setPrefs(latest)
-      app.setStatus(`Copied ${currentCam.name}’s settings to ${targets.length} other camera${targets.length === 1 ? '' : 's'}. Detection areas were left as they are.`)
+      const scopeLabel = selectedCameras.length > 1 ? 'watched' : 'other'
+      app.setStatus(`Copied ${currentCam.name}’s settings to ${targets.length} ${scopeLabel} camera${targets.length === 1 ? '' : 's'}. Detection areas were left as they are.`)
     } catch (e) {
       app.setStatus(message(e))
     } finally {
@@ -174,11 +256,17 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const gpuMode = has('aiGpuMode') ? str(a, 'aiGpuMode', 'Auto') : (bool(a, 'aiGpu', false) ? 'On' : 'Auto')
   const clipSec = num(a, 'localClipSeconds', 10)
   const capMb = num(a, 'localEventsCapMb', 500)
-  const effectiveModel: 'accurate' | 'fast' = modelMode === 'Accurate' ? 'accurate' : modelMode === 'Fast' ? 'fast' : hardware?.recommendedModel ?? 'fast'
+  const hasAccurate = hardware?.hasAccurateModel ?? true
+  const wantAccurate = modelMode === 'Accurate' || (modelMode === 'Auto' && hardware?.recommendedModel === 'accurate')
+  const effectiveModel: 'accurate' | 'fast' = wantAccurate && hasAccurate ? 'accurate' : 'fast'
   const effectiveGpu = effectiveModel === 'fast' && (gpuMode === 'On' || (gpuMode === 'Auto' && !!hardware?.recommendedGpu))
-  const qualityValue = modelMode === 'Accurate' ? QUALITY_NAME.accurate : modelMode === 'Fast' ? QUALITY_NAME.fast
+  const qualityValue = modelMode === 'Accurate'
+    ? (hasAccurate ? QUALITY_NAME.accurate : `${QUALITY_NAME.fast} (accurate model not installed)`)
+    : modelMode === 'Fast' ? QUALITY_NAME.fast
     : `Automatic${hardware ? ` · ${QUALITY_NAME[effectiveModel]}` : ''}`
-  const gpuValue = gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : `Automatic${hardware ? ` · ${effectiveGpu ? 'On' : 'Off'}` : ''}`
+  const gpuValue = effectiveModel === 'accurate'
+    ? 'CPU (D-FINE-M)'
+    : gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : `Automatic${hardware ? ` · ${effectiveGpu ? 'On' : 'Off'}` : ''}`
   const watching = ordered.filter(c => selectedKeys.includes(c.key)).length
 
   const statusBadge = (key: string): { text: string; tone: string; detail?: string } | null => {
@@ -192,6 +280,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     if (st.state === 'error') return { text: 'Having trouble · retrying', tone: 'error', detail }
     return { text: 'Paused', tone: 'paused', detail: st.status }
   }
+  const currentBadge = currentCam ? statusBadge(currentCam.key) : null
 
   const tabs: { value: SdTab; label: string; icon: string; badge?: string }[] = [
     { value: 'cameras', label: 'Cameras', icon: 'camera', badge: `${watching}/${ordered.length}` },
@@ -233,19 +322,26 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
     {enabled && <SettingsTabs label="Smart detection sections" value={tab} tabs={tabs} onChange={setTab} />}
 
     {enabled && tab === 'cameras' && (
-      <div className="sd-split" role="tabpanel" aria-labelledby="stab-cameras">
-        <SettingsCard icon="camera" title="Watched cameras" description="Turn on the cameras to watch (up to 6). Click one to adjust it."
+      <div ref={splitRef} className="sd-split sd-master-detail" role="tabpanel" aria-labelledby="stab-cameras">
+        <SettingsCard cardRef={listCardRef} icon="camera" title="Watched cameras" description="Turn on the cameras to watch (up to 6). Select one to edit its settings."
           actions={<span className="card-count" title={`${watching} of ${ordered.length} watched`}>{watching}/{ordered.length}</span>}>
-          {ordered.map(cam => {
+          {ordered.map((cam, idx) => {
             const active = selectedKeys.includes(cam.key)
             const selected = currentCam?.key === cam.key
             const badge = statusBadge(cam.key)
             const snoozed = num(a, 'snoozeCam:' + cam.key, 0) > Date.now()
             return (
-              <div key={cam.key} className={`manage-row clickable sd-cam-row${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
+              <div key={cam.key} ref={selected ? selectedRowRef : undefined}
+                className={`manage-row clickable sd-cam-row${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
                 role="button" tabIndex={0} aria-pressed={selected}
-                onClick={() => setActiveKey(cam.key)}
-                onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setActiveKey(cam.key) } }}>
+                title={selected ? `Currently editing ${cam.name}` : `Edit ${cam.name} settings`}
+                onClick={() => selectCamera(cam.key)}
+                onKeyDown={e => {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectCamera(cam.key) }
+                  else if (e.key === 'ArrowDown' && idx < ordered.length - 1) { e.preventDefault(); selectCamera(ordered[idx + 1].key) }
+                  else if (e.key === 'ArrowUp' && idx > 0) { e.preventDefault(); selectCamera(ordered[idx - 1].key) }
+                }}>
                 <span className={`cam-dot${active ? ' on' : ''}`} aria-hidden="true" />
                 <div className="manage-info">
                   <div className="manage-name">
@@ -263,6 +359,9 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
                     onClick={() => toggleCamera(cam.key)}
                     onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleCamera(cam.key) } }} />
                 </div>
+                <span className={`sd-cam-chevron${selected ? ' on' : ''}`} aria-hidden="true">
+                  <Icon name="chevronRight" size={14} strokeWidth={selected ? 2.2 : 1.75} />
+                </span>
               </div>
             )
           })}
@@ -278,10 +377,43 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           )}
         </SettingsCard>
 
+        {connector && (Math.abs(connector.y1 - connector.y2) <= 1 ? (
+          <div className="sd-connector" aria-hidden="true"
+            style={{ left: connector.x1 - 1, width: Math.max(0, connector.x2 - connector.x1 + 2), top: connector.y1 }}>
+            <span className="sd-connector-dot" />
+            <span className="sd-connector-line" />
+            <span className="sd-connector-tip" />
+          </div>
+        ) : (
+          <svg className="sd-connector-svg" aria-hidden="true">
+            <path className="sd-connector-path"
+              d={`M ${connector.x1} ${connector.y1} C ${(connector.x1 + connector.x2) / 2} ${connector.y1}, ${(connector.x1 + connector.x2) / 2} ${connector.y2}, ${connector.x2 - 2} ${connector.y2}`} />
+            <circle className="sd-connector-svg-dot" cx={connector.x1} cy={connector.y1} r={3.2} />
+            <path className="sd-connector-svg-tip" d={`M ${connector.x2 - 6} ${connector.y2 - 4.5} L ${connector.x2} ${connector.y2} L ${connector.x2 - 6} ${connector.y2 + 4.5}`} />
+          </svg>
+        ))}
+
         {currentCam ? (
-          <SettingsCard icon="sliders" title={`${currentCam.name} settings`}
-            description={currentCam.sourceName ? `${currentCam.sourceName} · Every camera can have its own settings.` : 'Every camera can have its own settings.'}
+          <SettingsCard cardRef={detailCardRef} className="sd-detail-card" icon="sliders" title={`${currentCam.name} settings`}
+            eyebrow={
+              <span key={currentCam.key} className="sd-detail-eyebrow">
+                <span>Editing selected camera</span>
+                {ordered.length > 1 && <span className="sd-detail-pos">· {currentIndex + 1} of {ordered.length}</span>}
+              </span>
+            }
+            titleContent={
+              <span key={currentCam.key} className="sd-detail-title">
+                <span className={`cam-dot${camActive ? ' on' : ''}`} aria-hidden="true" />
+                <span className="sd-detail-name">{currentCam.name}</span>
+                {currentCam.sourceName && <SourceTag name={currentCam.sourceName} providerId={currentCam.providerId} />}
+                {currentBadge
+                  ? <span className={`ai-status-pill ${currentBadge.tone}`} title={currentBadge.detail || undefined}>{currentBadge.text}</span>
+                  : !camActive && <span className="ai-status-pill">Not watched</span>}
+              </span>
+            }
+            description={<span key={currentCam.key} className="sd-detail-desc">Changes below apply only to <b>{currentCam.name}</b>.</span>}
             actions={<Button className="small" primary onClick={() => setMotionTest(true)} title={`Test ${currentCam.name} live`}><Icon name="play" size={13} /> Test live</Button>}>
+            {swapSeq > 0 && <span key={swapSeq} className="sd-detail-flash" aria-hidden="true" />}
             {!camActive && (
               <div className="settings-note">
                 <span>{currentCam.name} isn’t being watched yet. Changes are saved and start working once you turn it on.</span>

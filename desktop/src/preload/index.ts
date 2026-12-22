@@ -1,12 +1,13 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 const INVOKE = new Set([
   'access:entry', 'access:setup-pin', 'access:unlock', 'access:verify-settings', 'access:change-pin',
   'access:lock', 'access:sign-out', 'access:state', 'access:regrant', 'app:hide', 'app:shown', 'app:version',
-  'sources:list', 'sources:cancel-auth', 'sources:remove',
+  'sources:list', 'sources:cancel-auth', 'sources:remove', 'sources:remove-camera', 'sources:camera-get', 'sources:camera-update',
   'sources:rtsp-test', 'sources:rtsp-add', 'sources:onvif-discover', 'sources:onvif-inspect', 'sources:onvif-add',
-  'sources:plugin-connect', 'sources:plugin-verify', 'sources:plugin-renew', 'sources:plugin-renew-verify', 'sources:bridge-inspect', 'sources:bridge-add',
+  'sources:plugin-connect', 'sources:plugin-verify', 'sources:plugin-renew', 'sources:plugin-renew-verify', 'sources:bridge-inspect', 'sources:bridge-add', 'sources:bridge-get', 'sources:bridge-update',
   'plugins:list', 'plugins:install-zip', 'plugins:install-folder', 'plugins:install-url', 'plugins:uninstall',
+  'plugins:pending-install', 'plugins:clear-pending-install', 'plugins:browse-community', 'plugins:catalog',
   'cameras:refresh', 'stream:open', 'stream:close', 'stream:error', 'stream:webrtc-offer', 'stream:webrtc-close', 'stream:snapshot', 'dvr:start', 'dvr:status', 'dvr:stop',
   'history:overview', 'history:thumbnails', 'history:stream', 'history:download', 'history:save-clip', 'history:stream-failed', 'history:stream-started', 'history:cancel',
   'media:remote-status', 'media:release', 'recordings:list', 'recordings:open-folder', 'recordings:play',
@@ -20,7 +21,7 @@ const INVOKE = new Set([
 ])
 const SEND = new Set(['access:screen', 'access:touch', 'popup:height'])
 const EVENTS = new Set([
-  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'sources:updated', 'plugins:updated', 'update:status',
+  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'sources:updated', 'plugins:updated', 'plugins:pending-install', 'update:status',
   'popup:payload', 'popup:stop-preview', 'popup:local-clip', 'popup:status'
 ])
 
@@ -40,7 +41,10 @@ const api = {
     const wrapped = (_event: unknown, payload: unknown): void => listener(payload)
     ipcRenderer.on(channel, wrapped)
     return () => ipcRenderer.removeListener(channel, wrapped)
+  },
+  getFilePath(file: File): string {
+    try { return webUtils.getPathForFile(file) } catch { return '' }
   }
 }
 
-contextBridge.exposeInMainWorld('vintlens', api)
+contextBridge.exposeInMainWorld('argusview', api)

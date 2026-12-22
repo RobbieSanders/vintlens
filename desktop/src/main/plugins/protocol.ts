@@ -1,8 +1,8 @@
 // Phase 4 Plugin Host JSON-RPC protocol & manifest validation.
 // Plugins run in isolated child processes (Electron utilityProcess) and never render UI
 // or write raw secrets to disk.
-import { existsSync, statSync } from 'node:fs'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { SafeError } from '../core/errors'
 import type { Alert, Camera, ConnectResult, History, Overview, PushEventCallbacks, SecretStore, SetupField } from '../core/provider'
 import type { PluginCapability } from '../../shared/types'
@@ -11,8 +11,9 @@ export const PLUGIN_API_VERSION = 1
 
 export type { PluginCapability }
 
+export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,40}$/
+export const RESERVED_PLUGIN_IDS = new Set(['rtsp', 'onvif', 'bridge'])
 const VALID_CAPABILITIES = new Set<string>(['rtsp', 'hls', 'webrtc', 'mjpeg', 'history', 'pushEvents'])
-const RESERVED_IDS = new Set(['rtsp', 'onvif', 'bridge'])
 
 export interface PluginManifest {
   id: string
@@ -33,10 +34,10 @@ export function validateManifest(raw: unknown, pluginDir: string): PluginManifes
   const obj = raw as Record<string, unknown>
 
   const id = typeof obj.id === 'string' ? obj.id.trim().toLowerCase() : ''
-  if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(id)) {
+  if (!PLUGIN_ID_RE.test(id)) {
     throw new SafeError('Plugin manifest "id" must be 2-41 lowercase letters, numbers, or hyphens.')
   }
-  if (RESERVED_IDS.has(id)) {
+  if (RESERVED_PLUGIN_IDS.has(id)) {
     throw new SafeError(`Plugin id "${id}" is reserved for a built-in provider.`)
   }
 
@@ -58,13 +59,25 @@ export function validateManifest(raw: unknown, pluginDir: string): PluginManifes
   if (!entry || isAbsolute(entry) || !/\.(c|m)?js$/i.test(entry)) {
     throw new SafeError('Plugin manifest "entry" must be a relative .js/.cjs/.mjs file.')
   }
-  const resolvedEntry = resolve(pluginDir, entry)
-  const rel = relative(resolve(pluginDir), resolvedEntry)
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+  const resolvedDir = resolve(pluginDir)
+  const resolvedEntry = resolve(resolvedDir, entry)
+  const rel = relative(resolvedDir, resolvedEntry)
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || isAbsolute(rel)) {
     throw new SafeError('Plugin entry path escapes the plugin directory.')
   }
   if (!existsSync(resolvedEntry) || !statSync(resolvedEntry).isFile()) {
     throw new SafeError(`Plugin entry file "${entry}" was not found.`)
+  }
+  try {
+    const realDir = realpathSync(resolvedDir)
+    const realEntry = realpathSync(resolvedEntry)
+    const realRel = relative(realDir, realEntry)
+    if (!realRel || realRel === '..' || realRel.startsWith(`..${sep}`) || realRel.startsWith('../') || isAbsolute(realRel)) {
+      throw new SafeError('Plugin entry path escapes the plugin directory.')
+    }
+  } catch (e) {
+    if (e instanceof SafeError) throw e
+    throw new SafeError(`Plugin entry file "${entry}" could not be verified.`)
   }
 
   const capsRaw = Array.isArray(obj.capabilities) ? obj.capabilities : []
@@ -135,6 +148,7 @@ export interface WorkerSecretRequestMessage {
 export interface HostSecretResponseMessage {
   kind: 'secret-res'
   id: number
+  version?: number
   error?: string
 }
 
@@ -142,6 +156,7 @@ export interface HostSecretsSyncMessage {
   kind: 'secrets-sync'
   instanceId: string
   secrets: Record<string, string>
+  version?: number
 }
 
 export interface WorkerPushAlertMessage {

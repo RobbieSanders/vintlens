@@ -105,7 +105,12 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       setLocalStatus(r.status)
       if (r.url) setLocalClip(r.url)
     })
-    return () => { window.clearInterval(t); window.removeEventListener('keydown', key); offStop(); offStatus(); offLocal(); stop() }
+    return () => {
+      window.clearInterval(t)
+      window.removeEventListener('keydown', key)
+      try { window.speechSynthesis?.cancel() } catch { /* ignore */ }
+      offStop(); offStatus(); offLocal(); stop()
+    }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Local detection frame with boxes.
@@ -133,17 +138,25 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
     const finish = (reason: string): void => {
       if (gen !== generation.current) return
       stop()
+      setLoading(false)
+      setStatus('')
       setView('local'); setReplay(true)
       void api.popupDiag('livePlaybackStage55', reason)
       setLocalStatus(`${reason} · Snapshot shown`)
       void api.popupDiag('localPreview53Status', `${reason} · Snapshot shown`)
     }
+    let timeout: number | null = null
     const detach = attachHls(video, url, {
       live: false,
       onError: details => finish(`Video failed: ${details}`),
       onFirstFrame: () => {
         if (gen !== generation.current) return
         first = true
+        if (timeout !== null) { window.clearTimeout(timeout); timeout = null }
+        // Guard against a stalled clip after playback starts without cutting off 20s/30s clips.
+        timeout = window.setTimeout(() => finish('Recording preview timed out'), 45000)
+        setLoading(false)
+        setStatus('')
         void api.popupDiag('liveClipFirstFrame55', Math.round(performance.now() - began))
         void api.popupDiag('livePlaybackStage55', 'First video frame rendered')
         void api.popupDiag('previewSource', 'Local recorded event')
@@ -152,8 +165,8 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
     })
     const onEnded = (): void => finish(first ? 'Recording ended' : 'No video frame decoded')
     video.addEventListener('ended', onEnded)
-    const timeout = window.setTimeout(() => finish(first ? 'Recording preview timed out' : 'Video did not start'), 20000)
-    cleanup.current = () => { window.clearTimeout(timeout); video.removeEventListener('ended', onEnded); detach() }
+    timeout = window.setTimeout(() => finish('Video did not start'), 20000)
+    cleanup.current = () => { if (timeout !== null) window.clearTimeout(timeout); video.removeEventListener('ended', onEnded); detach() }
   }
 
   useEffect(() => { if (localClip) playLocal(localClip) }, [localClip]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -229,7 +242,8 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       if (frames >= 0 && readySince > 0 && t - lastFrameAt > 4000) { readySince = 0; setStatus('Preview buffering…') }
       if (readySince > 0) { setLoading(false); setStatus('Live preview · Muted') }
       else if (output && t - playerAt >= 10000) {
-        setView('video'); setLoading(false); setStatus('Preview connected · Muted')
+        if (!keepSnapshot) setView('video')
+        setLoading(false); setStatus(keepSnapshot ? 'Detection snapshot · Live stream quiet' : 'Preview connected · Muted')
         if (!fallbackReported) { fallbackReported = true; void api.popupDiag('previewState', 'Video output reported; displayed frames not confirmed') }
       }
     }, 1000)
@@ -288,7 +302,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
   }
 
   useEffect(() => {
-    if (!payload.previewAllowed) return
+    if (!payload.previewAllowed || payload.local?.clipUrl) return
     if (payload.test || payload.previewMode === LIVE) { void startLive(); return }
     if (!payload.hasHistory) {
       if (payload.previewMode === RECORDING) { void api.popupDiag('previewSource', 'Live fallback · event history pending'); void startLive() }

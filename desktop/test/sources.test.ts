@@ -245,4 +245,69 @@ describe('Phase 2 AppSession & AlertPreferences capability / namespaced matching
     }
     expect(opts.matches(rtspLocalAlert)).toBe(true)
   })
+
+  it('does not mark a source as errored on transient clip/thumbnail failures, only on SESSION_EXPIRED', async () => {
+    const dir = makeTempDir()
+    const box: SecretBox = {
+      available: () => true,
+      encrypt: plain => Buffer.from(plain, 'utf8'),
+      decrypt: data => data.toString('utf8')
+    }
+    const appLock = new AppLockVault(join(dir, 'lock.bin'), box)
+    await appLock.createPin('123456')
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), box)
+    const vault = new SessionVault(appLock, sourceVault)
+    const sources = new SourceManager(vault, {
+      onCamerasLoaded: vi.fn(),
+      onSourcesChanged: vi.fn(),
+      startAlerts: vi.fn(),
+      stopAlerts: vi.fn(),
+      alertsEnabled: () => false
+    })
+
+    let mode: '404' | 'expired' = '404'
+    const provider: CameraProvider = {
+      id: 'cloud-cam',
+      name: 'Cloud Cam',
+      setupSchema: () => [],
+      connect: async () => ({ status: 'connected' }),
+      listCameras: async () => [],
+      fetchThumbnail: async () => {
+        if (mode === '404') throw new Error('HTTP 404 thumbnail not found')
+        throw new Error('SESSION_EXPIRED: Sign in again')
+      },
+      resolveClipUrl: async () => {
+        if (mode === '404') throw new Error('Clip link expired')
+        throw new Error('SESSION_EXPIRED: Sign in again')
+      },
+      disconnect: async () => {}
+    }
+    sources.registerProvider(provider)
+    await sourceVault.upsert({
+      instanceId: 'cloud-1',
+      providerId: 'cloud-cam',
+      label: 'Cloud Cam',
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      metadata: { status: 'connected', error: '' },
+      secrets: { token: 'abc' }
+    })
+    const ev: History = {
+      kind: 'Person seen', camera: 'Porch', time: Date.now(), panel: '1', device: '2',
+      clip: '', thumbnail: 'https://example.com/t.jpg', storageProvider: '', clipAuth: '', hdAuth: '',
+      historyId: 'h1', sourceId: 'cloud-1', providerId: 'cloud-cam'
+    }
+
+    // Transient thumbnail/clip errors must NOT mark the whole source as 'error'.
+    expect(await sources.fetchEventThumbnail(ev)).toBeNull()
+    expect(sources.listSummaries()[0].status).toBe('connected')
+    await expect(sources.resolveClipUrl(ev)).rejects.toThrow('Clip link expired')
+    expect(sources.listSummaries()[0].status).toBe('connected')
+
+    // Explicit SESSION_EXPIRED still marks the source expired cleanly.
+    mode = 'expired'
+    expect(await sources.fetchEventThumbnail(ev)).toBeNull()
+    expect(sources.listSummaries()[0].status).toBe('expired')
+  })
 })

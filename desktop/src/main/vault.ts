@@ -3,7 +3,7 @@
 // 2. SourceVault   — encrypted multi-source account/credential storage with per-source SecretStore isolation.
 // 3. SessionVault  — lightweight provider-agnostic wrapper pairing AppLockVault + SourceVault.
 // All secrets are encrypted with the OS credential store (Electron safeStorage → Windows DPAPI).
-import { pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
+import { pbkdf2, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { promisify } from 'node:util'
@@ -35,41 +35,63 @@ interface AppLockData {
 
 export class AppLockVault {
   private readonly storage = new Mutex()
+  private cache: AppLockData | null | undefined = undefined
 
   constructor(private readonly file: string, private readonly box: SecretBox, private readonly now: () => number = Date.now) {}
 
   exists(): boolean { return existsSync(this.file) }
 
-  private read(): AppLockData {
-    if (!this.exists()) throw new SafeError('Set up a six-digit PIN first.')
+  private readFromDisk(): AppLockData {
+    if (!this.exists()) {
+      this.cache = null
+      throw new SafeError('Set up a six-digit PIN first.')
+    }
     if (!this.box.available()) throw new SafeError('PIN storage unavailable.')
     const plain = this.box.decrypt(readFileSync(this.file))
     const data = JSON.parse(plain) as AppLockData
     if (!data || typeof data.id !== 'string' || typeof data.salt !== 'string' || typeof data.pin !== 'string') {
       throw new SafeError('PIN storage unavailable.')
     }
-    return data
+    this.cache = { ...data }
+    return { ...data }
+  }
+
+  private read(): AppLockData {
+    if (!this.exists()) {
+      this.cache = null
+      throw new SafeError('Set up a six-digit PIN first.')
+    }
+    if (this.cache) return { ...this.cache }
+    return this.readFromDisk()
   }
 
   private write(data: AppLockData): void {
     if (!this.box.available()) throw new SafeError('Encryption key unavailable.')
     mkdirSync(dirname(this.file), { recursive: true })
-    const temp = this.file + '.tmp'
-    writeFileSync(temp, this.box.encrypt(JSON.stringify(data)))
-    try { renameSync(temp, this.file) } catch { throw new SafeError('Could not save encrypted PIN.') }
+    const temp = `${this.file}.${randomUUID().slice(0, 8)}.tmp`
+    try {
+      writeFileSync(temp, this.box.encrypt(JSON.stringify(data)))
+      renameSync(temp, this.file)
+      this.cache = { ...data }
+    } catch {
+      try { rmSync(temp, { force: true }) } catch { /* ignore */ }
+      throw new SafeError('Could not save encrypted PIN.')
+    }
   }
 
   clear(): void {
-    rmSync(this.file, { force: true })
-    rmSync(this.file + '.tmp', { force: true })
+    this.cache = null
+    try { rmSync(this.file, { force: true }) } catch { /* ignore */ }
+    try { rmSync(this.file + '.tmp', { force: true }) } catch { /* ignore */ }
   }
 
   private current(): AppLockData {
     try {
       return this.read()
-    } catch {
-      this.clear()
-      throw new SafeError('PIN storage unavailable. Create a new PIN.')
+    } catch (e) {
+      if (e instanceof SafeError) throw e
+      // Never silently delete app_lock_vault.bin on transient FS/DPAPI errors while SourceVault remains intact.
+      throw new SafeError('PIN storage temporarily unavailable. Try again or reset ArgusView.')
     }
   }
 
@@ -196,9 +218,18 @@ export class AppLockVault {
       const d = this.current()
       d.verifiedAt = 0
       d.manualLock = true
-      this.write(d)
+      this.cache = { ...d }
+      void this.storage.run(() => {
+        if (!this.exists()) return
+        try {
+          const latest = this.readFromDisk()
+          latest.verifiedAt = 0
+          latest.manualLock = true
+          this.write(latest)
+        } catch { /* best effort */ }
+      })
     } catch {
-      this.clear()
+      // Never delete PIN vault on transient revoke error.
     }
   }
 
@@ -242,18 +273,22 @@ function cloneSource(record: SourceRecord): SourceRecord {
 
 export class SourceVault {
   private readonly storage = new Mutex()
+  private cache: SourceRecord[] | null = null
 
   constructor(private readonly file: string, private readonly box: SecretBox, private readonly now: () => number = Date.now) {}
 
   exists(): boolean { return existsSync(this.file) }
 
-  private readAll(): SourceRecord[] {
-    if (!this.exists()) return []
+  private readAllFromDisk(): SourceRecord[] {
+    if (!this.exists()) {
+      this.cache = []
+      return []
+    }
     if (!this.box.available()) throw new SafeError('Source storage unavailable.')
     const plain = this.box.decrypt(readFileSync(this.file))
     const parsed = JSON.parse(plain) as Partial<SourceVaultData>
     if (!parsed || !Array.isArray(parsed.sources)) throw new SafeError('Source storage unavailable.')
-    return parsed.sources
+    const list = parsed.sources
       .filter((s): s is SourceRecord => !!s && typeof s.instanceId === 'string' && typeof s.providerId === 'string')
       .map(s => cloneSource({
         ...s,
@@ -264,19 +299,32 @@ export class SourceVault {
         metadata: s.metadata && typeof s.metadata === 'object' ? s.metadata : {},
         secrets: s.secrets && typeof s.secrets === 'object' ? s.secrets : {}
       }))
+    this.cache = list.map(cloneSource)
+    return list
+  }
+
+  private readAll(): SourceRecord[] {
+    if (this.cache !== null) return this.cache.map(cloneSource)
+    return this.readAllFromDisk()
   }
 
   private writeAll(sources: SourceRecord[]): void {
     if (!this.box.available()) throw new SafeError('Encryption key unavailable.')
     mkdirSync(dirname(this.file), { recursive: true })
-    const temp = this.file + '.tmp'
+    const temp = `${this.file}.${randomUUID().slice(0, 8)}.tmp`
     const payload: SourceVaultData = { version: 1, sources }
-    writeFileSync(temp, this.box.encrypt(JSON.stringify(payload)))
-    try { renameSync(temp, this.file) } catch { throw new SafeError('Could not save encrypted camera sources.') }
+    try {
+      writeFileSync(temp, this.box.encrypt(JSON.stringify(payload)))
+      renameSync(temp, this.file)
+      this.cache = sources.map(cloneSource)
+    } catch {
+      try { rmSync(temp, { force: true }) } catch { /* ignore */ }
+      throw new SafeError('Could not save encrypted camera sources.')
+    }
   }
 
   list(): SourceRecord[] {
-    try { return this.readAll() } catch { return [] }
+    try { return this.readAll() } catch { return this.cache ? this.cache.map(cloneSource) : [] }
   }
 
   get(instanceId: string): SourceRecord | null {
@@ -289,7 +337,7 @@ export class SourceVault {
 
   upsert(record: SourceRecord): Promise<SourceRecord> {
     return this.storage.run(() => {
-      const all = this.exists() ? this.readAll() : []
+      const all = this.exists() ? this.readAllFromDisk() : []
       const now = this.now()
       const next = cloneSource({
         ...record,
@@ -306,7 +354,7 @@ export class SourceVault {
 
   update(instanceId: string, mutator: (record: SourceRecord) => SourceRecord | void): Promise<SourceRecord | null> {
     return this.storage.run(() => {
-      const all = this.exists() ? this.readAll() : []
+      const all = this.exists() ? this.readAllFromDisk() : []
       const idx = all.findIndex(s => s.instanceId === instanceId)
       if (idx < 0) return null
       const draft = cloneSource(all[idx])
@@ -322,8 +370,11 @@ export class SourceVault {
 
   remove(instanceId: string): Promise<boolean> {
     return this.storage.run(() => {
-      if (!this.exists()) return false
-      const all = this.readAll()
+      if (!this.exists()) {
+        this.cache = []
+        return false
+      }
+      const all = this.readAllFromDisk()
       const filtered = all.filter(s => s.instanceId !== instanceId)
       if (filtered.length === all.length) return false
       if (filtered.length === 0) this.clearSync()
@@ -333,8 +384,9 @@ export class SourceVault {
   }
 
   clearSync(): void {
-    rmSync(this.file, { force: true })
-    rmSync(this.file + '.tmp', { force: true })
+    this.cache = []
+    try { rmSync(this.file, { force: true }) } catch { /* ignore */ }
+    try { rmSync(this.file + '.tmp', { force: true }) } catch { /* ignore */ }
   }
 
   clear(): Promise<void> {

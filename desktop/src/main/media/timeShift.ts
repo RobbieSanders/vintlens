@@ -2,7 +2,8 @@
 // an optional rolling HLS (fMP4) buffer for local DVR / event clips, and an optional
 // newest-frame-only 320x180 RGB output for live local detection.
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TimeShiftPlaylist } from '../core/timeShiftPlaylist'
 import type { Stream } from '../core/provider'
@@ -26,7 +27,8 @@ export function deleteTree(dir: string): void {
 /** Newest-frame-only consumer (LiveFrameSource equivalent). */
 export class LiveFrames {
   private latest: LiveFrame | null = null
-  private buffer: Buffer = Buffer.alloc(0)
+  private readonly frameBuf = new Uint8Array(FRAME_BYTES)
+  private offset = 0
   private sampledAt = 0
   private interval: number
   lastFrameAt = 0
@@ -40,16 +42,21 @@ export class LiveFrames {
   constructor(intervalMs: number) { this.interval = Math.max(250, intervalMs) }
 
   push(chunk: Buffer): void {
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk
-    while (this.buffer.length >= FRAME_BYTES) {
-      const frame = this.buffer.subarray(0, FRAME_BYTES)
-      this.buffer = this.buffer.subarray(FRAME_BYTES)
-      this.onFrame(frame)
+    let pos = 0
+    while (pos < chunk.length) {
+      const need = FRAME_BYTES - this.offset
+      const take = Math.min(need, chunk.length - pos)
+      this.frameBuf.set(chunk.subarray(pos, pos + take), this.offset)
+      this.offset += take
+      pos += take
+      if (this.offset === FRAME_BYTES) {
+        this.offset = 0
+        this.onFrame(this.frameBuf)
+      }
     }
-    if (this.buffer.length) this.buffer = Buffer.from(this.buffer)
   }
 
-  private onFrame(frame: Buffer): void {
+  private onFrame(frame: Uint8Array): void {
     const now = performance.now()
     this.received++
     this.lastFrameAt = now
@@ -126,7 +133,7 @@ export class TimeShiftRecorder {
     this.index = join(this.dir, 'buffer.m3u8')
     this.playbackIndex = join(this.dir, 'playback.m3u8')
     const relayed = usesRelay(stream)
-    const args = rtspInput(stream, { lowLatency: this.liveMode, hardware: this.liveMode })
+    const args = rtspInput(stream, { lowLatency: this.liveMode, hardware: this.liveMode, realtime: true })
     if (this.recordEnabled) {
       args.push('-map', '0:v:0')
       if (options.transcode) args.push(...videoEncoderArgs('record'))
@@ -139,7 +146,9 @@ export class TimeShiftRecorder {
         '-hls_segment_filename', 'segment-%08d.m4s', 'buffer.m3u8')
     }
     if (this.liveMode) {
-      args.push('-map', '0:v:0', '-an', '-vf', `fps=5,scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:flags=bicubic`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1')
+      // Preserve aspect ratio with black letterbox/pillarbox so portrait doorbells & 4:3 cameras aren't stretched;
+      // detectContentBounds() in AI preprocessing crops the bars automatically.
+      args.push('-map', '0:v:0', '-an', '-vf', `fps=5,scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${FRAME_WIDTH}:${FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1')
     }
     if (!this.recordEnabled && !this.liveMode) { deleteTree(this.dir); throw new Error('Recorder has no output') }
     try {
@@ -207,7 +216,8 @@ export class TimeShiftRecorder {
     if (freeBytes(this.dir) < MIN_FREE) { this.healthNote = 'Low free storage'; return false }
     this.status = this.completed > 0 ? 'Completed footage available' : count > 0 ? 'Segment files present; waiting for completed manifest' : 'Waiting for first recorded segment'
     const indexSize = sizes.get('buffer.m3u8') ?? 0
-    if (indexSize > 0 && indexSize <= 65536) {
+    const maxIndexBytes = Math.max(65536, this.maxSegments * 96 + 4096)
+    if (indexSize > 0 && indexSize <= maxIndexBytes) {
       try {
         let view = TimeShiftPlaylist.parse(readFileSync(this.index, 'utf8'), this.maxSegments)
         view = view.retainSuffix(this.retentionMs, this.maxBytes - 16 * 1024 * 1024, name => sizes.get(name) ?? 0)
@@ -274,19 +284,39 @@ export class TimeShiftRecorder {
     }
     const segments = view.segments.slice(first)
     if (!segments.length) throw new Error('No recorded footage yet')
-    const name = `export-${randomUUID()}.m3u8`
-    const target = Math.max(1, ...segments.map(s => Math.ceil(s.durationMs / 1000)))
-    writeFileSync(join(this.dir, name), `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${target}\n#EXT-X-MEDIA-SEQUENCE:${segments[0].sequence}\n#EXT-X-PLAYLIST-TYPE:VOD\n`
-      + (view.initSegment ? `#EXT-X-MAP:URI="${view.initSegment}"\n` : '') + segments.map(s => `#EXTINF:${(s.durationMs / 1000).toFixed(3)},\n${s.name}\n`).join('') + '#EXT-X-ENDLIST\n')
+    const stageDir = join(this.dir, `export-${randomUUID()}`)
+    mkdirSync(stageDir, { recursive: true })
+    const tmpDest = `${destination}.tmp.mp4`
     try {
-      const proc = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', name, '-c', 'copy', '-movflags', '+faststart', '-y', destination], { cwd: this.dir })
-      const code = await new Promise<number | null>(resolve => {
-        const timer = setTimeout(() => proc.kill(), 120000)
-        proc.onExit(c => { clearTimeout(timer); resolve(c) })
-      })
-      if (code !== 0) throw new Error('Clip export failed')
+      // Pin init + segments via hard-links so rolling deletion cannot delete them mid-export.
+      let cwd = stageDir
+      try {
+        if (view.initSegment) linkSync(join(this.dir, view.initSegment), join(stageDir, view.initSegment))
+        for (const s of segments) linkSync(join(this.dir, s.name), join(stageDir, s.name))
+      } catch {
+        cwd = this.dir
+      }
+      const name = cwd === stageDir ? 'export.m3u8' : `export-${randomUUID()}.m3u8`
+      const playlistPath = join(cwd, name)
+      const target = Math.max(1, ...segments.map(s => Math.ceil(s.durationMs / 1000)))
+      writeFileSync(playlistPath, `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${target}\n#EXT-X-MEDIA-SEQUENCE:${segments[0].sequence}\n#EXT-X-PLAYLIST-TYPE:VOD\n`
+        + (view.initSegment ? `#EXT-X-MAP:URI="${view.initSegment}"\n` : '') + segments.map(s => `#EXTINF:${(s.durationMs / 1000).toFixed(3)},\n${s.name}\n`).join('') + '#EXT-X-ENDLIST\n')
+      try {
+        const proc = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', name, '-c', 'copy', '-movflags', '+faststart', '-y', tmpDest], { cwd })
+        const code = await new Promise<number | null>(resolve => {
+          const timer = setTimeout(() => proc.kill(), 120000)
+          proc.onExit(c => { clearTimeout(timer); resolve(c) })
+        })
+        if (code !== 0 || !existsSync(tmpDest)) throw new Error('Clip export failed')
+        renameSync(tmpDest, destination)
+      } finally {
+        if (cwd === this.dir) { try { rmSync(playlistPath, { force: true }) } catch { /* ignore */ } }
+      }
+    } catch (e) {
+      try { rmSync(tmpDest, { force: true }) } catch { /* ignore */ }
+      throw e
     } finally {
-      rmSync(join(this.dir, name), { force: true })
+      deleteTree(stageDir)
     }
   }
 
@@ -298,9 +328,11 @@ export class TimeShiftRecorder {
   close(): void {
     if (this.closed) return
     this.closed = true
+    const dir = this.dir
+    this.process.onExit(() => {
+      void rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }).catch(() => {})
+    })
     this.process.kill()
-    // Give the killed process a moment to release file handles before deleting.
-    setTimeout(() => deleteTree(this.dir), 500)
   }
 
   static clearStale(cacheRoot: string): void {

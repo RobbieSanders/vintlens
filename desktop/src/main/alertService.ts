@@ -1,8 +1,8 @@
 // Port of AlertService: background monitoring while signed in (system tray replaces the
 // Android foreground service).
-import { needsConversion } from './media/ffmpeg'
+import { shouldDecode } from './media/ffmpeg'
 import { Notification, net, type NativeImage } from 'electron'
-import { AlertExtras, AlertPreferences } from './alertPrefs'
+import { AlertExtras, AlertPreferences, alertCameraKey } from './alertPrefs'
 import type { AccessController } from './access'
 import * as AlertLogic from './core/alertLogic'
 import { AlertWindow } from './core/alertLogic'
@@ -105,7 +105,11 @@ export class AlertService {
   private unsubscribe: (() => void) | null = null
 
   constructor(private readonly deps: AlertDeps) {
-    deps.popups.onClosed = owner => { deps.live.closeOwner(owner); deps.media.releaseOwner(owner) }
+    deps.popups.onClosed = (owner, unexpected) => {
+      deps.live.closeOwner(owner)
+      deps.media.releaseOwner(owner)
+      if (unexpected && this.activeOverlay) this.dismissPopup('Popup closed externally')
+    }
     deps.popups.onVisibility = state => this.diag('windowVisibility', `${state} · ${EventTimestamp.display(Date.now())}`)
     this.unsubscribe = deps.options.prefs.onChange(key => setImmediate(() => this.preferencesChanged(key)))
     // Clear any stale live-session marker left behind by a reboot or abrupt app exit.
@@ -138,9 +142,7 @@ export class AlertService {
     const until = minutes > 0 ? Date.now() + minutes * 60000 : 0
     this.options.setCameraSnoozeUntil(cameraKey, until)
     if (until > 0 && this.activeAlert) {
-      const activeCam = AlertPreferences.isLocalMotion(this.activeAlert)
-        ? this.activeAlert.key.split(':local-motion:')[0]
-        : this.activeAlert.cameraKey ?? (this.activeAlert.history ? `${this.activeAlert.history.panel}:${this.activeAlert.history.device}` : '')
+      const activeCam = alertCameraKey(this.activeAlert)
       if (activeCam === cameraKey) this.closePopup('Camera snoozed')
     }
     return until
@@ -245,6 +247,7 @@ export class AlertService {
     if (this.running) { this.refreshRealtime(); return }
     this.started = Date.now()
     this.running = true
+    this.scheduleSnoozeRefresh()
     this.refreshTrayStatus()
     this.pollTimer = setInterval(() => { void this.pollIfDue() }, 1000)
     this.motionTimer = setInterval(() => { void this.checkLocalMotion() }, 500)
@@ -440,7 +443,7 @@ export class AlertService {
         if (!this.deps.extras.first(a.key, Date.now())) { duplicates++; continue }
         if (!this.options.matches(a)) { blocked++; this.deps.extras.record(a.kind, 'Suppressed by notification settings', a.camera); continue }
         if (this.crossDuplicate(a, false)) { duplicates++; continue }
-        const camKey = a.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : '')
+        const camKey = alertCameraKey(a)
         const localAt = camKey ? this.recentLocalAlerts.get(camKey) : undefined
         if (a.kind !== 'Doorbell pressed' && localAt !== undefined && Date.now() - localAt <= 60000) {
           duplicates++
@@ -492,6 +495,14 @@ export class AlertService {
       const marker = this.deps.vault.sessionMarker()
       const block = this.motionBlock()
       const active = this.activeAlert
+      const awaitingHandoff = !!active && this.handoff.requested(active.key)
+      if (!awaitingHandoff && block) {
+        if (this.localMonitors.size) {
+          for (const m of this.localMonitors.values()) m.pause('Paused · ' + block)
+        }
+        this.closeSharedAi()
+        return
+      }
       const inv = await this.deps.sources.previewInventory().catch(() => ({ cameras: [] as Camera[], cached: false }))
       const aiCapableKeys = new Set(inv.cameras.filter(c => c.capabilities.localAiSupported).map(c => c.key))
       let wanted: string[]
@@ -540,42 +551,77 @@ export class AlertService {
         const captured = monitor.takeEventPreview()
         return { key, event, captured }
       }))
-      let delivered = false
+      const live = this.d.str('liveEngine54', '').startsWith('Live')
+      const candidates: Array<{ key: string; event: Alert; captured: LocalEventPreview | null }> = []
       for (const res of results) {
         if (res.status !== 'fulfilled' || !res.value) continue
         const { key, event, captured } = res.value
-        if (!event || delivered) { captured?.close(); continue }
-        const live = this.d.str('liveEngine54', '').startsWith('Live')
+        if (!event) { captured?.close(); continue }
+        if (!this.deps.access.motionTestActive() && this.motionBlock() === '' && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker)) {
+          candidates.push({ key, event, captured })
+        } else {
+          captured?.close()
+          this.diag('motionDecision', 'Alert suppressed: settings or authorization changed')
+        }
+      }
+      // Pick the highest-priority detection for the single popup slot, while archiving & sending webhooks for all valid detections.
+      let primaryIdx = -1
+      for (let i = 0; i < candidates.length; i++) {
+        if (primaryIdx < 0 || AlertLogic.prefer(candidates[i].event.kind, candidates[i].event.arm, candidates[i].event.time, candidates[primaryIdx].event.kind, candidates[primaryIdx].event.arm, candidates[primaryIdx].event.time)) {
+          primaryIdx = i
+        }
+      }
+      const now = Date.now()
+      for (let i = 0; i < candidates.length; i++) {
+        const { key, event, captured } = candidates[i]
+        this.recentLocalAlerts.set(key, now)
+        for (const [k, at] of this.recentLocalAlerts) if (now - at > 120000) this.recentLocalAlerts.delete(k)
+        let savedId: string | undefined
+        const clipBeforeDeliver = captured?.clip ?? null
+        if (this.options.saveLocalEvents()) {
+          const peakConf = captured?.boxes.reduce((m, b) => Math.max(m, b.confidence), 0) ?? 0
+          const cam = inv.cameras.find(c => c.key === key)
+          savedId = this.deps.localEvents.record({
+            time: event.time, camera: event.camera, cameraKey: key,
+            sourceName: cam?.sourceName, providerId: cam?.providerId,
+            kind: event.kind,
+            confidence: peakConf, arm: event.arm,
+            pixels: captured?.pixels ?? null, width: FRAME_WIDTH, height: FRAME_HEIGHT,
+            boxes: captured?.boxes ?? [], capMb: this.options.localEventsCapMb()
+          })
+          this.savedLocalEventIds.set(event.key, savedId)
+          if (this.savedLocalEventIds.size > 16) this.savedLocalEventIds.delete(this.savedLocalEventIds.keys().next().value!)
+        }
+
+        if (i !== primaryIdx) {
+          // Secondary simultaneous detection: still archive its clip & fire webhook, without stealing the primary popup.
+          if (savedId && clipBeforeDeliver && this.options.saveLocalEvents()) {
+            this.archiveClip(savedId, captured!.detachClip()!, true)
+          }
+          const hook = this.options.webhookConfig()
+          if (hook.enabled && hook.url.trim()) {
+            const snap = savedId && hook.includeSnapshot ? this.deps.localEvents.snapshotDataUrl(savedId) : null
+            const peakConf = captured?.boxes.reduce((m, b) => Math.max(m, b.confidence), 0) ?? 0
+            void sendWebhook(hook, {
+              kind: event.kind, camera: event.camera, cameraKey: key, arm: event.arm, time: event.time,
+              source: live ? 'ArgusView live detection' : 'ArgusView buffered detection', confidence: peakConf, snapshotDataUrl: snap
+            }).then(res => this.diag('webhookStatus', res.ok ? `OK (${res.status}) · ${EventTimestamp.display(Date.now())}` : `Failed: ${res.detail}`))
+          }
+          captured?.close()
+          continue
+        }
+
         if (!this.handoff.beginDelivery(event.key)) { captured?.close(); continue }
         this.pendingLocal = captured
         try {
-          if (!this.deps.access.motionTestActive() && this.motionBlock() === '' && marker === this.deps.vault.sessionMarker() && this.options.localMotionMatches(event, marker)) {
-            const now = Date.now()
-            this.recentLocalAlerts.set(key, now)
-            for (const [k, at] of this.recentLocalAlerts) if (now - at > 120000) this.recentLocalAlerts.delete(k)
-            let savedId: string | undefined
-            const clipBeforeDeliver = captured?.clip ?? null
-            if (this.options.saveLocalEvents()) {
-              const peakConf = captured?.boxes.reduce((m, b) => Math.max(m, b.confidence), 0) ?? 0
-              savedId = this.deps.localEvents.record({
-                time: event.time, camera: event.camera, cameraKey: key, kind: event.kind,
-                confidence: peakConf, arm: event.arm,
-                pixels: captured?.pixels ?? null, width: FRAME_WIDTH, height: FRAME_HEIGHT,
-                boxes: captured?.boxes ?? [], capMb: this.options.localEventsCapMb()
-              })
-              this.savedLocalEventIds.set(event.key, savedId)
-              if (this.savedLocalEventIds.size > 16) this.savedLocalEventIds.delete(this.savedLocalEventIds.keys().next().value!)
+          this.deliverReal(event, now, now, 0, 0, live ? 'ArgusView live detection' : 'ArgusView buffered detection')
+          if (savedId && clipBeforeDeliver && this.options.saveLocalEvents()) {
+            if (captured?.clip === clipBeforeDeliver) {
+              this.archiveClip(savedId, captured.detachClip()!, true)
+            } else if (this.popupClip === clipBeforeDeliver) {
+              this.archiveClip(savedId, clipBeforeDeliver, false)
             }
-            this.deliverReal(event, now, now, 0, 0, live ? 'ArgusView live detection' : 'ArgusView buffered detection')
-            if (savedId && clipBeforeDeliver && this.options.saveLocalEvents()) {
-              if (captured?.clip === clipBeforeDeliver) {
-                this.archiveClip(savedId, captured.detachClip()!, true)
-              } else if (this.popupClip === clipBeforeDeliver) {
-                this.archiveClip(savedId, clipBeforeDeliver, false)
-              }
-            }
-            delivered = true
-          } else this.diag('motionDecision', 'Alert suppressed: settings or authorization changed')
+          }
         } finally {
           this.pendingLocal = null
           captured?.close()
@@ -613,7 +659,7 @@ export class AlertService {
       return
     }
     const replacing = this.activeAlert !== null
-    const eventCamKey = local ? event.key.split(':local-motion:')[0] : event.cameraKey ?? (event.history ? `${event.history.panel}:${event.history.device}` : '')
+    const eventCamKey = alertCameraKey(event)
     this.deps.notifyDashboard?.({ camera: event.camera, cameraKey: eventCamKey, kind: event.kind, time: event.time })
     const hook = this.options.webhookConfig()
     if (hook.enabled && hook.url.trim()) {
@@ -622,7 +668,7 @@ export class AlertService {
       const peakConf = local ? (this.pendingLocal?.boxes.reduce((m, b) => Math.max(m, b.confidence), 0) ?? 0) : 0
       void sendWebhook(hook, {
         kind: event.kind, camera: event.camera, cameraKey: eventCamKey, arm: event.arm, time: event.time, source, confidence: peakConf, snapshotDataUrl: snap
-      })
+      }).then(res => this.diag('webhookStatus', res.ok ? `OK (${res.status}) · ${EventTimestamp.display(Date.now())}` : `Failed: ${res.detail}`))
     }
     if (this.showEvent(event)) {
       if (local) {
@@ -684,8 +730,17 @@ export class AlertService {
         // Start connecting FFmpeg immediately while the popup window boots its renderer.
         if (payload.previewAllowed && (test || payload.previewMode === AlertLogic.LIVE)) void this.prewarmPopupLive(a)
       } else {
+        if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
         if (this.popupClipToken) { this.deps.media.unregisterDir(this.popupClipToken); this.popupClipToken = null }
         if (this.popupClip) { this.deleteClipWhenIdle(this.popupClip); this.popupClip = null }
+      }
+    }
+    // Even when using Windows Notifications (overlay off) or Snapshot/Text popups, request deferred
+    // local clip handoff if event archiving is enabled so the MP4 clip is still saved to Local Events.
+    if (!overlayShown && this.pendingLocal?.deferredClip && this.options.saveLocalEvents()) {
+      if (this.handoff.request(a.key)) {
+        if (this.localTimeout) clearTimeout(this.localTimeout)
+        this.localTimeout = setTimeout(() => this.failDeferredLocalClip(a.key, 'Recording preparation timed out'), 10000)
       }
     }
     let posted = false, toast = false, error = ''
@@ -790,11 +845,11 @@ export class AlertService {
   private applyDeferredLocalClip(ready: LocalEventPreview): void {
     try {
       const event = this.activeAlert
-      if (!event || event.key !== ready.key || !this.handoff.requested(ready.key) || !this.activeOverlay) return
+      if (!event || event.key !== ready.key || !this.handoff.requested(ready.key)) return
       if (!this.handoff.complete(ready.key)) return
       if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
       const savedId = this.savedLocalEventIds.get(ready.key)
-      const wantRecordedPopup = this.options.localPreviewMode() === 'Recorded video'
+      const wantRecordedPopup = this.activeOverlay && this.options.localPreviewMode() === 'Recorded video'
       const clipFile = ready.clip
       const popupCanShow = wantRecordedPopup && this.localImageAllowed(event, ready.session)
       if (!popupCanShow) {
@@ -879,7 +934,7 @@ export class AlertService {
       const camera = result.cameras.find(c => c.key === cameraKey)
       const chosen = camera && camera.capabilities.continuousStream ? selectFfmpegStream(camera.streams, false) : null
       if (!camera || !chosen || !this.running || !this.deps.awake()) return
-      const decoded = needsConversion(chosen)
+      const decoded = shouldDecode(chosen)
       const transcode = !decoded && this.deps.transcode()
       this.deps.live.prewarm(chosen, { audio: false, transcode, decode: decoded, lowLatency: true, hardware: !this.options.softwarePreview() }, 0, camera.key, keep)
     } catch { /* speculative prewarm is best-effort */ }
@@ -893,7 +948,7 @@ export class AlertService {
       if (!matched || this.activeAlert !== a || !this.activeOverlay) return
       const sender = this.deps.popups.webContentsId
       if (sender <= 0) return
-      const decoded = needsConversion(matched.chosen)
+      const decoded = shouldDecode(matched.chosen)
       const transcode = !decoded && this.deps.transcode()
       this.deps.live.prewarm(matched.chosen, { audio: false, transcode, decode: decoded, lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matched.matchedKey)
     } catch { /* normal popupLiveStream will handle fallback/diagnostics */ }
@@ -912,7 +967,7 @@ export class AlertService {
     if (!matched || this.activeAlert !== a || !this.popupAllowed()) { this.diag('previewState', 'No unique compatible stream'); throw new SafeError('Preview unavailable') }
     const { chosen, matchedKey } = matched
     // Matches LiveVideo's exact stream key (compatibility decoding instead of slow H.264 re-encode) so warm connections are reused.
-    const decoded = needsConversion(chosen)
+    const decoded = shouldDecode(chosen)
     const transcode = !decoded && this.deps.transcode()
     const id = this.deps.live.open(chosen, { audio: false, transcode, decode: decoded, lowLatency: true, hardware: !this.options.softwarePreview() }, sender, matchedKey)
     this.diag('previewState', `Connecting · ${decoded ? 'compatibility decoding' : this.options.softwarePreview() ? 'software decoder' : 'hardware decoder'} · fast start`)
@@ -964,9 +1019,7 @@ export class AlertService {
     if (sender !== this.deps.popups.webContentsId) return
     const a = this.activeAlert
     if (action === 'snooze30' && a && !a.key.startsWith('test')) {
-      const camKey = AlertPreferences.isLocalMotion(a)
-        ? a.key.split(':local-motion:')[0]
-        : a.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : '')
+      const camKey = alertCameraKey(a)
       if (camKey) {
         this.options.setCameraSnoozeUntil(camKey, Date.now() + 30 * 60000)
         this.deps.foregroundToast(`Snoozed ${a.camera} alerts for 30 minutes.`)

@@ -7,6 +7,7 @@
 // - Runs a zoomed Motion-ROI second pass ONLY when Pass 1 misses and hardware is fast (<= 280 ms),
 //   keeping low-end CPUs smooth while boosting distant/indoor person detection dramatically.
 import { cpus } from 'node:os'
+import { basename } from 'node:path'
 import * as ort from 'onnxruntime-node'
 import { Framing, computeRoiCrop, detectContentBounds, enhance, reject, type Box, type ContentBounds } from './logic'
 import { decodeDfine, decodeYolox, nms, type DetectedBox, type DetectionLabel } from './yolox'
@@ -39,14 +40,21 @@ let modelPath = ''
 const input = new Float32Array(3 * PLANE)
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
 
+async function releaseSession(target: ort.InferenceSession | null): Promise<void> {
+  if (!target) return
+  try { await target.release() } catch { /* best effort */ }
+}
+
 async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
   if (!modelPath) throw new Error('Model path unavailable')
   // DirectML's GridSample operator corrupts D-FINE-M deformable-attention logits (producing ~6-15%
   // garbage scores instead of ~90%+); always run D-FINE-M on CPU while YOLOX-s uses DirectML GPU.
-  const isDfineModel = modelPath.toLowerCase().includes('dfine')
+  const isDfineModel = basename(modelPath).toLowerCase().includes('dfine')
   const effectiveGpu = wantGpu && !isDfineModel
   if (session && sessionGpu === effectiveGpu && sessionModelPath === modelPath) return session
+  const prev = session
   session = null
+  await releaseSession(prev)
   sessionGpu = effectiveGpu
   sessionModelPath = modelPath
   const threads = Math.min(isDfineModel ? 8 : 4, Math.max(2, Math.floor(cpus().length / 2)))
@@ -67,7 +75,10 @@ async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
     })
     activeProvider = 'cpu'
   }
-  if (candidate.inputNames.length < 1 || candidate.outputNames.length < 1) throw new Error('Unsupported AI model')
+  if (candidate.inputNames.length < 1 || candidate.outputNames.length < 1) {
+    await releaseSession(candidate)
+    throw new Error('Unsupported AI model')
+  }
   session = candidate
   return candidate
 }
@@ -91,16 +102,19 @@ async function runDfinePass(
   const scaleX = region.width / INPUT
   const scaleY = region.height / INPUT
 
+  const minX = region.x, maxX = Math.min(frameW - 1, region.x + region.width - 1)
+  const minY = region.y, maxY = Math.min(frameH - 1, region.y + region.height - 1)
+
   for (let y = 0; y < INPUT; y++) {
     const rowOffset = y * INPUT
-    const sy = Math.max(0, Math.min(frameH - 1, region.y + (y + 0.5) * scaleY - 0.5))
-    const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
+    const sy = Math.max(minY, Math.min(maxY, region.y + (y + 0.5) * scaleY - 0.5))
+    const y0 = Math.trunc(sy), y1 = Math.min(maxY, y0 + 1), fy = sy - y0
     const row0 = y0 * frameW, row1 = y1 * frameW
     const oneMinusFy = 1 - fy
     for (let x = 0; x < INPUT; x++) {
       const idx = rowOffset + x
-      const sx = Math.max(0, Math.min(frameW - 1, region.x + (x + 0.5) * scaleX - 0.5))
-      const x0 = Math.trunc(sx), x1 = Math.min(frameW - 1, x0 + 1), fx = sx - x0
+      const sx = Math.max(minX, Math.min(maxX, region.x + (x + 0.5) * scaleX - 0.5))
+      const x0 = Math.trunc(sx), x1 = Math.min(maxX, x0 + 1), fx = sx - x0
       const oneMinusFx = 1 - fx
       const p00 = (row0 + x0) * 3, p01 = (row0 + x1) * 3, p10 = (row1 + x0) * 3, p11 = (row1 + x1) * 3
       input[rBase + idx] = ((pixels[p00] * oneMinusFx + pixels[p01] * fx) * oneMinusFy + (pixels[p10] * oneMinusFx + pixels[p11] * fx) * fy) * inv255
@@ -109,12 +123,20 @@ async function runDfinePass(
     }
   }
 
-  const outputs = await model.run({ [model.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, INPUT, INPUT]) })
-  const logits = outputs['logits'].data as Float32Array
-  const predBoxes = outputs['pred_boxes'].data as Float32Array
-  // Decode down to 0.15 so a weak candidate can guide a zoomed ROI pass if Pass 1 misses threshold.
-  const weakFloor = Math.min(threshold, 0.15)
-  const decoded = decodeDfine(logits, predBoxes, weakFloor, enabled)
+  const inputTensor = new ort.Tensor('float32', input, [1, 3, INPUT, INPUT])
+  let outputs: ort.InferenceSession.OnnxValueMapType | null = null
+  let decoded: ReturnType<typeof decodeDfine>
+  try {
+    outputs = await model.run({ [model.inputNames[0]]: inputTensor })
+    const logits = outputs['logits'].data as Float32Array
+    const predBoxes = outputs['pred_boxes'].data as Float32Array
+    // Decode down to 0.15 so a weak candidate can guide a zoomed ROI pass if Pass 1 misses threshold.
+    const weakFloor = Math.min(threshold, 0.15)
+    decoded = decodeDfine(logits, predBoxes, weakFloor, enabled)
+  } finally {
+    inputTensor.dispose()
+    if (outputs) for (const t of Object.values(outputs)) t.dispose()
+  }
   const suppressed = nms(decoded.candidates, 0.65, 25)
 
   const mapToFull = (det: DetectedBox): Box | null => {
@@ -194,22 +216,32 @@ async function runYoloxPass(
       }
       continue
     }
-    const sy = Math.max(0, Math.min(frameH - 1, region.y + framing.sourceY(y)))
-    const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
+    const maxY = Math.min(frameH - 1, region.y + region.height - 1)
+    const maxX = Math.min(frameW - 1, region.x + region.width - 1)
+    const sy = Math.max(region.y, Math.min(maxY, region.y + framing.sourceY(y)))
+    const y0 = Math.trunc(sy), y1 = Math.min(maxY, y0 + 1), fy = sy - y0
     const row0 = y0 * frameW, row1 = y1 * frameW
     for (let x = padX; x < rightStart; x++) {
       const idx = rowOffset + x
-      const sx = Math.max(0, Math.min(frameW - 1, region.x + framing.sourceX(x)))
-      const x0 = Math.trunc(sx), x1 = Math.min(frameW - 1, x0 + 1), fx = sx - x0
+      const sx = Math.max(region.x, Math.min(maxX, region.x + framing.sourceX(x)))
+      const x0 = Math.trunc(sx), x1 = Math.min(maxX, x0 + 1), fx = sx - x0
       const p00 = (row0 + x0) * 3, p01 = (row0 + x1) * 3, p10 = (row1 + x0) * 3, p11 = (row1 + x1) * 3
       input[rBase + idx] = (pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy
       input[gBase + idx] = (pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy
       input[bBase + idx] = (pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy
     }
   }
-  const outputs = await model.run({ [model.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, INPUT, INPUT]) })
-  const raw = outputs[model.outputNames[0]].data as Float32Array
-  const decoded = decodeYolox(raw, INPUT, threshold, enabled)
+  const inputTensor = new ort.Tensor('float32', input, [1, 3, INPUT, INPUT])
+  let outputs: ort.InferenceSession.OnnxValueMapType | null = null
+  let decoded: ReturnType<typeof decodeYolox>
+  try {
+    outputs = await model.run({ [model.inputNames[0]]: inputTensor })
+    const raw = outputs[model.outputNames[0]].data as Float32Array
+    decoded = decodeYolox(raw, INPUT, threshold, enabled)
+  } finally {
+    inputTensor.dispose()
+    if (outputs) for (const t of Object.values(outputs)) t.dispose()
+  }
   const suppressed = nms(decoded.candidates, 0.45, 25)
   const boxes: Box[] = []
   for (const det of suppressed) {
@@ -328,7 +360,9 @@ port.on('message', ({ data }) => {
       const result = await infer(data)
       port.postMessage({ id: data.id, result })
     } catch (error) {
+      const prev = session
       session = null
+      await releaseSession(prev)
       port.postMessage({ id: data.id, error: 'Interpreter: ' + (error instanceof Error ? error.message : 'Error').slice(0, 120) })
     }
   })

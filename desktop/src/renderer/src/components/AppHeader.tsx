@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { Button } from './ui'
 import { Icon } from './Icon'
+import { useNow } from './ui'
+import { openShortcuts } from './ShortcutsDialog'
 import { markIcon } from '../icons'
-import { bool, num, useApp, type AppContext, type Screen } from '../state'
+import { bool, cameraInSource, filteredCameras, num, sourceFilterLabel, useApp, type AppContext, type Screen } from '../state'
 import type { CameraView, SourceStatus } from '../../../shared/types'
 
 /** One connected camera source as summarized in the header status pill and its popover. */
@@ -20,7 +21,12 @@ type Tone = 'ok' | 'armed' | 'warn' | 'bad' | 'off'
 
 const PROVIDER_TYPE: Record<string, string> = { rtsp: 'IP camera (RTSP)', onvif: 'ONVIF camera', bridge: 'Smart-home bridge' }
 const providerType = (id: string): string => PROVIDER_TYPE[id] ?? (id ? 'Connector plugin' : 'Camera source')
-const isArmed = (arm: string): boolean => !!arm && !/disarm|\boff\b|idle/i.test(arm)
+/** A real alarm mode reported by a source, or '' when nothing meaningful was reported ("Unknown", "None", "N/A", blank…). */
+const reportedArmOf = (arm: string | null | undefined): string => {
+  const v = (arm ?? '').trim()
+  return !v || /^(unknown|none|n\/?a|null|undefined|-+|—)$/i.test(v) ? '' : v
+}
+const isArmed = (arm: string): boolean => { const v = reportedArmOf(arm); return !!v && !/disarm|\boff\b|idle/i.test(v) }
 const norm = (s: string): string => s.trim().toLowerCase()
 
 function healthLabel(r: SourceRow): string {
@@ -70,17 +76,20 @@ function sourceRows(app: Pick<AppContext, 'sources' | 'allCameras' | 'overview'>
   const arms = overview?.sourceArms ?? []
   if (arms.length) {
     for (const a of arms) {
-      if (!a.arm) continue
+      const arm = reportedArmOf(a.arm)
+      if (!arm) continue
       const row = find(a.sourceId, a.sourceName)
-      if (row) row.arm = a.arm
-      else rows.push({ key: a.sourceId, label: a.sourceName || 'Alarm panel', providerId: '', status: null, cameras: 0, arm: a.arm })
+      if (row) row.arm = arm
+      else rows.push({ key: a.sourceId, label: a.sourceName || 'Alarm panel', providerId: '', status: null, cameras: 0, arm })
     }
-  } else if (overview?.arm) {
+  } else if (reportedArmOf(overview?.arm) && rows.length) {
     // Older backends report one alarm mode: pin it to the only source, or the only plugin source, if unambiguous.
+    // With no sources at all there is nothing that could report an alarm mode, so it is never shown.
+    const arm = reportedArmOf(overview?.arm)
     const plugins = rows.filter(r => r.providerId && !(r.providerId in PROVIDER_TYPE))
     const owner = rows.length === 1 ? rows[0] : plugins.length === 1 ? plugins[0] : undefined
-    if (owner) owner.arm = overview.arm
-    else unattributedArm = overview.arm
+    if (owner) owner.arm = arm
+    else unattributedArm = arm
   }
   return { rows, unattributedArm }
 }
@@ -107,33 +116,42 @@ export function showsAppHeader(screen: Screen): boolean { return HEADER_SCREENS.
 /** The single-row ArgusView command bar shared by every unlocked screen. */
 export function AppHeader(): React.JSX.Element {
   const app = useApp()
-  const { cameras, overview, screen } = app
+  const { overview, screen, sourceFilter } = app
+  // The dashboard's working set (visible cameras, narrowed to the active source group).
+  const cameras = filteredCameras(app.cameras, sourceFilter)
+  const filterLabel = sourceFilter ? sourceFilterLabel(app, sourceFilter) : ''
   const name = screen.name
   const onGrid = name === 'grid'
   const [quickOpen, setQuickOpen] = useState(false)
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [savedPopouts, setSavedPopouts] = useState(0)
   const sourcesRef = useRef<HTMLDivElement>(null)
+  const quickRef = useRef<HTMLDivElement>(null)
 
   // The alarm mode lives in the overview, so make sure it is loaded on every screen (cached for 60s).
   useEffect(() => { void app.loadOverview(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const nowMs = useNow(15000)
   // Quick controls and the sources popover close whenever the screen changes underneath them.
-  useEffect(() => { if (!onGrid) setQuickOpen(false); setSourcesOpen(false) }, [name]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setQuickOpen(false); setSourcesOpen(false) }, [name])
   useEffect(() => {
     if (!quickOpen && !sourcesOpen) return
     const key = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || document.querySelector('.backdrop')) return
       e.stopPropagation()
-      if (sourcesOpen) { setSourcesOpen(false); sourcesRef.current?.querySelector<HTMLButtonElement>('.dash-status')?.focus() } else setQuickOpen(false)
+      if (sourcesOpen) { setSourcesOpen(false); sourcesRef.current?.querySelector<HTMLButtonElement>('.dash-status')?.focus() } else { setQuickOpen(false); quickRef.current?.querySelector<HTMLButtonElement>('.quick-trigger')?.focus() }
     }
-    const down = (e: MouseEvent): void => { if (sourcesOpen && sourcesRef.current && !sourcesRef.current.contains(e.target as Node)) setSourcesOpen(false) }
+    const down = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (sourcesOpen && sourcesRef.current && !sourcesRef.current.contains(target)) setSourcesOpen(false)
+      if (quickOpen && quickRef.current && !quickRef.current.contains(target)) setQuickOpen(false)
+    }
     window.addEventListener('keydown', key, true)
     window.addEventListener('mousedown', down, true)
     return () => { window.removeEventListener('keydown', key, true); window.removeEventListener('mousedown', down, true) }
   }, [quickOpen, sourcesOpen])
 
   const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
-  const snoozed = snoozeUntil > Date.now()
+  const snoozed = snoozeUntil > nowMs
   const dnd = bool(app.prefs.alerts, 'dnd', false)
   const feedOpen = bool(app.prefs.layout, 'alertFeedOpen', false)
   const layoutMode = num(app.prefs.layout, 'layout', 5)
@@ -158,7 +176,8 @@ export function AppHeader(): React.JSX.Element {
       }
     }
     if (bool(app.prefs.alerts, 'localQuietEnabled', false)) {
-      const nowMin = new Date().getHours() * 60 + new Date().getMinutes()
+      const nowDate = new Date(nowMs)
+      const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes()
       const start = num(app.prefs.alerts, 'localQuietStart', 22 * 60)
       const end = num(app.prefs.alerts, 'localQuietEnd', 7 * 60)
       const inQuiet = start === end ? true : start < end ? nowMin >= start && nowMin < end : nowMin >= start || nowMin < end
@@ -175,7 +194,7 @@ export function AppHeader(): React.JSX.Element {
     const hasPanelLess = aiCams.some(c => c.providerId === 'rtsp' || c.providerId === 'onvif' || c.providerId === 'bridge')
     const globalAlways = bool(app.prefs.alerts, 'localAlwaysAlert', false)
     const anyAlways = globalAlways || aiCams.some(c => bool(app.prefs.alerts, 'localAlwaysAlert:' + c.key, false))
-    const reportedArm = overview?.sourceArms?.length === 1 ? overview.sourceArms[0].arm : (overview?.arm && overview.arm !== 'Unknown' && !overview.arm.includes('/') ? overview.arm : '')
+    const reportedArm = overview?.sourceArms?.length === 1 ? reportedArmOf(overview.sourceArms[0].arm) : (reportedArmOf(overview?.arm) && !overview!.arm.includes('/') ? reportedArmOf(overview?.arm) : '')
     if (!hasPanelLess && !anyAlways && reportedArm) {
       const armAllowed = reportedArm === 'Armed Stay'
         ? bool(app.prefs.alerts, 'stay', true)
@@ -222,15 +241,16 @@ export function AppHeader(): React.JSX.Element {
     : tones.includes('bad') ? 'bad' : tones.includes('warn') ? 'warn'
       : rows.some(r => isArmed(r.arm)) || isArmed(unattributedArm) ? 'armed' : 'ok'
   const camTotal = cameras.length
+  const dashTotal = app.cameras.length
   const statusTitle = [
-    `${camTotal} camera${camTotal === 1 ? '' : 's'} on the dashboard`,
+    sourceFilter ? `Showing ${camTotal} of ${dashTotal} cameras · ${filterLabel}` : `${camTotal} camera${camTotal === 1 ? '' : 's'} on the dashboard`,
     ...rows.map(r => `${r.label} — ${healthLabel(r)} · ${r.cameras} camera${r.cameras === 1 ? '' : 's'}${r.arm ? ` · ${r.arm}` : ''}`),
     ...(unattributedArm ? [`Alarm: ${unattributedArm} (last checked)`] : []),
     ...(dnd ? ['Do Not Disturb is on'] : []),
-    'Click for camera source status'
+    'Click to filter the dashboard by source'
   ].join('\n')
   const camSnoozeFor = (key: string): number => { const u = num(app.prefs.alerts, 'snoozeCam:' + key, 0); return u > Date.now() ? u : 0 }
-  const snoozedCams = cameras.filter(c => camSnoozeFor(c.key) > 0)
+  const snoozedCams = app.cameras.filter(c => camSnoozeFor(c.key) > 0)
 
   const inActivity = name === 'activity' || name === 'event' || name === 'recorded'
   const inSettings = name === 'settings' || name === 'changePin' || name === 'setup'
@@ -245,6 +265,8 @@ export function AppHeader(): React.JSX.Element {
   // The feed is a global drawer: toggling it never leaves the current screen.
   const toggleFeed = (): void => { void app.setPref('layout', 'alertFeedOpen', !feedOpen) }
   const settingsAt = (category?: string, tab?: string): void => {
+    // From the focused first-run wizard, the header's Settings opens the full sidebar view.
+    if (name === 'settings' && app.settingsFocused && !category) { setQuickOpen(false); setSourcesOpen(false); app.setSettingsFocused(false); return }
     if (name === 'settings' && (!category || (category === app.settingsCategory && !tab))) { setSourcesOpen(false); return }
     if (name === 'renew') void api.cancelSourceAuth().catch(() => {})
     setQuickOpen(false); setSourcesOpen(false)
@@ -283,6 +305,30 @@ export function AppHeader(): React.JSX.Element {
     if (sec > 0) toGrid()
   }
 
+  // ── Source-group filtering from the status popover ──
+  const spotlightLayout = layoutMode === 5 && !bool(app.prefs.alerts, 'lowMemory', false)
+  const PILL_MAX = 8
+  const camsOf = (key: string): CameraView[] => app.cameras.filter(c => cameraInSource(c, key))
+  const filterTo = (key: string | null): void => {
+    app.setSourceFilter(key)
+    setSourcesOpen(false)
+    if (!onGrid) nav({ name: 'grid' })
+  }
+  /** One click on a camera: straight into Spotlight on the dashboard, or opened live when Spotlight isn't the layout. */
+  const pickCamera = (camera: CameraView): void => {
+    if (sourceFilter && !cameraInSource(camera, sourceFilter)) app.setSourceFilter(null)
+    setSourcesOpen(false)
+    app.setSelected(camera.key)
+    if (spotlightLayout) {
+      void app.setPref('layout', 'spotlightCamera', camera.key)
+      if (!onGrid) nav({ name: 'grid' })
+      return
+    }
+    if (name === 'renew') void api.cancelSourceAuth().catch(() => {})
+    setQuickOpen(false)
+    app.showSingle(camera, app.preferredHd(camera), 'grid')
+  }
+
   return (
     <div className="app-header">
       <header className="dash-bar">
@@ -293,18 +339,22 @@ export function AppHeader(): React.JSX.Element {
             <h1>ArgusView</h1>
           </button>
           <div className="dash-sources" ref={sourcesRef}>
-            <button type="button" className={`dash-status${sourcesOpen ? ' open' : ''}`} title={sourcesOpen ? undefined : statusTitle}
+            <button type="button" className={`dash-status${sourcesOpen ? ' open' : ''}${sourceFilter ? ' filtered' : ''}`} title={sourcesOpen ? undefined : statusTitle}
               aria-haspopup="dialog" aria-expanded={sourcesOpen} aria-controls="app-sources-popover"
               onClick={() => { setSourcesOpen(v => !v); setQuickOpen(false) }}>
               <span className={`dash-dot ${pillTone}`} aria-hidden="true" />
-              <span className="dash-count">{camTotal} camera{camTotal === 1 ? '' : 's'}</span>
-              {segments.map((seg, i) => (
-                <span key={i} className="dash-seg"><span className="dash-sep" aria-hidden="true">·</span>{seg}</span>
-              ))}
+              {sourceFilter ? <>
+                <span className="dash-count"><Icon name="filter" size={11} className="dash-count-filter" />{camTotal} of {dashTotal} cameras</span>
+              </> : <>
+                <span className="dash-count">{camTotal} camera{camTotal === 1 ? '' : 's'}</span>
+                {segments.map((seg, i) => (
+                  <span key={i} className="dash-seg"><span className="dash-sep" aria-hidden="true">·</span>{seg}</span>
+                ))}
+              </>}
               <Icon name="chevronDown" size={12} className="dash-status-chev" />
             </button>
             {sourcesOpen && (
-              <div id="app-sources-popover" className="sources-pop glass" role="dialog" aria-label="Camera sources status">
+              <div id="app-sources-popover" className="sources-pop glass" role="dialog" aria-label="Camera sources and filters">
                 <div className="sources-pop-head">
                   <span className="quick-label">Camera sources</span>
                   <span className="sources-pop-total">{app.allCameras.length} camera{app.allCameras.length === 1 ? '' : 's'} · {rows.length} source{rows.length === 1 ? '' : 's'}</span>
@@ -313,19 +363,57 @@ export function AppHeader(): React.JSX.Element {
                   <div className="sources-pop-empty">No camera sources connected yet.</div>
                 ) : (
                   <ul className="sources-pop-list">
+                    <li className="sources-pop-item">
+                      <button type="button" className={`sources-pop-row clickable all${sourceFilter === null ? ' active' : ''}`} aria-pressed={sourceFilter === null}
+                        onClick={() => filterTo(null)} title="Show every camera on the dashboard">
+                        <span className="sources-pop-glyph" aria-hidden="true"><Icon name="grid" size={13} /></span>
+                        <span className="sources-pop-main">
+                          <span className="sources-pop-name">All cameras</span>
+                          <span className="sources-pop-sub">Every source on the dashboard</span>
+                        </span>
+                        <span className="sources-pop-meta">
+                          <span className="sources-pop-count"><Icon name="camera" size={12} />{dashTotal}</span>
+                          <span className="sources-pop-check" aria-hidden="true">{sourceFilter === null && <Icon name="check" size={14} strokeWidth={2.2} />}</span>
+                        </span>
+                      </button>
+                    </li>
                     {rows.map(r => {
                       const tone = healthTone(r)
+                      const active = sourceFilter === r.key
+                      const cams = camsOf(r.key)
+                      const pills = cams.slice(0, PILL_MAX)
                       return (
-                        <li key={r.key} className="sources-pop-row">
-                          <span className={`dash-dot ${tone === 'ok' ? 'ok' : tone}`} aria-hidden="true" />
-                          <span className="sources-pop-main">
-                            <span className="sources-pop-name">{r.label}</span>
-                            <span className="sources-pop-sub">{providerType(r.providerId)} · <span className={`sources-pop-health ${tone}`}>{healthLabel(r)}</span></span>
-                          </span>
-                          <span className="sources-pop-meta">
-                            {r.arm && <span className={`arm-badge${isArmed(r.arm) ? ' armed' : ''}`} title="Alarm mode (last checked)"><Icon name="shield" size={11} />{r.arm}</span>}
-                            <span className="sources-pop-count" title={`${r.cameras} camera${r.cameras === 1 ? '' : 's'}`}><Icon name="camera" size={12} />{r.cameras}</span>
-                          </span>
+                        <li key={r.key} className={`sources-pop-item${active ? ' active' : ''}`}>
+                          <button type="button" className={`sources-pop-row clickable${active ? ' active' : ''}`} aria-pressed={active} disabled={!cams.length}
+                            onClick={() => filterTo(active ? null : r.key)}
+                            title={!cams.length ? `${r.label} has no cameras on the dashboard` : active ? 'Click to show every camera again' : `Show only ${r.label} cameras`}>
+                            <span className={`dash-dot ${tone === 'ok' ? 'ok' : tone}`} aria-hidden="true" />
+                            <span className="sources-pop-main">
+                              <span className="sources-pop-name">{r.label}</span>
+                              <span className="sources-pop-sub">{providerType(r.providerId)} · <span className={`sources-pop-health ${tone}`}>{healthLabel(r)}</span></span>
+                            </span>
+                            <span className="sources-pop-meta">
+                              {r.arm && <span className={`arm-badge${isArmed(r.arm) ? ' armed' : ''}`} title="Alarm mode (last checked)"><Icon name="shield" size={11} />{r.arm}</span>}
+                              <span className="sources-pop-count" title={`${r.cameras} camera${r.cameras === 1 ? '' : 's'}`}><Icon name="camera" size={12} />{r.cameras}</span>
+                              <span className="sources-pop-check" aria-hidden="true">{active && <Icon name="check" size={14} strokeWidth={2.2} />}</span>
+                            </span>
+                          </button>
+                          {pills.length > 0 && (
+                            <div className="sources-pop-cams" role="group" aria-label={`${r.label} cameras`}>
+                              {pills.map(c => (
+                                <button key={c.key} type="button" className={`sources-pop-cam${app.selected === c.key ? ' current' : ''}`} onClick={() => pickCamera(c)}
+                                  title={spotlightLayout ? `Put ${c.name} in Spotlight` : `Open ${c.name} live`}>
+                                  <Icon name={spotlightLayout ? 'expand' : 'camera'} size={11} />
+                                  <span>{c.name}</span>
+                                </button>
+                              ))}
+                              {cams.length > pills.length && (
+                                <button type="button" className="sources-pop-cam more" onClick={() => filterTo(r.key)} title={`Show all ${cams.length} ${r.label} cameras`}>
+                                  +{cams.length - pills.length} more
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </li>
                       )
                     })}
@@ -338,6 +426,12 @@ export function AppHeader(): React.JSX.Element {
               </div>
             )}
           </div>
+          {sourceFilter && (
+            <button type="button" className="dash-chip clickable accent dash-filter" onClick={() => app.setSourceFilter(null)}
+              title={`Showing only ${filterLabel} cameras — click to show all`} aria-label={`Clear filter ${filterLabel} and show all cameras`}>
+              <span className="dash-filter-text">Showing: {filterLabel}</span><Icon name="x" size={12} />
+            </button>
+          )}
           {onGrid && pages > 1 && !isSpotlight && <span className="dash-chip">Page {page + 1}/{pages}</span>}
           {dnd && <span className="dash-chip warn"><Icon name="moon" size={12} />DND</span>}
           {snoozed && <span className="dash-chip warn"><Icon name="bellOff" size={12} />Snoozed</span>}
@@ -355,58 +449,124 @@ export function AppHeader(): React.JSX.Element {
               onClick={toGrid} onMouseEnter={onGrid ? undefined : app.prewarmDashboard} title={onGrid ? 'Live dashboard' : 'Back to the live dashboard'}><Icon name="grid" size={15} /><span>Cameras</span></button>
             <button type="button" className={`cmd${inActivity ? ' on' : ''}`} aria-current={inActivity ? 'page' : undefined}
               onClick={() => { if (name !== 'activity') nav({ name: 'activity' }) }} title="Recorded events and alert history"><Icon name="activity" size={15} /><span>Activity</span></button>
-            <button type="button" className={`cmd${feedOpen ? ' on' : ''}`} aria-pressed={feedOpen} onClick={toggleFeed}
-              title={feedOpen ? 'Hide the recent alerts drawer' : 'Show recent alerts beside this screen'}><Icon name="feed" size={15} /><span>Feed</span></button>
+            {name !== 'activity' && (
+              <button type="button" className={`cmd${feedOpen ? ' on' : ''}`} aria-pressed={feedOpen} onClick={toggleFeed}
+                title={feedOpen ? 'Hide the recent alerts drawer' : 'Show recent alerts beside this screen'}><Icon name="feed" size={15} /><span>Feed</span></button>
+            )}
           </div>
           <span className="cmd-divider" aria-hidden="true" />
-          <div className="cmd-group">
-            <button type="button" className={`cmd${quickOpen ? ' on' : ''}`} aria-expanded={quickOpen} aria-controls="app-quick-panel"
-              onClick={() => { setQuickOpen(v => !v); setSourcesOpen(false); void api.savedPopoutCount().then(setSavedPopouts, () => {}) }} title="Quick controls"><Icon name="bolt" size={15} /><span>Quick</span></button>
-            <button type="button" className={`cmd${inSettings ? ' on' : ''}`} aria-current={inSettings ? 'page' : undefined} onClick={toSettings} title="Settings"><Icon name="settings" size={15} /><span>Settings</span></button>
-            <button type="button" className="cmd lock" onClick={() => { if (name === 'renew') void api.cancelSourceAuth().catch(() => {}); app.lock('Camera access locked.') }} title="Lock camera access"><Icon name="lock" size={15} /><span>Lock</span></button>
+          <div className="dash-quick" ref={quickRef}>
+            <div className="cmd-group">
+              <button type="button" className={`cmd quick-trigger${quickOpen ? ' on' : ''}`} aria-haspopup="dialog" aria-expanded={quickOpen} aria-controls="app-quick-panel"
+                onClick={() => { setQuickOpen(v => !v); setSourcesOpen(false); void api.savedPopoutCount().then(setSavedPopouts, () => {}) }} title="Quick controls"><Icon name="bolt" size={15} /><span>Quick</span></button>
+              <button type="button" className={`cmd${inSettings ? ' on' : ''}`} aria-current={inSettings ? 'page' : undefined} onClick={toSettings} title="Settings"><Icon name="settings" size={15} /><span>Settings</span></button>
+              <button type="button" className="cmd lock" onClick={() => { if (name === 'renew') void api.cancelSourceAuth().catch(() => {}); app.lock('Camera access locked.') }} title="Lock camera access"><Icon name="lock" size={15} /><span>Lock</span></button>
+            </div>
+            {quickOpen && (
+              <div id="app-quick-panel" className="quick-pop" role="dialog" aria-label="Quick controls">
+                <div className="quick-pop-head">
+                  <span className="quick-label"><Icon name="bolt" size={12} />Quick controls</span>
+                  <button type="button" className="quick-pop-close" aria-label="Close quick controls" title="Close"
+                    onClick={() => { setQuickOpen(false); quickRef.current?.querySelector<HTMLButtonElement>('.quick-trigger')?.focus() }}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </div>
+
+                <section className="quick-sec" aria-labelledby="quick-sec-alerts">
+                  <div className="quick-sec-head">
+                    <Icon name="bell" size={13} /><span id="quick-sec-alerts">Alerts</span>
+                  </div>
+                  {snoozed ? (
+                    <div className="quick-row warn">
+                      <Icon name="bellOff" size={15} className="quick-row-icon" />
+                      <span className="quick-row-main">
+                        <span className="quick-row-title">Alerts snoozed</span>
+                        <span className="quick-row-sub">Until {new Date(snoozeUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+                      </span>
+                      <button type="button" className="quick-chip-btn" onClick={() => quickSnooze(0)}>Resume alerts</button>
+                    </div>
+                  ) : (
+                    <div className="quick-row">
+                      <Icon name="bellOff" size={15} className="quick-row-icon" />
+                      <span className="quick-row-main"><span className="quick-row-title">Snooze</span></span>
+                      <div className="quick-seg compact" role="group" aria-label="Snooze all alerts">
+                        <button type="button" className="quick-opt" onClick={() => quickSnooze(30)} title="Snooze alerts for 30 minutes">30m</button>
+                        <button type="button" className="quick-opt" onClick={() => quickSnooze(60)} title="Snooze alerts for 1 hour">1h</button>
+                        <button type="button" className="quick-opt" onClick={() => quickSnooze(120)} title="Snooze alerts for 2 hours">2h</button>
+                      </div>
+                    </div>
+                  )}
+                  <button type="button" className={`quick-row toggle${dnd ? ' warn' : ''}`} role="switch" aria-checked={dnd} onClick={quickDnd}>
+                    <Icon name="moon" size={15} className="quick-row-icon" />
+                    <span className="quick-row-main">
+                      <span className="quick-row-title">Do Not Disturb</span>
+                      <span className="quick-row-sub">{dnd ? 'On — alerts are silenced' : 'Off'}</span>
+                    </span>
+                    <span className={`quick-switch${dnd ? ' on' : ''}`} aria-hidden="true"><span /></span>
+                  </button>
+                </section>
+
+                {snoozedCams.length > 0 && (
+                  <section className="quick-sec" aria-labelledby="quick-sec-snoozed">
+                    <div className="quick-sec-head">
+                      <Icon name="bellOff" size={13} /><span id="quick-sec-snoozed">Snoozed cameras</span>
+                      <span className="quick-count">{snoozedCams.length}</span>
+                    </div>
+                    <ul className="quick-cams">
+                      {snoozedCams.map(cam => (
+                        <li key={cam.key} className="quick-cam">
+                          <Icon name="camera" size={13} />
+                          <span className="quick-cam-name" title={cam.name}>{cam.name}</span>
+                          <span className="quick-cam-until">until {new Date(camSnoozeFor(cam.key)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+                          <button type="button" className="quick-chip-btn" onClick={() => quickSnoozeCam(cam, 0)} aria-label={`Resume ${cam.name}`}>Resume</button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+
+                <section className="quick-sec" aria-labelledby="quick-sec-layout">
+                  <div className="quick-sec-head">
+                    <Icon name="layout" size={13} /><span id="quick-sec-layout">Dashboard layout</span>
+                  </div>
+                  <div className="quick-seg" role="group" aria-label="Dashboard layout">
+                    {([['Spotlight', 5], ['Auto', 0], ['1', 1], ['4', 4], ['6', 6], ['9', 9]] as const).map(([label, val]) => (
+                      <button key={val} type="button" className={`quick-opt${layoutMode === val ? ' on' : ''}${val === 5 ? ' wide' : ''}`} aria-pressed={layoutMode === val}
+                        onClick={() => quickLayout(val)} title={val === 5 ? 'Spotlight layout' : val === 0 ? 'Automatic grid' : `${val} camera${val === 1 ? '' : 's'} per page`}>{label}</button>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="quick-sec" aria-labelledby="quick-sec-patrol">
+                  <div className="quick-sec-head">
+                    <Icon name="refresh" size={13} /><span id="quick-sec-patrol">Camera patrol</span>
+                  </div>
+                  <div className="quick-seg" role="group" aria-label="Camera patrol interval">
+                    {([['Off', 0], ['10s', 10], ['20s', 20], ['30s', 30]] as const).map(([label, sec]) => (
+                      <button key={sec} type="button" className={`quick-opt${patrolSec === sec ? ' on' : ''}`} aria-pressed={patrolSec === sec}
+                        onClick={() => quickPatrol(sec)} title={sec ? `Cycle pages every ${sec} seconds` : 'Patrol off'}>{label}</button>
+                    ))}
+                  </div>
+                </section>
+
+                {savedPopouts > 0 && (
+                  <button type="button" className="sources-pop-foot quick-pop-foot" onClick={() => {
+                    void api.restorePopouts().then(n => app.toast(n > 0 ? `Restored ${n} pop-out window${n === 1 ? '' : 's'}.` : 'Saved pop-out windows are already open.'))
+                  }}>
+                    <span className="quick-pop-foot-label"><Icon name="popout" size={14} />Restore pop-outs<span className="quick-count">{savedPopouts}</span></span>
+                    <Icon name="chevronRight" size={14} />
+                  </button>
+                )}
+                <button type="button" className="sources-pop-foot quick-pop-foot quick-shortcuts" title="Show keyboard shortcuts (?)"
+                  onClick={() => { setQuickOpen(false); openShortcuts() }}>
+                  <span className="quick-pop-foot-label"><Icon name="keyboard" size={14} />Keyboard shortcuts</span>
+                  <kbd className="quick-kbd" aria-hidden="true">?</kbd>
+                </button>
+              </div>
+            )}
           </div>
         </nav>
       </header>
-      {quickOpen && (
-        <div id="app-quick-panel" className="quick-panel glass" role="region" aria-label="Quick controls">
-          <div className="quick-group">
-            <span className="quick-label">Alerts</span>
-            {snoozed ? (
-              <Button className="small primary" onClick={() => quickSnooze(0)}>Resume alerts</Button>
-            ) : <>
-              <Button className="small" onClick={() => quickSnooze(30)}>Snooze 30m</Button>
-              <Button className="small" onClick={() => quickSnooze(60)}>Snooze 1h</Button>
-              <Button className="small" onClick={() => quickSnooze(120)}>Snooze 2h</Button>
-            </>}
-            <Button className={`small${dnd ? ' primary' : ''}`} onClick={quickDnd}>{dnd ? 'DND: On' : 'DND: Off'}</Button>
-          </div>
-          {snoozedCams.length > 0 && (
-            <div className="quick-group">
-              <span className="quick-label">Snoozed</span>
-              {snoozedCams.map(cam => (
-                <Button key={cam.key} className="small primary" onClick={() => quickSnoozeCam(cam, 0)}>Resume {cam.name}</Button>
-              ))}
-            </div>
-          )}
-          <div className="quick-group">
-            <span className="quick-label">Layout</span>
-            {([['Spotlight', 5], ['Auto', 0], ['1', 1], ['4', 4], ['6', 6], ['9', 9]] as const).map(([label, val]) => (
-              <Button key={val} className={`small${layoutMode === val ? ' primary' : ''}`} onClick={() => quickLayout(val)}>{label}</Button>
-            ))}
-          </div>
-          <div className="quick-group">
-            <span className="quick-label">Patrol</span>
-            {([['Off', 0], ['10s', 10], ['20s', 20], ['30s', 30]] as const).map(([label, sec]) => (
-              <Button key={sec} className={`small${patrolSec === sec ? ' primary' : ''}`} onClick={() => quickPatrol(sec)}>{label}</Button>
-            ))}
-            {savedPopouts > 0 && (
-              <Button className="small" onClick={() => {
-                void api.restorePopouts().then(n => app.toast(n > 0 ? `Restored ${n} pop-out window${n === 1 ? '' : 's'}.` : 'Saved pop-out windows are already open.'))
-              }}><Icon name="popout" size={13} /> Restore pop-outs ({savedPopouts})</Button>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   )
 }

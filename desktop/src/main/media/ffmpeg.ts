@@ -5,11 +5,13 @@ import { existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import ffmpegStatic from 'ffmpeg-static'
 import type { Stream } from '../core/provider'
+import type { HttpRelay } from './httpRelay'
 import type { RtspRelay } from './rtspRelay'
 import { createHash } from 'node:crypto'
 
 let cachedPath: string | null = null
 let relay: RtspRelay | null = null
+let httpRelay: HttpRelay | null = null
 let encoders: Set<string> | null = null
 
 /** Optional trimmed LGPL build shipped in resources/ffmpeg, else the ffmpeg-static binary. */
@@ -32,6 +34,16 @@ function note(line: string): void {
 }
 export function relayTrace(): string { return trace.length ? trace.join('\n') : 'No relay activity yet' }
 
+export function setHttpRelay(value: HttpRelay | null): void {
+  httpRelay = value
+}
+
+export function needsHttpRelay(stream: Stream): boolean {
+  if (!/^https?:\/\//i.test(stream.address)) return false
+  const hasHeaders = !!stream.headers && Object.keys(stream.headers).length > 0
+  return hasHeaders || Boolean(stream.username || stream.password)
+}
+
 let relayRestarting = false
 export function setRelay(value: RtspRelay | null): void {
   relay = value
@@ -51,15 +63,28 @@ export function setRelay(value: RtspRelay | null): void {
 const refusedListeners: ((host: string, status: string) => void)[] = []
 export function onCameraRefused(listener: (host: string, status: string) => void): void { refusedListeners.push(listener) }
 
-// Cameras that could not be set up through the relay use the direct (0.55) connection.
-const directHosts = new Map<string, string>()
+// Cameras that could not be set up through the relay use the direct (0.55) connection temporarily (15m TTL).
+const DIRECT_TTL_MS = 15 * 60 * 1000
+const directHosts = new Map<string, { reason: string; until: number }>()
 export function markDirect(host: string, reason: string): void {
-  if (!directHosts.has(host)) { directHosts.set(host, reason); note(`camera switched to direct connection: ${reason}`) }
+  if (!host) return
+  // Never permanently fall back to plaintext command-line credentials on auth rejection or transient network errors.
+  if (/rejected the credentials|connection error|did not respond/i.test(reason)) return
+  const existing = directHosts.get(host)
+  if (!existing || existing.until < Date.now()) {
+    directHosts.set(host, { reason, until: Date.now() + DIRECT_TTL_MS })
+    note(`camera switched to direct connection: ${reason}`)
+  }
+}
+export function clearDirectHost(host: string): void {
+  if (host) directHosts.delete(host)
 }
 export function usesRelay(stream: Stream): boolean {
   try {
     const u = new URL(stream.address)
     if (u.protocol !== 'rtsp:') return false
+    const entry = directHosts.get(u.hostname)
+    if (entry && entry.until < Date.now()) directHosts.delete(u.hostname)
     return !!relay?.ready && !directHosts.has(u.hostname)
   } catch { return false }
 }
@@ -69,8 +94,10 @@ export function hostOf(stream: Stream): string {
 /** Relay summary for diagnostics (no addresses: cameras are counted, reasons listed). */
 export function relayStatus(): string {
   if (!relay?.ready) return 'Not running (direct camera connections)'
+  const now = Date.now()
+  for (const [k, v] of directHosts) if (v.until < now) directHosts.delete(k)
   if (!directHosts.size) return 'Active for all cameras'
-  return `Active · direct fallback for ${directHosts.size} camera(s): ${[...new Set(directHosts.values())].join('; ')}`
+  return `Active · direct fallback for ${directHosts.size} camera(s): ${[...new Set([...directHosts.values()].map(v => v.reason))].join('; ')}`
 }
 
 function availableEncoders(): Set<string> {
@@ -144,6 +171,7 @@ export function rtspUrl(stream: Stream): string {
     relay.start().catch(() => note('relay restart failed')).finally(() => { relayRestarting = false })
   }
   if (relay && usesRelay(stream)) return relay.register(stream)
+  if (httpRelay?.ready && needsHttpRelay(stream)) return httpRelay.register(stream)
   const url = new URL(stream.address)
   if (stream.username) url.username = stream.username
   if (stream.password) url.password = stream.password
@@ -168,7 +196,7 @@ export function setStreamFixStore(initial: Record<string, StreamFix>, save: (val
   fixes = Object.fromEntries(Object.entries(initial ?? {}).filter(([, f]) => f && now - f.at < FIX_DAYS * 86400000))
   saveFixes = save
 }
-const fixKey = (stream: Stream): string => createHash('sha256').update(`vintlens-stream|${stream.address}|${stream.username}`).digest('hex').slice(0, 24)
+const fixKey = (stream: Stream): string => createHash('sha256').update(`argusview-stream|${stream.address}|${stream.username}`).digest('hex').slice(0, 24)
 function updateFix(stream: Stream, change: Partial<StreamFix>, message: string): void {
   const key = fixKey(stream), current = fixes[key]
   if (current && Object.entries(change).every(([k, v]) => current[k as keyof StreamFix] === v)) return
@@ -186,6 +214,8 @@ export function markLongProbe(stream: Stream): void {
   updateFix(stream, { long: true, probe }, `needs a ${probe} s probe (picture size arrives late)`)
 }
 export function needsConversion(stream: Stream): boolean { return !!fixes[fixKey(stream)]?.convert }
+/** True when a stream should be decoded by FFmpeg to raw frames (compatibility fix or MJPEG transport). */
+export function shouldDecode(stream: Stream): boolean { return stream.transport === 'mjpeg' || needsConversion(stream) }
 export function markConversion(stream: Stream): void { updateFix(stream, { convert: true }, 'cannot be shown directly; converted') }
 export function clearStreamFixes(): void { fixes = {}; saveFixes(fixes) }
 /** Result of the background HD check (or of HD failing every way when someone tried it). */
@@ -211,13 +241,18 @@ export interface InputOptions {
   /** Last-resort probing for streams FFmpeg could not identify with the normal limits. */
   deepProbe?: boolean
   hardware?: boolean
+  /** Pace non-RTSP (HTTP/HLS) inputs at native 1× frame rate so VOD/buffered playlists do not flood CPU. */
+  realtime?: boolean
 }
 
 export function rtspInput(stream: Stream, options: InputOptions = {}): string[] {
   const isRtsp = /^rtsps?:\/\//i.test(stream.address)
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error']
   if (isRtsp) args.push('-rtsp_transport', 'tcp', '-timeout', '10000000')
-  else args.push('-rw_timeout', '10000000')
+  else {
+    if (options.realtime && stream.transport !== 'mjpeg') args.push('-re')
+    args.push('-rw_timeout', '10000000')
+  }
   if (options.hardware) args.push('-hwaccel', 'auto')
   // Probing stops as soon as every stream is understood; the limits only matter when a large
   // HD keyframe arrives late. Retries escalate so a big HD stream is not cut off mid-probe.
@@ -232,6 +267,14 @@ export function rtspInput(stream: Stream, options: InputOptions = {}): string[] 
   return args
 }
 
+const activeFfmpegProcesses = new Set<FfmpegProcess>()
+
+/** Kills every tracked FFmpeg child process on app shutdown so no orphan ffmpeg.exe survives on Windows. */
+export function killAllFfmpeg(): void {
+  for (const proc of [...activeFfmpegProcesses]) proc.kill()
+  activeFfmpegProcesses.clear()
+}
+
 export class FfmpegProcess {
   readonly child: ChildProcess
   private stderrTail = ''
@@ -241,6 +284,7 @@ export class FfmpegProcess {
 
   constructor(args: string[], options: { stdout?: boolean; cwd?: string } = {}) {
     this.child = spawn(ffmpegPath(), args, { stdio: ['ignore', options.stdout ? 'pipe' : 'ignore', 'pipe'], windowsHide: true, cwd: options.cwd })
+    activeFfmpegProcesses.add(this)
     this.child.stderr?.setEncoding('utf8')
     this.child.stderr?.on('data', (chunk: string) => {
       this.stderrTail = (this.stderrTail + chunk).slice(-2000)
@@ -248,12 +292,14 @@ export class FfmpegProcess {
     const finish = (code: number | null): void => {
       if (this.done) return
       this.done = true
+      activeFfmpegProcesses.delete(this)
       this.exitCode = code
       for (const listener of this.exitListeners) listener(code)
       this.exitListeners = []
     }
     this.child.on('error', () => finish(-1))
-    this.child.on('exit', code => finish(code))
+    // Use 'close' (not 'exit') so stdout/stderr pipes always finish draining before exit listeners run on Windows.
+    this.child.on('close', code => finish(code))
   }
 
   get exited(): boolean { return this.done }
@@ -267,7 +313,7 @@ export class FfmpegProcess {
   /** Last FFmpeg error lines (up to three, newest last) with any credentials or addresses removed. */
   lastError(): string {
     const lines = [...new Set(this.stderrTail.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean))].slice(-3)
-    return lines.join(' / ').replace(/rtsp:\/\/\S+/gi, 'rtsp://…').replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '…')
+    return lines.join(' / ').replace(/\b(?:rtsps?|https?):\/\/\S+/gi, '[url]').replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '…')
       .replace(/ @ 0x?[0-9a-f]+\]/gi, ']').slice(0, 320)
   }
 

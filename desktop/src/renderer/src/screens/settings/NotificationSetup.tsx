@@ -5,7 +5,7 @@ import { Button, Heading, Hint, Progress, Section, Toggle } from '../../componen
 import { Icon } from '../../components/Icon'
 import { bool, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
-import { RECORDING, TEXT } from './kit'
+import { previewMode, RECORDING, TEXT } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { eventChoice, EVENT_LABELS, styleChoice, whenChoice, WHEN_LABELS, type EventChoice, type StyleChoice, type WhenChoice } from './notificationSummary'
 
@@ -36,31 +36,46 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [loadFailed, setLoadFailed] = useState(false)
   const back = (): void => app.go(props.returnTo === 'settings' ? { name: 'settings' } : { name: 'grid' })
   const zoneFor = (key: string): string => str(app.prefs.alerts, 'aiZone:' + key, '') || str(app.prefs.alerts, 'aiZone', 'Full frame')
+  const aiCapableKeys = new Set(app.allCameras.filter(c => c.capabilities.localAiSupported).map(c => c.key))
 
-  useEffect(() => { api.alertCameras().then(list => setCameras(list.map(c => ({ ...c, enabled: c.enabled })))).catch(e => setError(message(e))) }, [])
+  const loadCameras = (): void => {
+    setLoadFailed(false); setError(''); setCameras(null)
+    api.alertCameras()
+      .then(list => setCameras(list.map(c => ({ ...c, enabled: c.enabled }))))
+      .catch(e => { setLoadFailed(true); setError(message(e)) })
+  }
+  useEffect(() => { loadCameras() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const finish = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
       await api.setAlertCameras(Object.fromEntries((cameras ?? []).map(c => [c.key, c.enabled])))
       await api.applyProfile(events === 'doorbell' ? 'Casual' : events === 'people' ? 'Balanced' : 'Security')
-      await api.setPref('alerts', 'stay', when !== 'away')
-      await api.setPref('alerts', 'away', true)
-      await api.setPref('alerts', 'disarmed', when === 'always')
-      await api.setPref('alerts', 'overlay', style !== 'windows')
-      if (style === 'preview') await api.setPreviewMode(RECORDING)
-      if (style === 'popup') await api.setPreviewMode(TEXT)
-      await api.setPref('alerts', 'passivePopup', false)
-      await api.setPref('alerts', 'realtime', instant)
-      await api.setPref('alerts', 'localDetectionEnabled', useLocalAi)
+      // Preserve an existing Live/Snapshot preview mode when re-running quick setup with 'preview' selected.
+      if (style === 'preview' && (!bool(a, 'overlay', false) || previewMode(a) === TEXT)) {
+        await api.setPreviewMode(RECORDING)
+      } else if (style === 'popup') {
+        await api.setPreviewMode(TEXT)
+      }
       if (useLocalAi) {
-        const chosenKeys = (cameras ?? []).filter(c => c.enabled).map(c => c.key).slice(0, 6)
+        const chosenKeys = (cameras ?? []).filter(c => c.enabled && aiCapableKeys.has(c.key)).map(c => c.key).slice(0, 6)
         await api.setLocalCameras(chosenKeys)
       }
-      await api.setPref('alerts', 'notificationSetupDone', true)
-      app.setPrefs(await api.setPref('alerts', 'enabled', true))
+      const latest = await api.setPrefs('alerts', {
+        stay: when !== 'away',
+        away: true,
+        disarmed: when === 'always',
+        overlay: style !== 'windows',
+        passivePopup: false,
+        realtime: instant,
+        localDetectionEnabled: useLocalAi,
+        notificationSetupDone: true,
+        enabled: true
+      })
+      app.setPrefs(latest)
       app.setSettingsCategory('Notifications')
       app.go({ name: 'settings' })
       window.setTimeout(() => app.setStatus('Notifications are on. Fine-tune detection anytime under Smart detection.'), 0)
@@ -73,17 +88,21 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
     {
       title: 'Which cameras should alert you?',
       body: <>
-        {cameras === null && <Progress />}
-        {cameras?.map((c, i) => (
-          <Option key={c.key} multi selected={c.enabled} label={c.name}
-            description={c.enabled ? `Detection area: ${zoneFriendly(zoneFor(c.key))}` : 'Alerts off for this camera'}
-            onClick={() => setCameras(list => list!.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))}
-            action={c.enabled ? (
-              <span onClick={e => e.stopPropagation()}>
-                <Button className="small" onClick={() => setZoneCamera({ key: c.key, name: c.name })}>Detection area…</Button>
-              </span>
-            ) : undefined} />
-        ))}
+        {cameras === null && !loadFailed && <Progress />}
+        {loadFailed && <div className="action-row"><Button onClick={loadCameras}>Retry loading cameras</Button></div>}
+        {cameras?.map((c, i) => {
+          const supportsZone = aiCapableKeys.has(c.key)
+          return (
+            <Option key={c.key} multi selected={c.enabled} label={c.name}
+              description={c.enabled ? (supportsZone ? `Detection area: ${zoneFriendly(zoneFor(c.key))}` : 'Alerts on for this camera') : 'Alerts off for this camera'}
+              onClick={() => setCameras(list => list!.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))}
+              action={c.enabled && supportsZone ? (
+                <span onClick={e => e.stopPropagation()}>
+                  <Button className="small" onClick={() => setZoneCamera({ key: c.key, name: c.name })}>Detection area…</Button>
+                </span>
+              ) : undefined} />
+          )
+        })}
         {cameras?.length === 0 && <Hint>No cameras found. Refresh cameras from Settings first.</Hint>}
         <Hint>Optional: click Detection area to choose which parts of the picture to watch or ignore, like a busy street. You can change this later under Settings › Smart detection.</Hint>
       </>,

@@ -40,15 +40,18 @@ function rememberStill(key: string, source: HTMLVideoElement | HTMLCanvasElement
   } catch { /* frame unavailable */ }
 }
 
-type FrameVideo = HTMLVideoElement & { requestVideoFrameCallback?: (callback: () => void) => number }
+type FrameVideo = HTMLVideoElement & {
+  requestVideoFrameCallback?: (callback: () => void) => number
+  cancelVideoFrameCallback?: (id: number) => void
+}
 
 /** Calls `callback` when the element presents its next video frame (falls back to `playing`). */
 function onNextFrame(element: HTMLVideoElement, callback: () => void): () => void {
   const v = element as FrameVideo
   if (v.requestVideoFrameCallback) {
     let active = true
-    v.requestVideoFrameCallback(() => { if (active) callback() })
-    return () => { active = false }
+    const id = v.requestVideoFrameCallback(() => { if (active) callback() })
+    return () => { active = false; v.cancelVideoFrameCallback?.(id) }
   }
   const handler = (): void => callback()
   element.addEventListener('playing', handler, { once: true })
@@ -69,7 +72,11 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
 
   useEffect(() => {
     if (props.paused) {
-      if (still.current) still.current.style.display = stills.has(props.camera.key) ? 'block' : 'none'
+      const cached = stills.get(props.camera.key)
+      if (still.current) {
+        if (cached) { still.current.src = cached; still.current.style.display = 'block' }
+        else still.current.style.display = 'none'
+      }
       return
     }
     const element = video.current!
@@ -196,7 +203,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     const startWebRtc = (attempt: number, attemptStarted: number): void => {
       element.style.display = ''
       if (canvas.current) canvas.current.style.display = 'none'
-      let frames = false
+      let frames = false, previous = -1, lastFrame = performance.now()
       const fail = (reason: string): void => {
         if (disposed || player !== rtc) return
         record(`Attempt ${attempt + 1} (${quality}, WebRTC) ended: ${reason}`)
@@ -214,6 +221,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       cancelFrame = onNextFrame(element, () => {
         if (disposed || player !== rtc || frames) return
         frames = true
+        lastFrame = performance.now()
         mainShown = true
         hideStill()
         if (single) latest.current.onLabel('Live · WebRTC' + (props.audio ? (rtc.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
@@ -221,12 +229,27 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         const attemptMs = Math.round(performance.now() - attemptStarted)
         latest.current.onFirstFrame?.({ hd: props.hd, attempt, confirmed: true, attemptMs, source: 'WebRTC' })
       })
-      // No picture within 15 s: retry with the usual bounded attempts.
-      later(() => {
-        if (disposed || player !== rtc || frames) return
-        record(`Attempt ${attempt + 1} (${quality}, WebRTC): no picture after ${Math.round((performance.now() - attemptStarted) / 1000)} s`)
-        reconnect(attempt)
-      }, 15000)
+      // Startup + post-first-frame stall watchdog for WebRTC streams.
+      const monitorRtc = (): void => {
+        if (disposed || player !== rtc) return
+        const now = performance.now()
+        let count = -1
+        try { count = element.getVideoPlaybackQuality().totalVideoFrames } catch { count = -1 }
+        if (count > 0 && count !== previous) lastFrame = now
+        previous = count
+        if (!frames && now - attemptStarted > 15000) {
+          record(`Attempt ${attempt + 1} (${quality}, WebRTC): no picture after ${Math.round((now - attemptStarted) / 1000)} s`)
+          reconnect(attempt)
+          return
+        }
+        if (frames && count >= 0 && now - lastFrame > (single ? 12000 : 15000)) {
+          record(`Attempt ${attempt + 1} (${quality}, WebRTC): video stalled`)
+          reconnect(attempt)
+          return
+        }
+        later(monitorRtc, frames ? 2000 : 1000)
+      }
+      later(monitorRtc, 1000)
     }
 
     const start = async (attempt: number, transcode = latest.current.transcode): Promise<void> => {
@@ -342,9 +365,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (mainShown) rememberStill(props.camera.key, player instanceof RawPlayer && canvas.current ? canvas.current : element)
       teardown()
     }
-    // A new connection is made whenever the camera, quality, audio, or paused state changes.
+    // A new connection is made whenever the camera, quality, audio, transcode, or paused state changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.camera.key, props.hd, props.audio, props.mode, props.paused])
+  }, [props.camera.key, props.hd, props.audio, props.mode, props.paused, props.transcode])
 
   const picture = stills.get(props.camera.key)
   return <>

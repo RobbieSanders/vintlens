@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, app, globalShortcut, ipcMain, nativeImage, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session as electronSession } from 'electron'
 import { Updates } from './updates'
 import { AccessController, cameraView } from './access'
@@ -9,19 +10,22 @@ import { LiveStreamHub } from './media/liveStreams'
 import { MediaRegistry, SCHEME } from './media/registry'
 import { SnapshotService } from './media/snapshot'
 import { TimeShiftRecorder } from './media/timeShift'
+import { HttpRelay } from './media/httpRelay'
 import { RtspRelay } from './media/rtspRelay'
 import { WebRtcSessionHub } from './media/webrtcSignaling'
-import { detectHardwareEncoder, setRelay, setStreamFixStore, type StreamFix } from './media/ffmpeg'
+import { detectHardwareEncoder, killAllFfmpeg, setHttpRelay, setRelay, setStreamFixStore, type StreamFix } from './media/ffmpeg'
 import { LocalEventStore } from './motion/localEvents'
 import { detectAiHardware } from './motion/hardware'
 import { hasAccurateModel } from './motion/personDetector'
 import { PopupManager } from './popup'
 import { AppSession } from './session'
+import { extractPluginIntentFromArgv, parsePluginIntent } from './plugins/deepLink'
 import { PluginManager } from './plugins/manager'
 import { SourceManager } from './sources'
 import { openStores } from './store'
 import { AppLockVault, SessionVault, SourceVault } from './vault'
 import { loadWindowBounds, nextPopoutBounds } from './windowBounds'
+import type { PendingPluginInstall } from '../shared/types'
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
 
@@ -30,10 +34,39 @@ app.commandLine.appendSwitch('disable-background-media-suspend')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,BackgroundVideoPauseOptimization')
-const startHidden = process.argv.includes('--background')
-const smoke = !app.isPackaged ? process.env.VINTLENS_SMOKE : undefined
+let pendingPluginInstall: PendingPluginInstall | null = extractPluginIntentFromArgv(process.argv)
+let onPluginInstallQueued: ((intent: PendingPluginInstall) => void) | null = null
+let onSecondInstanceFocus: (() => void) | null = null
+const queuePluginInstall = (intent: PendingPluginInstall | null): void => {
+  if (!intent) return
+  pendingPluginInstall = intent
+  onPluginInstallQueued?.(intent)
+}
+
+const startHidden = process.argv.includes('--background') && !pendingPluginInstall
+const smoke = !app.isPackaged ? process.env.ARGUSVIEW_SMOKE : undefined
 if (!app.requestSingleInstanceLock()) app.exit(0)
+app.on('second-instance', (_event, argv) => {
+  const intent = extractPluginIntentFromArgv(argv)
+  if (intent) queuePluginInstall(intent)
+  else onSecondInstanceFocus?.()
+})
 app.setAppUserModelId('com.gathin.argusview')
+if (!app.isPackaged && process.defaultApp && process.argv.length >= 2) {
+  app.setAsDefaultProtocolClient('argusview', process.execPath, [resolve(process.argv[1])])
+} else {
+  app.setAsDefaultProtocolClient('argusview')
+}
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  queuePluginInstall(parsePluginIntent(url))
+})
+app.on('open-file', (event, filePath) => {
+  const intent = parsePluginIntent(filePath)
+  if (!intent) return
+  event.preventDefault()
+  queuePluginInstall(intent)
+})
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -53,6 +86,7 @@ app.whenReady().then(async () => {
   const userData = app.getPath('userData')
   const cacheRoot = join(userData, 'private-cache')
   TimeShiftRecorder.clearStale(cacheRoot)
+  try { rmSync(join(cacheRoot, 'event-clips'), { recursive: true, force: true }) } catch { /* best effort */ }
   const stores = openStores(join(userData, 'preferences'))
   const options = new AlertPreferences(stores.alerts)
   const extras = new AlertExtras(stores.alertHistory)
@@ -66,9 +100,11 @@ app.whenReady().then(async () => {
   const sourceVault = new SourceVault(join(userData, 'sources_vault.bin'), box)
   const vault = new SessionVault(appLock, sourceVault)
   const appSession = new AppSession(join(cacheRoot, 'thumbs'))
-  // Camera credentials are applied by the local relay instead of FFmpeg command lines.
+  // Camera credentials are applied by the local relays instead of FFmpeg command lines.
   const relay = new RtspRelay()
   try { await relay.start(); setRelay(relay) } catch { setRelay(null) }
+  const httpRelay = new HttpRelay()
+  try { await httpRelay.start(); setHttpRelay(httpRelay) } catch { setHttpRelay(null) }
   // Per-camera stream workarounds (longer probe, conversion) learned from earlier failures.
   let savedFixes: Record<string, StreamFix> = {}
   try { savedFixes = JSON.parse(stores.app.str('streamFixes', '{}')) as Record<string, StreamFix> } catch { /* start fresh */ }
@@ -102,7 +138,8 @@ app.whenReady().then(async () => {
   const windowShown = (): boolean => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
 
   let alerts!: AlertService
-  let releaseMainMedia = (): void => {}
+  let mainWindowReady = false
+  let releaseMainMedia: (owner?: number | 'all') => void = () => {}
   const contentProtection = (): boolean => stores.security.bool('contentProtection', true)
   const applyContentProtection = (): void => {
     const on = contentProtection()
@@ -183,6 +220,11 @@ app.whenReady().then(async () => {
     if (active.length) stores.app.set('savedPopouts', JSON.stringify(active))
   }
   function closePopouts(): void { for (const { win } of [...popouts.values()]) if (!win.isDestroyed()) win.destroy() }
+  function closePopoutsForCameras(keys: ReadonlySet<string>): void {
+    for (const { win, key } of [...popouts.values()]) {
+      if (keys.has(key) && !win.isDestroyed()) win.destroy()
+    }
+  }
   function openPopout(key: string, hd: boolean, savedBounds?: { x: number; y: number; width: number; height: number }): void {
     if (popouts.size >= 4) { [...popouts.values()][0].win.destroy() }
     const displays = screen.getAllDisplays().map(d => d.workArea)
@@ -219,7 +261,7 @@ app.whenReady().then(async () => {
       live.closeOwner(id)
       webrtc.closeOwner(id)
       media.releaseOwner(id)
-      // The camera view ends with the last visible VintLens window.
+      // The camera view ends with the last visible ArgusView window.
       if (!popouts.size && !windowShown()) access.suspend('hidden')
     })
     load(win, 'index', 'popout')
@@ -279,30 +321,38 @@ app.whenReady().then(async () => {
     applyLoginItem,
     applyContentProtection,
     applyGlobalHotkeys,
-    windowShown: () => windowShown() || (!!mainWindow && !mainWindow.isDestroyed() && !startHidden && !mainWindow.isMinimized()),
+    windowShown: () => windowShown() || (!mainWindowReady && !!mainWindow && !mainWindow.isDestroyed() && !startHidden && !mainWindow.isMinimized()),
     onScreen: name => {
       keepAwake(stores.security.bool('keepAwake', true) && ['grid', 'single', 'recorded'].includes(name))
-      if (pendingRenewSource && ['grid', 'list', 'settings'].includes(name)) {
+      if (pendingRenewSource && access.canView() && !access.notificationOnly && ['grid', 'list', 'settings'].includes(name)) {
         const target = pendingRenewSource
         pendingRenewSource = null
         send('access:renew-prompt', target)
       }
+      if (pendingPluginInstall && access.canView() && !access.notificationOnly && ['grid', 'list', 'settings'].includes(name)) {
+        send('plugins:pending-install', pendingPluginInstall)
+      }
     },
+    getPendingPluginInstall: () => pendingPluginInstall,
+    clearPendingPluginInstall: () => { pendingPluginInstall = null },
     popoutIds: () => [...popouts.keys()],
     openPopout,
+    closePopouts,
+    closePopoutsForCameras,
+    clearSavedPopouts: () => stores.app.set('savedPopouts', '[]'),
     restorePopouts,
     savedPopoutCount: () => loadSavedPopouts().length,
     popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
     setPopoutHd: (id, hd) => { const p = popouts.get(id); if (p) { p.hd = hd; persistPopouts() } },
     updates,
-    installUpdate: () => { quitting = true; updates.install() },
+    installUpdate: () => { if (updates.status().state === 'ready') { quitting = true; updates.install() } },
     getAiHardware: () => loadAiHardware()
   }))
 
   let updateNotifiedVersion = ''
   updates.onChange = status => {
+    updateTray(trayText)
     if (status.state === 'available' || status.state === 'ready') {
-      updateTray(trayText)
       if (status.version && status.version !== updateNotifiedVersion && Notification.isSupported() && !windowShown()) {
         updateNotifiedVersion = status.version
         const n = new Notification({
@@ -335,7 +385,7 @@ app.whenReady().then(async () => {
     n.on('click', () => {
       pendingRenewSource = { instanceId: soonest.instanceId, label: soonest.label }
       showMain()
-      if (['grid', 'list', 'settings'].includes(access.screen)) {
+      if (access.canView() && !access.notificationOnly && ['grid', 'list', 'settings'].includes(access.screen)) {
         const target = pendingRenewSource
         pendingRenewSource = null
         send('access:renew-prompt', target)
@@ -399,9 +449,17 @@ app.whenReady().then(async () => {
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
     })
     mainWindow = win
+    mainWindowReady = false
+    const mainId = win.webContents.id
     win.setContentProtection(contentProtection())
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(process.env.ELECTRON_RENDERER_URL ?? 'file://')) event.preventDefault() })
+    win.webContents.on('will-navigate', (event, url) => {
+      const dev = process.env.ELECTRON_RENDERER_URL
+      if (!app.isPackaged && dev) {
+        try { if (new URL(url).origin === new URL(dev).origin) return } catch { /* deny */ }
+      }
+      event.preventDefault()
+    })
     let pendingMaximize = !!saved.maximized
     let boundsTimer: NodeJS.Timeout | null = null
     const persistBounds = (): void => {
@@ -418,6 +476,7 @@ app.whenReady().then(async () => {
     win.on('maximize', scheduleBounds)
     win.on('unmaximize', scheduleBounds)
     win.once('ready-to-show', () => {
+      mainWindowReady = true
       if (!hidden) {
         if (pendingMaximize) { pendingMaximize = false; win.maximize() }
         win.show()
@@ -432,10 +491,11 @@ app.whenReady().then(async () => {
     // Minimizing keeps camera access only while a pop-out camera window is open.
     // Even when a pop-out keeps access alive, stop the main window's own background streams.
     const suspend = (): void => {
+      keepAwake(false)
       if (!popouts.size) access.suspend('hidden')
       else {
         send('window:visibility', false)
-        live.closeOwner(win.webContents.id)
+        releaseMainMedia(mainId)
       }
     }
     win.on('hide', suspend)
@@ -447,18 +507,20 @@ app.whenReady().then(async () => {
       send('access:resume')
     })
     win.on('restore', () => { updates.checkIfStale(); send('window:visibility', true); send('access:resume') })
-    win.webContents.on('render-process-gone', () => { releaseMainMedia(); access.suspend('hidden') })
-    win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) releaseMainMedia() })
+    win.webContents.on('render-process-gone', () => { keepAwake(false); releaseMainMedia(mainId); access.suspend('hidden') })
+    win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) releaseMainMedia(mainId) })
     win.on('closed', () => {
       if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null }
-      releaseMainMedia()
+      keepAwake(false)
+      mainWindowReady = false
+      releaseMainMedia(mainId)
       if (mainWindow === win) mainWindow = null
     })
     if (smoke) attachSmoke(win)
     load(win, 'index')
   }
 
-  // Development-only smoke run: VINTLENS_SMOKE=<png path> captures the first screen and exits.
+  // Development-only smoke run: ARGUSVIEW_SMOKE=<png path> captures the first screen and exits.
   function attachSmoke(win: BrowserWindow): void {
     win.webContents.on('console-message', event => { process.stdout.write(`[renderer:${event.level}] ${event.message}\n`) })
     win.webContents.on('preload-error', (_e, path, error) => process.stdout.write(`[preload-error] ${path} ${error.message}\n`))
@@ -480,6 +542,7 @@ app.whenReady().then(async () => {
 
   const sleep = (): void => {
     awake = false
+    keepAwake(false)
     closePopouts()
     access.suspend('sleep')
     alerts.power(false)
@@ -494,21 +557,31 @@ app.whenReady().then(async () => {
   powerMonitor.on('unlock-screen', wake)
   powerMonitor.on('resume', () => { if (powerMonitor.getSystemIdleState(1) !== 'locked') wake() })
 
-  app.on('second-instance', () => showMain())
+  onPluginInstallQueued = intent => {
+    showMain()
+    if (access.canView() && !access.notificationOnly) {
+      send('plugins:pending-install', intent)
+    }
+  }
+  onSecondInstanceFocus = () => showMain()
   // before-quit can be cancelled (a window may keep the app in the tray), so shutdown cleanup
   // runs in will-quit, which only fires when the app really exits.
   app.on('before-quit', () => { quitting = true })
   app.on('will-quit', () => {
+    keepAwake(false)
     globalShortcut.unregisterAll()
     alerts.dispose()
     plugins.disposeAll()
+    releaseMainMedia('all')
     live.closeAll()
     webrtc.closeAll()
     snapshots.clear()
-    releaseMainMedia()
+    killAllFfmpeg()
     relay.stop()
+    httpRelay.stop()
     updates.stop()
     closePopouts()
+    if (tray) { try { tray.destroy() } catch { /* ignore */ } tray = null }
     for (const store of Object.values(stores)) store.commit()
   })
   app.on('window-all-closed', () => { /* stays in the tray while notifications are enabled */ })

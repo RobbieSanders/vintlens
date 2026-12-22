@@ -8,12 +8,21 @@ import type { DetectionBox, LocalAiEvent } from '../../shared/types'
 import { FfmpegProcess } from '../media/ffmpeg'
 
 const MAX_ITEMS = 250
+const EVENT_FILE_RE = /^([0-9a-f]{20})\.(?:jpg|mp4)(?:\.tmp\.mp4)?$/i
+
+function safeRemove(path: string): number {
+  let size = 0
+  try { size = statSync(path).size } catch { /* may not exist */ }
+  try { rmSync(path, { force: true }); return size } catch { return 0 }
+}
 
 export class LocalEventStore {
   private dir: string
   private indexFile: string
   private readonly defaultDir: string
   private events: LocalAiEvent[] = []
+  private generation = 0
+  private readonly activeRemux = new Map<string, FfmpegProcess>()
 
   constructor(rootDir: string, customDir = '') {
     this.defaultDir = join(rootDir, 'local-events')
@@ -25,9 +34,16 @@ export class LocalEventStore {
   directory(): string { return this.dir }
   isCustomDirectory(): boolean { return this.dir !== this.defaultDir }
 
+  private stopAllRemux(): void {
+    for (const proc of this.activeRemux.values()) proc.kill()
+    this.activeRemux.clear()
+  }
+
   setDirectory(customDir: string): void {
     const next = customDir.trim() ? customDir.trim() : this.defaultDir
     if (next === this.dir) return
+    this.generation++
+    this.stopAllRemux()
     this.dir = next
     this.indexFile = join(this.dir, 'index.json')
     this.events = []
@@ -47,12 +63,15 @@ export class LocalEventStore {
   }
 
   private save(): void {
+    let tmp = ''
     try {
       mkdirSync(this.dir, { recursive: true })
-      const tmp = this.indexFile + '.tmp'
+      tmp = `${this.indexFile}.${randomUUID().slice(0, 8)}.tmp`
       writeFileSync(tmp, JSON.stringify(this.events))
       renameSync(tmp, this.indexFile)
-    } catch { /* best effort */ }
+    } catch {
+      if (tmp) safeRemove(tmp)
+    }
   }
 
   list(): LocalAiEvent[] {
@@ -85,6 +104,8 @@ export class LocalEventStore {
     time: number
     camera: string
     cameraKey: string
+    sourceName?: string
+    providerId?: string
     kind: string
     confidence: number
     arm: string
@@ -120,6 +141,8 @@ export class LocalEventStore {
       time: input.time,
       camera: input.camera,
       cameraKey: input.cameraKey,
+      ...(input.sourceName ? { sourceName: input.sourceName } : {}),
+      ...(input.providerId ? { providerId: input.providerId } : {}),
       kind: input.kind,
       confidence: Math.round(input.confidence),
       arm: input.arm,
@@ -140,49 +163,74 @@ export class LocalEventStore {
   async attachClipFromPlaylist(id: string, playlistPath: string, capMb: number): Promise<boolean> {
     const entry = this.events.find(e => e.id === id)
     if (!entry || !playlistPath || !existsSync(playlistPath)) return false
-    const destination = this.clipPath(id)
+    const gen = this.generation
+    const dir = this.dir
+    const destination = join(dir, `${id}.mp4`)
     const tmp = `${destination}.tmp.mp4`
+    let proc: FfmpegProcess | null = null
     try {
-      mkdirSync(this.dir, { recursive: true })
-      const proc = new FfmpegProcess(
+      mkdirSync(dir, { recursive: true })
+      proc = new FfmpegProcess(
         ['-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', playlistPath, '-c', 'copy', '-movflags', '+faststart', '-y', tmp],
         { cwd: dirname(playlistPath) }
       )
+      this.activeRemux.set(id, proc)
       const code = await new Promise<number | null>(resolve => {
-        const timer = setTimeout(() => proc.kill(), 30000)
-        proc.onExit(c => { clearTimeout(timer); resolve(c) })
+        const timer = setTimeout(() => proc?.kill(), 30000)
+        proc!.onExit(c => { clearTimeout(timer); resolve(c) })
       })
-      if (code !== 0 || !existsSync(tmp) || statSync(tmp).size < 1024) {
-        rmSync(tmp, { force: true })
+      if (this.activeRemux.get(id) === proc) this.activeRemux.delete(id)
+      // Re-verify event & directory after async FFmpeg completes (sign-out/delete/dir change may have raced).
+      const current = gen === this.generation ? this.events.find(e => e.id === id) : undefined
+      if (!current || code !== 0 || !existsSync(tmp) || statSync(tmp).size < 1024) {
+        safeRemove(tmp)
         return false
       }
       renameSync(tmp, destination)
-      entry.hasClip = true
+      current.hasClip = true
       this.prune(capMb)
       this.save()
       return true
     } catch {
-      rmSync(tmp, { force: true })
+      if (proc && this.activeRemux.get(id) === proc) this.activeRemux.delete(id)
+      safeRemove(tmp)
       return false
     }
   }
 
   remove(id: string): void {
+    this.activeRemux.get(id)?.kill()
+    this.activeRemux.delete(id)
     this.events = this.events.filter(e => e.id !== id)
-    rmSync(this.snapshotPath(id), { force: true })
-    rmSync(this.clipPath(id), { force: true })
+    safeRemove(this.snapshotPath(id))
+    safeRemove(this.clipPath(id))
+    safeRemove(`${this.clipPath(id)}.tmp.mp4`)
     this.save()
   }
 
   clear(): void {
+    this.generation++
+    this.stopAllRemux()
     this.events = []
-    try { rmSync(this.dir, { recursive: true, force: true }) } catch { /* best effort */ }
+    if (!this.isCustomDirectory()) {
+      try { rmSync(this.dir, { recursive: true, force: true }) } catch { /* best effort */ }
+      return
+    }
+    // For user-chosen directories, remove ONLY ArgusView-owned event files & index — never arbitrary user files.
+    try {
+      for (const name of readdirSync(this.dir)) {
+        if (name === 'index.json' || name.startsWith('index.json.') && name.endsWith('.tmp') || EVENT_FILE_RE.test(name)) {
+          safeRemove(join(this.dir, name))
+        }
+      }
+    } catch { /* best effort */ }
   }
 
   storageBytes(): number {
     let total = 0
     try {
       for (const name of readdirSync(this.dir)) {
+        if (name !== 'index.json' && !EVENT_FILE_RE.test(name)) continue
         try { total += statSync(join(this.dir, name)).size } catch { /* ignore */ }
       }
     } catch { /* directory may not exist */ }
@@ -192,25 +240,40 @@ export class LocalEventStore {
   private prune(capMb: number): void {
     const capBytes = Math.max(50, capMb) * 1024 * 1024
     const keepIds = new Set(this.events.map(e => e.id))
-    // Drop orphaned media files not in index (preserve active in-flight .tmp.mp4 remux files).
+    let totalBytes = 0
+    // Drop orphaned ArgusView event files only (never touch non-event files in custom folders).
     try {
       const now = Date.now()
       for (const name of readdirSync(this.dir)) {
-        if (name === 'index.json' || name === 'index.json.tmp') continue
-        if (name.endsWith('.tmp.mp4')) {
-          try { if (now - statSync(join(this.dir, name)).mtimeMs < 300000) continue } catch { continue }
-          rmSync(join(this.dir, name), { force: true })
+        if (name === 'index.json') {
+          try { totalBytes += statSync(join(this.dir, name)).size } catch { /* ignore */ }
           continue
         }
-        const stem = name.replace(/\.(jpg|mp4)$/, '')
-        if (!keepIds.has(stem)) rmSync(join(this.dir, name), { force: true })
+        const match = EVENT_FILE_RE.exec(name)
+        if (!match) continue
+        const full = join(this.dir, name)
+        if (name.endsWith('.tmp.mp4')) {
+          try {
+            const st = statSync(full)
+            if (now - st.mtimeMs < 300000) { totalBytes += st.size; continue }
+          } catch { continue }
+          safeRemove(full)
+          continue
+        }
+        const stem = match[1]
+        if (!keepIds.has(stem)) {
+          safeRemove(full)
+        } else {
+          try { totalBytes += statSync(full).size } catch { /* ignore */ }
+        }
       }
     } catch { /* ignore */ }
-    // Evict oldest events until under cap.
-    while (this.events.length > 1 && this.storageBytes() > capBytes) {
+    // Evict oldest events until under cap (O(N) without rescanning directory per eviction).
+    while (this.events.length > 1 && totalBytes > capBytes) {
       const oldest = this.events.pop()!
-      rmSync(this.snapshotPath(oldest.id), { force: true })
-      rmSync(this.clipPath(oldest.id), { force: true })
+      totalBytes -= safeRemove(this.snapshotPath(oldest.id))
+      totalBytes -= safeRemove(this.clipPath(oldest.id))
+      totalBytes -= safeRemove(`${this.clipPath(oldest.id)}.tmp.mp4`)
     }
   }
 }

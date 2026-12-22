@@ -9,9 +9,10 @@ export class PopupManager {
   private window: BrowserWindow | null = null
   private layout: PopupLayout | null = null
   private area: WorkArea | null = null
+  private targetWidth = 320
   private height = 140
   private protectedContent = true
-  onClosed: ((owner: number) => void) | null = null
+  onClosed: ((owner: number, unexpected: boolean) => void) | null = null
   onVisibility: ((state: string) => void) | null = null
 
   constructor(private readonly preload: string, private readonly load: (win: BrowserWindow, page: 'popup') => void) {}
@@ -56,12 +57,13 @@ export class PopupManager {
       const width = this.width(layout.size, area)
       this.layout = layout
       this.area = area
+      this.targetWidth = width
       this.height = 140
       const win = new BrowserWindow({
         ...this.bounds(width, this.height, layout.position, area), frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
         fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, focusable: layout.interactive, show: false, backgroundColor: '#172130',
         title: 'ArgusView alert', roundedCorners: true,
-        webPreferences: { preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false }
+        webPreferences: { preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
       })
       win.setAlwaysOnTop(true, 'screen-saver')
       win.setContentProtection(this.protectedContent)
@@ -70,18 +72,22 @@ export class PopupManager {
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       win.webContents.on('will-navigate', event => event.preventDefault())
       const owner = win.webContents.id
+      win.webContents.on('render-process-gone', () => { if (this.window === win && !win.isDestroyed()) win.destroy() })
       win.once('ready-to-show', () => {
-        if (win.isDestroyed()) return
+        if (win.isDestroyed() || this.window !== win) return
         // Re-apply bounds after window creation so Windows multi-monitor DPI scaling places it on the chosen display.
-        if (this.area && this.layout) win.setBounds(this.bounds(width, this.height, this.layout.position, this.area))
+        if (this.area && this.layout) win.setBounds(this.bounds(this.targetWidth, this.height, this.layout.position, this.area))
         win.showInactive()
         this.onVisibility?.('Window reports visible')
       })
-      win.webContents.once('did-finish-load', () => { if (!win.isDestroyed()) win.webContents.send('popup:payload', payload) })
+      win.webContents.once('did-finish-load', () => { if (!win.isDestroyed() && this.window === win) win.webContents.send('popup:payload', payload) })
       win.on('closed', () => {
-        if (this.window === win) this.window = null
-        this.onVisibility?.('Window reports gone')
-        this.onClosed?.(owner)
+        const wasCurrent = this.window === win
+        if (wasCurrent) {
+          this.window = null
+          this.onVisibility?.('Window reports gone')
+        }
+        this.onClosed?.(owner, wasCurrent)
       })
       this.window = win
       this.load(win, 'popup')
@@ -97,7 +103,7 @@ export class PopupManager {
     if (!win || win.isDestroyed() || !this.layout) return
     const area = this.area ?? screen.getPrimaryDisplay().workArea
     this.height = Math.max(80, Math.min(900, Math.round(height)))
-    win.setBounds(this.bounds(win.getBounds().width, this.height, this.layout.position, area))
+    win.setBounds(this.bounds(this.targetWidth, this.height, this.layout.position, area))
   }
 
   send(channel: string, payload?: unknown): void {

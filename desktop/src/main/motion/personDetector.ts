@@ -24,8 +24,17 @@ export function modelPath(tier: AiModelTier = 'fast'): string {
   return join(base, 'models', tier === 'accurate' ? 'dfine_m.onnx' : 'yolox_s.onnx')
 }
 
+let cachedAccurate: boolean | null = null
+let cachedFast: boolean | null = null
+
 export function hasAccurateModel(): boolean {
-  return existsSync(modelPath('accurate'))
+  if (cachedAccurate === null) cachedAccurate = existsSync(modelPath('accurate'))
+  return cachedAccurate
+}
+
+export function hasFastModel(): boolean {
+  if (cachedFast === null) cachedFast = existsSync(modelPath('fast'))
+  return cachedFast
 }
 
 export class PersonDetector {
@@ -34,12 +43,16 @@ export class PersonDetector {
   private closed = false
   private nextId = 1
   private sentModelPath = ''
+  private stderrTail = ''
   private readonly mutex = new Mutex()
   private pending = new Map<number, { resolve: (r: DetectionResult) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
 
   constructor() {
-    if (!existsSync(modelPath('fast')) && !existsSync(modelPath('accurate'))) throw new Error('AI model not installed')
-    this.child = utilityProcess.fork(join(__dirname, 'aiWorker.js'), [], { serviceName: 'VintLens AI', stdio: 'ignore' })
+    if (!hasFastModel() && !hasAccurateModel()) throw new Error('AI model not installed')
+    this.child = utilityProcess.fork(join(__dirname, 'aiWorker.js'), [], { serviceName: 'ArgusView AI', stdio: 'pipe' })
+    this.child.stderr?.on('data', (chunk: Buffer) => {
+      this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-800)
+    })
     this.child.on('message', (message: { id: number; result?: { boxes: Box[]; peak: number; rejected: number; validation: string; elapsed: number; nightState: string; provider?: 'cpu' | 'dml'; model?: AiModelTier }; error?: string }) => {
       const waiter = this.pending.get(message.id)
       if (!waiter) return
@@ -50,7 +63,10 @@ export class PersonDetector {
       if (!Array.isArray(r.boxes) || r.boxes.length > 100) { waiter.reject(new Error('Invalid AI response')); return }
       waiter.resolve({ boxes: r.boxes, confidence: r.peak, elapsedMs: r.elapsed, rejected: r.rejected, validation: r.validation, nightState: r.nightState, provider: r.provider, model: r.model })
     })
-    this.child.on('exit', () => this.failed('AI process crashed or disconnected'))
+    this.child.on('exit', () => {
+      const detail = this.stderrTail.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] ?? ''
+      this.failed(detail ? `AI process crashed: ${detail.slice(0, 140)}` : 'AI process crashed or disconnected')
+    })
   }
 
   private failed(reason: string): void {
@@ -77,13 +93,22 @@ export class PersonDetector {
   ): Promise<DetectionResult> {
     return this.mutex.run(() => {
       if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
-      const effectiveTier: AiModelTier = tier === 'accurate' && existsSync(modelPath('accurate')) ? 'accurate' : 'fast'
+      const effectiveTier: AiModelTier = tier === 'accurate' && hasAccurateModel()
+        ? 'accurate'
+        : hasFastModel() ? 'fast' : 'accurate'
       const target = modelPath(effectiveTier)
       const id = this.nextId++
+      const child = this.child
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 20000)
+        const timer = setTimeout(() => {
+          this.pending.delete(id)
+          // Kill hung worker so subsequent cameras don't pile up frames on an unresponsive DirectML/ONNX thread.
+          this.failed('AI inference timed out')
+          try { child.kill() } catch { /* already gone */ }
+          reject(new Error('AI inference timed out'))
+        }, 20000)
         this.pending.set(id, { resolve, reject, timer })
-        this.child!.postMessage({ id, modelPath: this.sentModelPath === target ? undefined : target, pixels, width, height, threshold, night, zone, framing, classes, gpu, roi })
+        child.postMessage({ id, modelPath: this.sentModelPath === target ? undefined : target, pixels, width, height, threshold, night, zone, framing, classes, gpu, roi })
         this.sentModelPath = target
       })
     })

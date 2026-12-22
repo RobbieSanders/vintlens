@@ -359,4 +359,27 @@ describe('AccessController + SourceCoordinator (Phase 1 decoupled flows)', () =>
     expect(sourceVault.list()).toEqual([])
     expect(await access.entry('')).toEqual({ state: 'setup-pin', message: '' })
   })
+
+  it('never deletes app_lock_vault.bin on transient SecretBox unavailability (prevents PIN bypass)', async () => {
+    const dir = makeTempDir()
+    let available = true
+    const flakyBox: SecretBox = {
+      available: () => available,
+      encrypt: plain => fakeBox().encrypt(plain),
+      decrypt: data => fakeBox().decrypt(data)
+    }
+    const lock = new AppLockVault(join(dir, 'app_lock_vault.bin'), flakyBox)
+    await lock.createPin('123456')
+    expect(lock.exists()).toBe(true)
+
+    // Fresh instance with transiently unavailable DPAPI must NOT wipe the vault file
+    available = false
+    const reloaded = new AppLockVault(join(dir, 'app_lock_vault.bin'), flakyBox)
+    await expect(reloaded.checkPin('123456')).rejects.toThrow('unavailable')
+    expect(reloaded.exists()).toBe(true)
+
+    // Once DPAPI recovers, the original PIN still unlocks cleanly
+    available = true
+    await expect(reloaded.checkPin('123456')).resolves.toBeGreaterThan(Date.now())
+  })
 })

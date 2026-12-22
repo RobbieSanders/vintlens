@@ -1,5 +1,5 @@
 // Shared helpers and dialog host for the settings category screens.
-import { useState, type ReactNode } from 'react'
+import { useState, type ReactNode, type Ref } from 'react'
 import { ChoiceDialog, TextDialog, TimeDialog, Toggle } from '../../components/ui'
 import { Icon, renderIcon } from '../../components/Icon'
 import { bool, str, useApp } from '../../state'
@@ -21,15 +21,28 @@ export const previewMode = (alerts: Record<string, PrefValue>): string => {
  * A settings group: a distinct header band (icon badge, title, one-line description, optional actions)
  * that visibly owns the rows nested in the body beneath it.
  */
-export function SettingsCard(props: { children: ReactNode; title?: string; icon?: ReactNode; description?: ReactNode; actions?: ReactNode; tone?: 'hero'; className?: string }): React.JSX.Element {
-  const cls = ['settings-card', 'kit-card', props.tone, props.title ? 'has-head' : '', props.className].filter(Boolean).join(' ')
+export function SettingsCard(props: {
+  children: ReactNode
+  title?: string
+  titleContent?: ReactNode
+  eyebrow?: ReactNode
+  icon?: ReactNode
+  description?: ReactNode
+  actions?: ReactNode
+  tone?: 'hero'
+  className?: string
+  cardRef?: Ref<HTMLElement>
+}): React.JSX.Element {
+  const hasHead = !!(props.title || props.titleContent)
+  const cls = ['settings-card', 'kit-card', props.tone, hasHead ? 'has-head' : '', props.className].filter(Boolean).join(' ')
   return (
-    <section className={cls} aria-label={props.title}>
-      {props.title && (
+    <section ref={props.cardRef} className={cls} aria-label={props.title}>
+      {hasHead && (
         <header className="card-head settings-card-head">
           {props.icon && <span className="card-icon" aria-hidden="true">{renderIcon(props.icon, 18)}</span>}
           <div className="card-head-text">
-            <h3 className="card-title">{props.title}</h3>
+            {props.eyebrow && <div className="card-eyebrow">{props.eyebrow}</div>}
+            <h3 className="card-title">{props.titleContent ?? props.title}</h3>
             {props.description && <div className="card-desc">{props.description}</div>}
           </div>
           {props.actions && <div className="card-head-actions">{props.actions}</div>}
@@ -153,8 +166,13 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
   const kit: Kit = {
     a, s, set,
     toggle: (label, key, def, description) => <Toggle label={label} description={description} checked={bool(a, key, def)} onChange={v => set('alerts', key, v)} />,
-    toggleSecurity: (label, key, def, description) =>
-      <Toggle label={label} description={description} checked={bool(s, key, def)} disabled={strict && key !== 'keepAwake' && key !== 'floatingControls' && key !== 'contentProtection'} onChange={v => set('security', key, v)} />,
+    toggleSecurity: (label, key, def, description) => {
+      const lockedByStrict = strict && key !== 'keepAwake' && key !== 'floatingControls' && key !== 'contentProtection'
+      const effectiveChecked = lockedByStrict
+        ? (key === 'notification' ? false : key === 'sleep' ? true : bool(s, key, def))
+        : bool(s, key, def)
+      return <Toggle label={label} description={description} checked={effectiveChecked} disabled={lockedByStrict} onChange={v => set('security', key, v)} />
+    },
     pick: (title, key, values, fallback, subtitle) => (
       <SettingRow title={title} subtitle={subtitle} value={str(a, key, fallback)}
         onClick={() => setChoice({ title, options: values, selected: str(a, key, fallback), apply: v => set('alerts', key, v) })} />

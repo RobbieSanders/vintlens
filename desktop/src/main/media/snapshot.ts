@@ -98,10 +98,12 @@ async function grabRtspSnapshot(stream: Stream): Promise<string | null> {
 export class SnapshotService {
   private readonly cache = new Map<string, CacheEntry>()
   private readonly inflight = new Map<string, Promise<SnapshotResult>>()
+  private generation = 0
 
   constructor(private readonly now: () => number = Date.now) {}
 
   clear(): void {
+    this.generation++
     this.cache.clear()
   }
 
@@ -109,6 +111,7 @@ export class SnapshotService {
     camera: Camera,
     options: { force?: boolean; minIntervalMs?: number; providerSnapshot?: () => Promise<string | null> } = {}
   ): Promise<SnapshotResult> {
+    const gen = this.generation
     const minInterval = Math.max(5000, options.minIntervalMs ?? DEFAULT_CACHE_MS)
     const hit = this.cache.get(camera.key)
     const now = this.now()
@@ -145,6 +148,7 @@ export class SnapshotService {
       }
 
       const capturedAt = this.now()
+      if (gen !== this.generation) return { image: null, capturedAt: 0, cached: false }
       if (image) {
         this.cache.set(camera.key, { image, capturedAt })
         if (this.cache.size > 48) this.cache.delete(this.cache.keys().next().value!)

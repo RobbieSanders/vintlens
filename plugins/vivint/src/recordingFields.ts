@@ -30,7 +30,8 @@ function thumbnailRelation(clip: string, thumbnail: string): string {
   const stem = file.endsWith('.mp4') ? file.substring(0, file.length - 4) : file
   if (stem.length < 8) return 'Filename stem too short'
   for (const segment of url.pathname.split('/').filter(Boolean)) {
-    const s = decodeURIComponent(segment).toLowerCase()
+    let s: string
+    try { s = decodeURIComponent(segment).toLowerCase() } catch { s = segment.toLowerCase() }
     if (s === file) return 'Exact clip filename in thumbnail path'
     if (s.startsWith(stem + '.') || s === stem) return 'Matching filename stem'
   }

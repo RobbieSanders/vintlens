@@ -15,7 +15,7 @@ import {
   type Stream
 } from '../core/provider'
 import type { SourceRecord, SourceVault } from '../vault'
-import type { BridgeAddInput, BridgeInspectResult, BridgeKind } from '../../shared/types'
+import type { BridgeAddInput, BridgeInspectResult, BridgeKind, BridgeUpdateInput, EditableBridgeInfo } from '../../shared/types'
 
 export interface StoredBridgeCamera {
   id: string
@@ -196,7 +196,7 @@ export class BridgeProvider implements CameraProvider {
         const snapStream: Stream = {
           label: 'SD',
           transport: 'mjpeg',
-          address: `${baseUrl}/api/camera_proxy/${encodeURIComponent(entityId)}`,
+          address: `${baseUrl}/api/camera_proxy_stream/${encodeURIComponent(entityId)}`,
           username: '',
           password: '',
           headers: token ? { Authorization: `Bearer ${token}` } : undefined
@@ -252,8 +252,8 @@ export class BridgeProvider implements CameraProvider {
         streams,
         capabilities: defaultCapabilities({
           continuousStream: true,
-          localAiSupported: !preferWebRtc,
-          dvrSupported: !preferWebRtc,
+          localAiSupported: true,
+          dvrSupported: true,
           audio: true,
           cloudHistory: false,
           pushEvents: false
@@ -287,13 +287,29 @@ export class BridgeProvider implements CameraProvider {
       url = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(camId)}`
     }
 
-    const res = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(8000) })
-    if (!res.ok) return null
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (!buf.length || buf.length > 2 * 1024 * 1024) return null
-    const ct = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0].trim().toLowerCase()
-    const mime = ct === 'image/png' || ct === 'image/webp' ? ct : 'image/jpeg'
-    return `data:${mime};base64,${buf.toString('base64')}`
+    try {
+      const res = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(8000) })
+      if (!res.ok || !res.body) { await res.body?.cancel().catch(() => {}); return null }
+      const len = Number(res.headers.get('content-length') ?? '0')
+      if (len > 2 * 1024 * 1024) { await res.body.cancel().catch(() => {}); return null }
+      const chunks: Uint8Array[] = []
+      let total = 0
+      const reader = res.body.getReader()
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.length
+        if (total > 2 * 1024 * 1024) { await reader.cancel().catch(() => {}); return null }
+        chunks.push(value)
+      }
+      if (!total) return null
+      const buf = Buffer.concat(chunks, total)
+      const ct = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0].trim().toLowerCase()
+      const mime = ct === 'image/png' || ct === 'image/webp' ? ct : 'image/jpeg'
+      return `data:${mime};base64,${buf.toString('base64')}`
+    } catch {
+      return null
+    }
   }
 
   async addBridge(input: BridgeAddInput): Promise<SourceRecord> {
@@ -329,6 +345,65 @@ export class BridgeProvider implements CameraProvider {
       },
       secrets
     })
+  }
+
+  getBridgeConfig(instanceId: string): EditableBridgeInfo {
+    const record = this.sourceVault.get(instanceId)
+    if (!record || record.providerId !== 'bridge') throw new SafeError('Stream bridge not found.')
+    const kind = (record.metadata.kind || 'go2rtc') as BridgeKind
+    const username = record.secrets.username ?? ''
+    const rtspPort = Number(record.metadata.rtspPort || '8554') || 8554
+    return {
+      instanceId,
+      kind,
+      baseUrl: record.metadata.baseUrl || '',
+      label: record.label,
+      ...(username ? { username } : {}),
+      hasPassword: Boolean(record.secrets.password),
+      hasToken: Boolean(record.secrets.token),
+      rtspPort,
+      preferWebRtc: record.metadata.preferWebRtc === 'true'
+    }
+  }
+
+  async updateBridge(instanceId: string, input: Omit<BridgeUpdateInput, 'instanceId'>): Promise<SourceRecord> {
+    const existing = this.sourceVault.get(instanceId)
+    if (!existing || existing.providerId !== 'bridge') throw new SafeError('Stream bridge not found.')
+    const kind = (existing.metadata.kind || 'go2rtc') as BridgeKind
+    const nextUser = input.username !== undefined ? input.username.trim() : (existing.secrets.username ?? '')
+    const nextPass = input.clearPassword ? '' : (input.password || existing.secrets.password || '')
+    const nextToken = input.token?.trim() || existing.secrets.token || ''
+    const rtspPort = input.rtspPort && input.rtspPort > 0 && input.rtspPort <= 65535
+      ? input.rtspPort
+      : (Number(existing.metadata.rtspPort || '8554') || 8554)
+    const preferWebRtc = input.preferWebRtc !== undefined ? input.preferWebRtc : existing.metadata.preferWebRtc === 'true'
+
+    const inspected = await inspectBridge(kind, input.baseUrl, {
+      username: nextUser,
+      password: nextPass,
+      token: nextToken,
+      rtspPort
+    })
+    const nextLabel = (input.label?.trim() || existing.label || inspected.serverName).slice(0, 64)
+    const updated = await this.sourceVault.update(instanceId, rec => {
+      rec.label = nextLabel
+      rec.metadata.baseUrl = inspected.baseUrl
+      rec.metadata.rtspPort = String(rtspPort)
+      rec.metadata.preferWebRtc = preferWebRtc ? 'true' : 'false'
+      rec.metadata.status = 'connected'
+      rec.metadata.error = ''
+      rec.metadata.cameras = JSON.stringify(inspected.cameras)
+      if (kind === 'homeassistant') {
+        if (nextToken) rec.secrets.token = nextToken
+      } else {
+        if (nextUser) rec.secrets.username = nextUser
+        else delete rec.secrets.username
+        if (input.clearPassword) delete rec.secrets.password
+        else if (nextPass) rec.secrets.password = nextPass
+      }
+    })
+    if (!updated) throw new SafeError('Could not update stream bridge.')
+    return updated
   }
 
   async disconnect(): Promise<void> {

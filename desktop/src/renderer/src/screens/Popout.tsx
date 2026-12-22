@@ -17,41 +17,53 @@ export function Popout(): React.JSX.Element {
   const [fullscreen, setFullscreen] = useState(false)
   const [transcode, setTranscode] = useState(false)
   const [label, setLabel] = useState('Connecting…')
+  const [notice, setNotice] = useState('')
   const [epoch, setEpoch] = useState(0)
   const stage = useRef<HTMLDivElement>(null)
+  const noticeTimer = useRef<number | null>(null)
   const zp = useZoomPan(stage, `${camera?.key ?? ''}:${hd}`)
 
   useEffect(() => {
-    api.popoutCamera().then(info => {
+    let alive = true
+    void Promise.all([api.popoutCamera(), api.prefs().catch(() => null)]).then(([info, p]) => {
+      if (!alive) return
       if (!info) { window.close(); return }
+      if (p) setTranscode(bool(p.app, 'transcodeVideo', false))
       setCamera(info.camera); setHd(info.hd && info.camera.qualities.includes('HD'))
       document.title = `${info.camera.name} · ArgusView`
     }, () => window.close())
-    api.prefs().then(p => setTranscode(bool(p.app, 'transcodeVideo', false)), () => {})
     // Activity in the pop-out keeps the PIN idle timer alive.
     let last = 0
     const touch = (): void => { const now = Date.now(); if (now - last > 5000) { last = now; api.touch() } }
     window.addEventListener('mousemove', touch)
     window.addEventListener('keydown', touch)
-    return () => { window.removeEventListener('mousemove', touch); window.removeEventListener('keydown', touch) }
+    return () => {
+      alive = false
+      if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+      window.removeEventListener('mousemove', touch)
+      window.removeEventListener('keydown', touch)
+    }
   }, [])
 
   const toggleFullscreen = (): void => { void api.fullscreen().then(setFullscreen) }
   const snapshot = (): void => {
     if (!camera) return
-    void saveSnapshot(activeFrameSource(stage.current), camera.name).then(setLabel)
+    void saveSnapshot(activeFrameSource(stage.current), camera.name).then(msg => {
+      setNotice(msg)
+      if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+      noticeTimer.current = window.setTimeout(() => { noticeTimer.current = null; setNotice('') }, 4000)
+    })
   }
 
   const hdAvailable = !!camera?.qualities.includes('HD')
+  const canSwitchQuality = hdAvailable && !!camera?.qualities.includes('SD')
   const audioSupported = !!camera?.capabilities.audio
-  const activeHd = hd && hdAvailable
+  const activeHd = hdAvailable && (!canSwitchQuality || hd)
   const toggleHd = (): void => {
-    if (!hdAvailable) return
-    setHd(v => {
-      const next = !v
-      void api.popoutSetHd(next).catch(() => {})
-      return next
-    })
+    if (!canSwitchQuality) return
+    const next = !hd
+    setHd(next)
+    void api.popoutSetHd(next).catch(() => {})
   }
 
   useEffect(() => {
@@ -61,13 +73,15 @@ export function Popout(): React.JSX.Element {
         else window.close()
         return
       }
-      if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return }
+      if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return }
+      if (e.ctrlKey || e.altKey || e.metaKey) return
+      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFullscreen(); return }
       if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
       if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
       if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
       if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
-      if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey && audioSupported) { e.preventDefault(); setAudio(v => !v); return }
-      if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); toggleHd(); return }
+      if ((e.key === 'm' || e.key === 'M') && audioSupported) { e.preventDefault(); setAudio(v => !v); return }
+      if ((e.key === 'h' || e.key === 'H') && canSwitchQuality) { e.preventDefault(); toggleHd(); return }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -84,6 +98,7 @@ export function Popout(): React.JSX.Element {
             onHdUnavailable={view => { setCamera(view); setHd(false); void api.popoutSetHd(false).catch(() => {}); setLabel("HD isn't available on this camera. Showing SD.") }} />
         </div>
         {!label.startsWith('Live') && <div className="caption">{label}</div>}
+        {notice && <div className="toast" role="status">{notice}</div>}
         {zp.zoom > 1 && (
           <div className="zoom-badge glass" style={{ top: 44 }}>
             <Button className="small" onClick={zp.zoomOut} title="Zoom out (-)">−</Button>
@@ -95,7 +110,7 @@ export function Popout(): React.JSX.Element {
         <div className="popout-bar">
           <span className="name">{camera.name}</span>
           <Button onClick={() => { void api.popoutOnTop(!onTop).then(setOnTop) }} title="Keep on top">{onTop ? <><Icon name="pin" size={14} /> On top</> : 'Pin on top'}</Button>
-          {hdAvailable && <Button onClick={toggleHd} title="Toggle HD / SD (H)">{activeHd ? 'HD' : 'SD'}</Button>}
+          {canSwitchQuality && <Button onClick={toggleHd} title="Toggle HD / SD (H)">{activeHd ? 'HD' : 'SD'}</Button>}
           {audioSupported && <Button onClick={() => setAudio(v => !v)} title="Toggle audio (M)">{audio ? 'Mute' : 'Audio'}</Button>}
           <Button onClick={snapshot} title="Save snapshot (S)"><Icon name="snapshot" size={15} /></Button>
           <Button onClick={() => setEpoch(e => e + 1)} title="Reconnect"><Icon name="refresh" size={15} /></Button>

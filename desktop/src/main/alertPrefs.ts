@@ -195,16 +195,21 @@ export class AlertPreferences {
     return this.localDetectionEnabled() && !this.localQuietNow() && AlertPreferences.isLocalMotion(a) && keyMatch && this.matches(a)
   }
   matches(a: Alert): boolean {
-    if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(a.key), a.camera)) return false
-    if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     const local = AlertPreferences.isLocalMotion(a)
-    const camKey = local ? a.key.split(':local-motion:')[0] : a.cameraKey ?? (a.history?.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : ''))
+    const camKey = alertCameraKey(a)
+    if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(camKey || a.key), a.camera)) return false
+    if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     if (camKey && this.cameraSnoozedNow(camKey)) return false
     const builtInPanelLess = camKey.startsWith('rtsp:') || camKey.startsWith('onvif:') || camKey.startsWith('bridge:')
     const always = local && (this.localAlwaysAlertFor(camKey) || builtInPanelLess)
     return SecurityPolicy.permitted(a.kind, a.arm, always || this.get('stay', true), always || this.get('away', true), always || this.get('disarmed', false),
-      this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
+      local || this.get('linger', true), this.get('doorbell', true), local || this.get('motion', false), local || this.get('person', this.get('motion', false)))
   }
+}
+
+export function alertCameraKey(a: Alert): string {
+  if (AlertPreferences.isLocalMotion(a)) return a.key.split(':local-motion:')[0]
+  return a.cameraKey ?? a.history?.cameraKey ?? (a.history ? `${a.history.panel}:${a.history.device}` : '')
 }
 
 const KEEP = 24 * 60 * 60 * 1000

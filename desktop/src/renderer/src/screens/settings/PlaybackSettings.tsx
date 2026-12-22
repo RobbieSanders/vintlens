@@ -7,7 +7,9 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const retention = num(kit.s, 'dvrRetentionMinutes', 5)
   const keepKey = typeof app.prefs.app.keepConnected === 'string' ? app.prefs.app.keepConnected : ''
-  const keepName = app.allCameras.find(c => c.key === keepKey)?.name ?? 'Off'
+  const continuousCameras = app.allCameras.filter(c => c.capabilities.continuousStream)
+  const keepCamera = continuousCameras.find(c => c.key === keepKey) ?? null
+  const keepName = keepCamera?.name ?? 'Off'
   const patrol = num(app.prefs.layout, 'patrolSeconds', 0)
   return <>
     <SettingsCard icon="video" title="Watching live">
@@ -23,9 +25,9 @@ export function PlaybackSettings({ kit }: { kit: Kit }): React.JSX.Element {
     </SettingsCard>
     <SettingsCard icon="bolt" title="Faster start-up" description="Some cameras, like doorbells, take a few seconds to connect.">
       <SettingRow title="Keep a camera ready" subtitle="This camera stays connected so it opens instantly." value={keepName}
-        onClick={() => kit.ask({ title: 'Keep which camera ready?', options: ['Off', ...app.allCameras.map(c => c.name)], selected: keepName,
-          apply: (_v, i) => kit.set('app', 'keepConnected', i === 0 ? '' : app.allCameras[i - 1].key) })} />
-      {keepKey && (
+        onClick={() => kit.ask({ title: 'Keep which camera ready?', options: ['Off', ...continuousCameras.map(c => c.name)], selected: keepName,
+          apply: (_v, i) => kit.set('app', 'keepConnected', i === 0 ? '' : continuousCameras[i - 1].key) })} />
+      {keepCamera && (
         <Toggle label="Also keep it ready in the background" description="Makes alert popups for this camera show video right away."
           checked={bool(app.prefs.app, 'keepConnectedBackground', false)} onChange={v => kit.set('app', 'keepConnectedBackground', v)} />
       )}

@@ -57,6 +57,7 @@ export class RealtimeSubscriber {
   }
 
   private sleep(ms: number): Promise<void> {
+    if (this.closed) return Promise.resolve()
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.wake = null; resolve() }, ms)
       this.wake = () => { clearTimeout(timer); this.wake = null; resolve() }
@@ -105,8 +106,14 @@ export class RealtimeSubscriber {
           if (!initial) this.dispatch(body, config)
           if (performance.now() - began < 500) await this.sleep(500)
         }
-      } catch {
+      } catch (err) {
         if (this.closed) return
+        const msg = err instanceof Error ? err.message : String(err ?? '')
+        if (msg.startsWith('SESSION_EXPIRED:')) {
+          this.status('Session expired; renew Vivint sign-in in Settings')
+          this.closed = true
+          return
+        }
         failures = Math.min(6, failures + 1)
         const delay = Math.min(120000, 2000 * 2 ** failures)
         this.status(`Subscription disconnected; retry in ${delay / 1000}s; history fallback`)

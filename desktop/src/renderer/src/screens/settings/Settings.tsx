@@ -1,5 +1,5 @@
 // Settings shell: category navigation plus a clear way back to the cameras.
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import { api } from '../../api'
 import { Button, Heading } from '../../components/ui'
 import { Icon } from '../../components/Icon'
@@ -33,16 +33,16 @@ export function Settings(): React.JSX.Element {
   const { kit, dialogs } = useKit()
   const category = app.settingsCategory
   const active = CATEGORIES.find(c => c.id === category) ?? CATEGORIES[0]
-  const close = (): void => app.go({ name: 'grid' })
+  const close = useCallback((): void => { app.setSettingsFocused(false); app.go({ name: 'grid' }) }, [app])
 
   useEffect(() => {
     api.accessState().then(state => { if (state.settingsUntil <= Date.now()) app.go({ name: 'settingsPin', then: 'settings' }) }, () => {})
   }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape' && !document.querySelector('.backdrop')) close() }
+    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.backdrop')) close() }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  })
+  }, [close])
 
   const content = (): React.JSX.Element => {
     switch (active.id) {
@@ -56,6 +56,32 @@ export function Settings(): React.JSX.Element {
       case 'Diagnostics': return <DiagnosticsSettings kit={kit} />
       default: return <AccountSettings kit={kit} />
     }
+  }
+
+  // First run: just the Add-a-camera wizard, centered on its own (same 'settings' screen, so the PIN timer still applies).
+  if (app.settingsFocused && active.id === 'Sources') {
+    return (
+      <div className="page first-run-page">
+        <div className="first-run">
+          <div className="first-run-intro">
+            <span className="first-run-kicker"><Icon name="sparkles" size={13} /> Getting started</span>
+            <h2>Add your first camera</h2>
+            <p>Three quick steps — choose how your camera connects, sign in, and watch it live.</p>
+          </div>
+          <SourcesSettings focused />
+          <div className="first-run-foot">
+            <button type="button" className="link-btn" onClick={close} onMouseEnter={app.prewarmDashboard}>
+              <Icon name="chevronLeft" size={13} /> Back to dashboard
+            </button>
+            <span className="first-run-dot" aria-hidden="true">·</span>
+            <button type="button" className="link-btn" onClick={() => { app.setStatus(''); app.setSettingsFocused(false) }}>
+              All settings <Icon name="chevronRight" size={13} />
+            </button>
+          </div>
+        </div>
+        {dialogs}
+      </div>
+    )
   }
 
   return (

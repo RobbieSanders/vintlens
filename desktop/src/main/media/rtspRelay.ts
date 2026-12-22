@@ -17,11 +17,14 @@ interface Message { head: string; body: Buffer }
 /** Splits a byte stream into RTSP messages and interleaved ($) binary frames. */
 class RtspParser {
   private buffer: Buffer = Buffer.alloc(0)
+  private stopped = false
   constructor(private readonly onMessage: (m: Message) => void, private readonly onBinary: (b: Buffer) => void, private readonly onError: () => void) {}
+  stop(): void { this.stopped = true; this.buffer = Buffer.alloc(0) }
   push(chunk: Buffer): void {
+    if (this.stopped) return
     this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk
     for (;;) {
-      if (!this.buffer.length) return
+      if (this.stopped || !this.buffer.length) return
       if (this.buffer[0] === 0x24) {
         if (this.buffer.length < 4) return
         const size = 4 + this.buffer.readUInt16BE(2)
@@ -44,7 +47,8 @@ class RtspParser {
   }
 }
 
-const md5 = (value: string): string => createHash('md5').update(value, 'utf8').digest('hex')
+const digestHash = (alg: 'md5' | 'sha256', value: string): string => createHash(alg).update(value, 'utf8').digest('hex')
+const escQuoted = (value: string): string => value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 
 function parseChallenge(header: string): { scheme: 'basic' | 'digest'; params: Record<string, string> } | null {
   const m = /^\s*(basic|digest)\s*(.*)$/i.exec(header)
@@ -59,14 +63,19 @@ export function authorization(challenge: string, method: string, uri: string, us
   if (!c) return null
   if (c.scheme === 'basic') return 'Basic ' + Buffer.from(`${user}:${pass}`, 'utf8').toString('base64')
   const { realm = '', nonce = '', opaque, qop, algorithm } = c.params
-  if (algorithm && !/^md5$/i.test(algorithm)) return null
-  const ha1 = md5(`${user}:${realm}:${pass}`), ha2 = md5(`${method}:${uri}`)
-  const parts = [`username="${user}"`, `realm="${realm}"`, `nonce="${nonce}"`, `uri="${uri}"`]
+  let hashAlg: 'md5' | 'sha256' = 'md5'
+  if (algorithm) {
+    if (/^md5$/i.test(algorithm)) hashAlg = 'md5'
+    else if (/^sha-?256$/i.test(algorithm)) hashAlg = 'sha256'
+    else return null
+  }
+  const ha1 = digestHash(hashAlg, `${user}:${realm}:${pass}`), ha2 = digestHash(hashAlg, `${method}:${uri}`)
+  const parts = [`username="${escQuoted(user)}"`, `realm="${escQuoted(realm)}"`, `nonce="${escQuoted(nonce)}"`, `uri="${escQuoted(uri)}"`]
   if (qop && qop.split(',').map(s => s.trim()).includes('auth')) {
     const cnonce = randomBytes(8).toString('hex'), count = nc.toString(16).padStart(8, '0')
-    parts.push(`response="${md5(`${ha1}:${nonce}:${count}:${cnonce}:auth:${ha2}`)}"`, 'qop=auth', `nc=${count}`, `cnonce="${cnonce}"`)
-  } else parts.push(`response="${md5(`${ha1}:${nonce}:${ha2}`)}"`)
-  if (opaque !== undefined) parts.push(`opaque="${opaque}"`)
+    parts.push(`response="${digestHash(hashAlg, `${ha1}:${nonce}:${count}:${cnonce}:auth:${ha2}`)}"`, 'qop=auth', `nc=${count}`, `cnonce="${cnonce}"`)
+  } else parts.push(`response="${digestHash(hashAlg, `${ha1}:${nonce}:${ha2}`)}"`)
+  if (opaque !== undefined) parts.push(`opaque="${escQuoted(opaque)}"`)
   if (algorithm) parts.push(`algorithm=${algorithm}`)
   return 'Digest ' + parts.join(', ')
 }
@@ -127,24 +136,47 @@ export class RtspRelay {
     let proxyBase = '', cameraBase = '', cameraHost = '', cameraPort = 554
     let challenge: string | null = null
     let nc = 0
+    const MAX_BACKLOG_BYTES = 8 * 1024 * 1024
     let playing = false, closed = false, reconnects = 0
+    let cameraParser: RtspParser | null = null
     const sent = new Map<string, { message: Message; retried: boolean; answered: boolean }>()
     const fail = (reason: string): void => { if (!playing && cameraHost) this.onFailure?.(cameraHost, reason) }
-    const closeAll = (): void => { if (closed) return; closed = true; client.destroy(); camera?.destroy(); this.sockets.delete(client) }
+    const closeAll = (): void => {
+      if (closed) return
+      closed = true
+      cameraParser?.stop()
+      fromClient?.stop()
+      client.destroy()
+      camera?.destroy()
+      this.sockets.delete(client)
+    }
+
+    const writeWithBackpressure = (dest: Socket, src: Socket | null, data: Buffer): void => {
+      if (closed || dest.destroyed || !dest.writable) return
+      if (dest.writableLength > MAX_BACKLOG_BYTES) { closeAll(); return }
+      if (!dest.write(data) && src && !src.destroyed) {
+        src.pause()
+        dest.once('drain', () => { if (!closed && !src.destroyed) src.resume() })
+      }
+    }
 
     // Many embedded RTSP servers close the TCP connection after a 401 or between setup
     // requests; reconnect and resend unanswered requests until playback starts.
     const openCamera = (): void => {
       const socket = connect({ host: cameraHost, port: cameraPort })
       camera = socket
-      const parser = new RtspParser(message => onCameraMessage(message), frame => { if (!closed && !client.destroyed && client.writable) client.write(frame) }, () => { fail('invalid response from camera'); closeAll() })
+      const parser = new RtspParser(
+        message => onCameraMessage(message),
+        frame => writeWithBackpressure(client, socket, frame),
+        () => { fail('invalid response from camera'); closeAll() }
+      )
+      cameraParser = parser
       socket.setNoDelay(true)
-      socket.setTimeout(15000, () => { fail('camera did not respond'); closeAll() })
+      socket.setTimeout(15000, () => { this.onEvent?.('camera did not respond'); closeAll() })
       socket.once('connect', () => { socket.setTimeout(0); this.onEvent?.(`camera connected${reconnects ? ` (reconnect ${reconnects})` : ''}`) })
       socket.on('data', chunk => { if (camera === socket) parser.push(chunk) })
       socket.on('error', (e: NodeJS.ErrnoException) => {
         this.onEvent?.(`camera connection error ${e.code ?? 'unknown'}`)
-        if (camera === socket && !playing && reconnects >= 2) fail(`connection error (${e.code ?? 'unknown'})`)
       })
       socket.on('close', () => {
         if (camera !== socket || closed) return
@@ -157,7 +189,6 @@ export class RtspRelay {
           for (const p of pending) { p.retried = false; sendToCamera(p.message) }
           return
         }
-        fail('camera closed the connection during setup')
         closeAll()
       })
     }
@@ -167,8 +198,20 @@ export class RtspRelay {
       const m = /^([A-Z_]+) (\S+) (RTSP\/1\.0)$/.exec(lines[0])
       if (!m) return null
       let uri = m[2]
-      if (uri.startsWith(proxyBase)) uri = cameraBase + uri.substring(proxyBase.length)
-      else if (uri !== '*') {
+      if (uri.startsWith(proxyBase)) {
+        const suffix = uri.substring(proxyBase.length)
+        if (!suffix) {
+          uri = cameraBase
+        } else if (suffix.startsWith('/') && cameraBase.includes('?')) {
+          const q = cameraBase.indexOf('?')
+          const basePath = cameraBase.slice(0, q).replace(/\/+$/, '')
+          uri = `${basePath}${suffix}${cameraBase.slice(q)}`
+        } else if (suffix.startsWith('/') && cameraBase.endsWith('/')) {
+          uri = cameraBase.replace(/\/+$/, '') + suffix
+        } else {
+          uri = cameraBase + suffix
+        }
+      } else if (uri !== '*') {
         // Cameras often describe themselves with a different address than the one advertised in their stream URL.
         // returned (e.g. panel vs camera IP). The URI is only request text; it always goes
         // to the same camera connection, so any rtsp:// URI is forwarded unchanged.
@@ -207,7 +250,8 @@ export class RtspRelay {
       const original = cseq ? sent.get(cseq) : undefined
       if (status === '401' && original) {
         const header = [...message.head.matchAll(/\r\nwww-authenticate:\s*([^\r\n]+)/gi)].map(m => m[1])
-        const preferred = header.find(h => /^digest/i.test(h)) ?? header.find(h => /^basic/i.test(h))
+        const supported = (h: string): boolean => authorization(h, 'DESCRIBE', cameraBase, target?.username ?? '', target?.password ?? '', 1) !== null
+        const preferred = header.find(h => /^digest/i.test(h) && supported(h)) ?? header.find(h => /^basic/i.test(h) && supported(h))
         if (!original.retried && preferred) {
           challenge = preferred
           nc = 0
@@ -216,7 +260,7 @@ export class RtspRelay {
           if (camera && !camera.destroyed && camera.writable) sendToCamera(original.message)
           return
         }
-        fail(preferred ? 'camera rejected the credentials' : 'unsupported camera authentication')
+        if (!preferred) fail('unsupported camera authentication')
       }
       if (status === '453' || status === '503') this.onRefused?.(cameraHost, status)
       if (original) original.answered = true
@@ -238,14 +282,16 @@ export class RtspRelay {
         target = entry.stream
         proxyBase = `rtsp://127.0.0.1:${this.port}/${token}`
         const parsed = new URL(target.address)
-        cameraBase = target.address
+        parsed.username = ''
+        parsed.password = ''
+        cameraBase = parsed.toString()
         cameraHost = parsed.hostname
         cameraPort = Number(parsed.port || 554)
         // Writes made while connecting are buffered by the socket.
         openCamera()
       }
       sendToCamera(message)
-    }, frame => { if (!closed && camera && !camera.destroyed && camera.writable) camera.write(frame) }, closeAll)
+    }, frame => { if (camera) writeWithBackpressure(camera, client, frame) }, closeAll)
 
     client.on('data', chunk => fromClient.push(chunk))
     client.on('error', closeAll)

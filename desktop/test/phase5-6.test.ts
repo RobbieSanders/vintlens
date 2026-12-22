@@ -245,9 +245,30 @@ describe('Phase 6: Stream Bridge provider (go2rtc, Frigate, Home Assistant)', ()
     expect(rawCams[0].streams[0].address).toContain('/api/webrtc?src=backyard_cam')
     expect(rawCams[0].streams[1].transport).toBe('rtsp')
     expect(rawCams[0].streams[1].address).toBe('rtsp://127.0.0.1:8554/backyard_cam')
-    // When preferWebRtc is true, viewer SD/HD uses WebRTC while FFmpeg pipelines still get RTSP
+    // When preferWebRtc is true, viewer SD/HD uses WebRTC while FFmpeg pipelines still get RTSP,
+    // so Local AI and TimeShift DVR remain supported alongside WebRTC live viewing.
     expect(selectStream(rawCams[0].streams, false)?.transport).toBe('webrtc')
     expect(selectFfmpegStream(rawCams[0].streams, false)?.transport).toBe('rtsp')
+    expect(rawCams[0].capabilities.localAiSupported).toBe(true)
+    expect(rawCams[0].capabilities.dvrSupported).toBe(true)
+
+    // In-place bridge editing preserves instanceId & camera keys while updating settings
+    const editable = sources.getEditableBridge(added.source.instanceId)
+    expect(editable.preferWebRtc).toBe(true)
+    expect(editable.rtspPort).toBe(8554)
+    const updated = await sources.updateBridge({
+      instanceId: added.source.instanceId,
+      baseUrl,
+      label: 'Updated go2rtc',
+      rtspPort: 8555,
+      preferWebRtc: false
+    })
+    expect(updated.sources[0].instanceId).toBe(added.source.instanceId)
+    expect(updated.sources[0].label).toBe('Updated go2rtc')
+    expect(updated.cameras[0].key).toBe(added.cameras[0].key)
+    const afterCams = await sources.listAllCameras(true)
+    expect(afterCams[0].streams[0].transport).toBe('rtsp')
+    expect(afterCams[0].streams[0].address).toBe('rtsp://127.0.0.1:8555/backyard_cam')
   })
 
   it('uses RTSP for both viewer SD and FFmpeg pipelines when preferWebRtc is false and sends Basic auth on snapshots', async () => {

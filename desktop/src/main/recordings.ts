@@ -112,7 +112,7 @@ export async function download(raw: string, directory: string, allowed: Allowed)
     const response = await fetch(url, { headers: { Accept: 'video/mp4, application/octet-stream' }, redirect: 'manual', signal: AbortSignal.timeout(45000) })
     if (!response.ok) { await response.body?.cancel(); throw new Error(`Clip HTTP ${response.status}`) }
     const length = Number(response.headers.get('content-length') ?? '-1')
-    if (!response.body || length > MAX_CLIP_BYTES) throw new Error('Clip unavailable or too large')
+    if (!response.body || length > MAX_CLIP_BYTES) { await response.body?.cancel().catch(() => {}); throw new Error('Clip unavailable or too large') }
     const type = (response.headers.get('content-type') ?? '').toLowerCase()
     if (!type.startsWith('video/mp4') && !type.startsWith('application/octet-stream')) { await response.body.cancel(); throw new Error('Response is not MP4 media') }
     const handle = await open(result, 'w')

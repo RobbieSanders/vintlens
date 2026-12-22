@@ -52,13 +52,13 @@ export function codecsFromInit(data: Uint8Array): string[] | null {
     if (!entry) continue
     if (entry.type === 'avc1' || entry.type === 'avc3') {
       const avcC = readBoxes(data, entry.start + 8 + 78, entry.end).find(b => b.type === 'avcC')
-      if (!avcC) return null
-      const c = data.subarray(avcC.start + avcC.header)
+      if (!avcC || avcC.end - (avcC.start + avcC.header) < 4) return null
+      const c = data.subarray(avcC.start + avcC.header, avcC.end)
       codecs.push(`${entry.type}.${hex(c[1])}${hex(c[2])}${hex(c[3])}`)
     } else if (entry.type === 'hvc1' || entry.type === 'hev1') {
       const hvcC = readBoxes(data, entry.start + 8 + 78, entry.end).find(b => b.type === 'hvcC')
-      if (!hvcC) return null
-      codecs.push(hevcCodec(entry.type, data.subarray(hvcC.start + hvcC.header)))
+      if (!hvcC || hvcC.end - (hvcC.start + hvcC.header) < 13) return null
+      codecs.push(hevcCodec(entry.type, data.subarray(hvcC.start + hvcC.header, hvcC.end)))
     } else if (entry.type === 'mp4a') codecs.push('mp4a.40.2')
     else if (entry.type === 'Opus') codecs.push('opus')
     else return null
@@ -135,6 +135,7 @@ export class MsePlayer {
           if (!MediaSource.isTypeSupported(mime)) { this.stop(); this.events.unsupported(mime); return }
           this.codecs = codecs
           await this.open(mime)
+          if (this.stopped) return
           initialized = true
           this.enqueue(pending)
           this.events.ready(codecs)
@@ -148,12 +149,25 @@ export class MsePlayer {
     }
   }
 
+  private cancelOpen: (() => void) | null = null
+
   private open(mime: string): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (this.stopped) { resolve(); return }
       const source = new MediaSource()
       this.source = source
       this.objectUrl = URL.createObjectURL(source)
+      let settled = false
+      const done = (err?: unknown): void => {
+        if (settled) return
+        settled = true
+        this.cancelOpen = null
+        if (err) reject(err)
+        else resolve()
+      }
+      this.cancelOpen = () => done()
       source.addEventListener('sourceopen', () => {
+        if (this.stopped || this.source !== source) { done(); return }
         try {
           const buffer = source.addSourceBuffer(mime)
           buffer.mode = 'segments'
@@ -161,8 +175,8 @@ export class MsePlayer {
           buffer.addEventListener('error', () => { if (!this.stopped) this.events.failed('Decoder error') })
           this.buffer = buffer
           this.timer = window.setInterval(() => this.maintain(), 500)
-          resolve()
-        } catch (e) { reject(e) }
+          done()
+        } catch (e) { done(e) }
       }, { once: true })
       this.video.src = this.objectUrl
       this.video.play().catch(() => {})
@@ -171,6 +185,12 @@ export class MsePlayer {
 
   private enqueue(chunk: Uint8Array): void {
     this.queue.push(chunk)
+    const queuedBytes = this.queue.reduce((n, c) => n + c.length, 0)
+    if (queuedBytes > 32 * 1024 * 1024) {
+      if (!this.stopped) this.events.failed('Playback buffer overflow')
+      this.stop()
+      return
+    }
     this.flush()
   }
 
@@ -187,17 +207,24 @@ export class MsePlayer {
       buffer.appendBuffer(data)
     } catch (e) {
       if (e instanceof DOMException && e.name === 'QuotaExceededError') {
-        this.queue.unshift(data)
-        this.trim(true)
+        const trimmed = this.trim(true)
+        if (trimmed) {
+          this.queue.unshift(data)
+        } else if (!this.stopped) {
+          this.events.failed('Playback buffer full')
+        }
       } else if (!this.stopped) this.events.failed('Playback buffer error')
     }
   }
 
-  private trim(force: boolean): void {
+  private trim(force: boolean): boolean {
     const buffer = this.buffer
-    if (!buffer || buffer.updating || !buffer.buffered.length) return
+    if (!buffer || buffer.updating || !buffer.buffered.length) return false
     const start = buffer.buffered.start(0), keep = this.video.currentTime - (force ? 5 : 20)
-    if (keep - start > (force ? 1 : 10)) { try { buffer.remove(start, keep) } catch { /* retried on next tick */ } }
+    if (keep - start > (force ? 1 : 10)) {
+      try { buffer.remove(start, keep); return true } catch { /* retried on next tick */ }
+    }
+    return false
   }
 
   /**
@@ -231,6 +258,7 @@ export class MsePlayer {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    this.cancelOpen?.()
     this.abort.abort()
     if (this.timer !== null) window.clearInterval(this.timer)
     this.timer = null

@@ -31,10 +31,7 @@ export function cameraView(camera: Camera): CameraView {
   const qualities = new Set<'SD' | 'HD'>()
   const preferredHd = selectStream(camera.streams, true)
   const hasSd = camera.streams.some(o => !o.label.startsWith('HD'))
-  const hdHidden = hasSd && (
-    (preferredHd?.label.startsWith('HD') && hdStatus(preferredHd) === 'unavailable')
-    || camera.streams.some(s => s.label.startsWith('HD') && hdStatus(s) === 'unavailable')
-  )
+  const hdHidden = hasSd && !!preferredHd && preferredHd.label.startsWith('HD') && hdStatus(preferredHd) === 'unavailable'
   for (const s of camera.streams) {
     const hd = s.label.startsWith('HD')
     // HD streams found not to work (checked in the background or after failing) are hidden;
@@ -58,6 +55,7 @@ export class AccessController {
   viewUntil = 0
   settingsUntil = 0
   notificationOnly = false
+  notificationTarget: string | null = null
   private notificationEntry = false
   private targetCamera: string | null = null
   private targetExpires = 0
@@ -97,6 +95,16 @@ export class AccessController {
   canSettings(): boolean { return this.canView() && this.settingsUntil > Date.now() && !this.notificationOnly }
 
   requireView(): void { if (!this.canView()) throw new SafeError('PIN authorization expired.') }
+  requireFullView(): void {
+    this.requireView()
+    if (this.notificationOnly) throw new SafeError('Unlock with your PIN to perform this action.')
+  }
+  requireCameraView(cameraKey: string): void {
+    this.requireView()
+    if (this.notificationOnly && this.notificationTarget && cameraKey !== this.notificationTarget) {
+      throw new SafeError('Unlock with your PIN to view other cameras.')
+    }
+  }
   requireSettings(): void { if (!this.canSettings()) throw new SafeError('Protected settings session expired. Enter your PIN again.') }
 
   /** A camera chosen from an alert popup or notification. */
@@ -151,12 +159,13 @@ export class AccessController {
         const target = this.consumeTarget()
         if (!target) this.notificationEntry = false
         if (this.notificationOnly && !target) {
-          this.notificationOnly = false; this.sessionUntil = 0; this.viewUntil = 0
+          this.notificationOnly = false; this.notificationTarget = null; this.sessionUntil = 0; this.viewUntil = 0
           return { state: 'pin', message: 'Camera not found. Unlock to view all cameras.' }
         }
+        this.notificationTarget = this.notificationOnly ? target : null
         return { state: 'open', cameras: cameras.map(cameraView), target, notificationOnly: this.notificationOnly, fromNotification }
       } catch (e) {
-        this.notificationOnly = false; this.sessionUntil = 0; this.viewUntil = 0
+        this.notificationOnly = false; this.notificationTarget = null; this.sessionUntil = 0; this.viewUntil = 0
         return this.appLock.exists() ? { state: 'pin', message: safe(e) } : { state: 'setup-pin', message: safe(e) }
       }
     }
@@ -168,18 +177,22 @@ export class AccessController {
     const remembered = this.normalGrant()
     this.viewUntil = remembered > 0 ? remembered : until
     this.notificationOnly = false
+    this.notificationTarget = null
   }
 
   /** First-launch PIN creation — unlocks directly into the dashboard with zero cloud sign-in required. */
   async setupPin(pin: string): Promise<EntryResult> {
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Choose a six-digit PIN.')
+    const gen = this.generation
     try {
       const until = await this.appLock.createPin(pin)
+      if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
+      const cameras = await this.hooks.loadCameras(false)
+      if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       this.grantAfterPin(until)
       // Allow immediate access to Settings -> Sources during first-launch onboarding.
       this.settingsUntil = Date.now() + 300000
       if (this.hooks.alertsEnabled()) this.hooks.startAlerts()
-      const cameras = await this.hooks.loadCameras(false)
       this.hooks.onCamerasLoaded(cameras)
       return { state: 'open', cameras: cameras.map(cameraView), target: this.consumeTarget(), notificationOnly: false, fromNotification: false }
     } catch (e) {
@@ -189,9 +202,12 @@ export class AccessController {
 
   async unlock(pin: string): Promise<EntryResult> {
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Enter your six-digit PIN.')
+    const gen = this.generation
     try {
       const until = await this.appLock.checkPin(pin)
+      if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       const cameras = await this.hooks.loadCameras(true)
+      if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       this.grantAfterPin(until)
       if (this.hooks.alertsEnabled()) this.hooks.startAlerts()
       this.hooks.onCamerasLoaded(cameras)
@@ -207,8 +223,10 @@ export class AccessController {
   async verifySettings(pin: string): Promise<AccessState> {
     if (!this.canView()) throw new SafeError('PIN authorization expired.')
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Enter your six-digit PIN.')
+    const gen = this.generation
     try {
       const until = await this.appLock.checkPin(pin)
+      if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       this.grantAfterPin(until)
       this.settingsUntil = Date.now() + 300000
       return this.state()
@@ -221,8 +239,10 @@ export class AccessController {
 
   async changePin(oldPin: string, newPin: string): Promise<AccessState> {
     this.requireSettings()
+    const gen = this.generation
     try {
       const until = await this.appLock.changePin(oldPin, newPin)
+      if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       this.grantAfterPin(until)
       this.settingsUntil = Date.now() + 300000
       return this.state()
@@ -248,14 +268,14 @@ export class AccessController {
   lock(message: string): void {
     this.appLock.revokeAccess()
     this.invalidate()
-    this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationEntry = false; this.targetCamera = null
+    this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationTarget = null; this.notificationEntry = false; this.targetCamera = null
     this.hooks.send('access:expired', { message, exit: false })
   }
 
   expireView(): void {
     const exit = this.notificationOnly
     this.invalidate()
-    this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationEntry = false; this.targetCamera = null
+    this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationTarget = null; this.notificationEntry = false; this.targetCamera = null
     this.hooks.send('access:expired', { message: 'PIN authorization expired.', exit })
     if (exit) this.hooks.hideWindow()
   }
@@ -266,7 +286,7 @@ export class AccessController {
     else if (this.pinMode() === 'strict') this.appLock.revokeAccess()
     if (this.stopped) return
     this.invalidate()
-    this.screen = 'entry'; this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.stopped = true
+    this.screen = 'entry'; this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationTarget = null; this.stopped = true
     if (reason === 'hidden') { this.targetCamera = null; this.notificationEntry = false }
     this.hooks.send('access:suspended')
   }
@@ -275,7 +295,7 @@ export class AccessController {
   signOut(): void {
     if (this.screen === 'settings' && !this.canSettings()) throw new SafeError('Protected settings session expired. Enter your PIN again.')
     this.invalidate()
-    this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false
+    this.sessionUntil = 0; this.viewUntil = 0; this.settingsUntil = 0; this.notificationOnly = false; this.notificationTarget = null
     this.hooks.disableAlerts()
     this.hooks.stopAlerts()
     this.hooks.clearSources()

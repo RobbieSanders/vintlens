@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, message, type UpdateStatus } from './api'
-import { Ctx, bool, num, orderCameras, type AppContext, type Screen } from './state'
-import type { CameraView, EntryResult, OverviewView, PrefScope, PrefValue, PrefsSnapshot, SourceSummary } from '../../shared/types'
+import { Ctx, bool, filteredCameras, num, orderCameras, type AppContext, type Screen, type SourcesStart } from './state'
+import type { CameraView, EntryResult, InstalledPluginInfo, OverviewView, PendingPluginInstall, PrefScope, PrefValue, PrefsSnapshot, SourceSummary } from '../../shared/types'
 import { SetupPin, PinScreen, SettingsPin, ChangePin } from './screens/Auth'
 import { Grid, List, Manage, Refresh, UpdateBanner } from './screens/Cameras'
 import { Single } from './screens/Single'
@@ -13,6 +13,9 @@ import { Progress, Heading } from './components/ui'
 import { AppHeader, showsAppHeader } from './components/AppHeader'
 import { AlertFeed } from './components/AlertFeed'
 import { clearStills } from './media/LiveVideo'
+import { PluginInstallPrompt } from './components/PluginInstallPrompt'
+import { installedBanner } from './screens/settings/AddCameraFlow'
+import { KeyboardShortcutsDialog, SHORTCUTS_EVENT } from './components/ShortcutsDialog'
 
 const EMPTY_PREFS: PrefsSnapshot = { alerts: {}, security: {}, layout: {}, app: {} }
 
@@ -30,19 +33,31 @@ export function App(): React.JSX.Element {
   const [notificationOnly, setNotificationOnly] = useState(false)
   const [overview, setOverview] = useState<OverviewView | null>(null)
   const [overviewAt, setOverviewAt] = useState(0)
-  const [toastText, setToastText] = useState('')
+  const overviewRef = useRef<OverviewView | null>(null)
+  const overviewAtRef = useRef(0)
+  overviewRef.current = overview
+  overviewAtRef.current = overviewAt
+  const [toastItem, setToastItem] = useState<{ id: number; text: string } | null>(null)
   const toastTimer = useRef<number | null>(null)
+  const toastId = useRef(1)
   const showToast = useCallback((text: string) => {
-    setToastText(text)
+    setToastItem({ id: toastId.current++, text })
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
-    toastTimer.current = window.setTimeout(() => { toastTimer.current = null; setToastText('') }, 6000)
+    toastTimer.current = window.setTimeout(() => { toastTimer.current = null; setToastItem(null) }, 6000)
   }, [])
-  useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current) }, [])
+  useEffect(() => () => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    if (alertClearTimer.current) window.clearTimeout(alertClearTimer.current)
+  }, [])
   const [status, setStatus] = useState('')
   const [gridPage, setGridPage] = useState(0)
   const [selected, setSelected] = useState('')
   const [settingsCategory, setSettingsCategory] = useState('Cameras')
   const [settingsTab, setSettingsTab] = useState('')
+  const [settingsFocused, setSettingsFocused] = useState(false)
+  const [sourcesStart, setSourcesStart] = useState<SourcesStart | null>(null)
+  const consumeSourcesStart = useCallback(() => setSourcesStart(null), [])
+  const [pendingInstall, setPendingInstall] = useState<PendingPluginInstall | null>(null)
   const [sources, setSources] = useState<SourceSummary[]>([])
   const sourcesRef = useRef<SourceSummary[]>([])
   sourcesRef.current = sources
@@ -76,14 +91,20 @@ export function App(): React.JSX.Element {
   useEffect(() => { void refreshPrefs(); api.updateStatus().then(setUpdate, () => {}) }, [refreshPrefs])
 
   const cameras = useMemo(() => orderCameras(allCameras, prefs.layout).filter(c => !bool(prefs.layout, 'hidden:' + c.key, false)), [allCameras, prefs.layout])
+  const [sourceFilter, setSourceFilterState] = useState<string | null>(null)
+  const setSourceFilter = useCallback((key: string | null) => { setSourceFilterState(key); setGridPage(0) }, [])
+  // The dashboard's working set: visible cameras narrowed to the active source group.
+  const dashCameras = useMemo(() => filteredCameras(cameras, sourceFilter), [cameras, sourceFilter])
+  // A filter whose source disappeared (or now has no visible cameras) quietly falls back to every camera.
+  useEffect(() => { if (sourceFilter && dashCameras.length === 0) setSourceFilter(null) }, [sourceFilter, dashCameras.length, setSourceFilter])
   const capacity = useCallback(() => {
     const layout = num(prefs.layout, 'layout', 5)
     if (bool(prefs.alerts, 'lowMemory', false) || layout === 1) return 1
     if (layout === 5) return 4 // Spotlight: 1 big + up to 3 side strip
     if (layout === 4 || layout === 6 || layout === 9) return layout
     // Auto (0): fit all visible cameras cleanly up to 9 per page without empty placeholder tiles.
-    return Math.min(9, Math.max(1, cameras.length))
-  }, [prefs, cameras.length])
+    return Math.min(9, Math.max(1, dashCameras.length))
+  }, [prefs, dashCameras.length])
 
   const applyEntry = useCallback((result: EntryResult, currentPrefs?: PrefsSnapshot) => {
     if (result.state === 'setup-pin') { setAllCameras([]); setSources([]); go({ name: 'setupPin', first: null, message: result.message }); return }
@@ -99,7 +120,7 @@ export function App(): React.JSX.Element {
       const camera = result.cameras.find(c => c.key === result.target || c.name === result.target)
         ?? result.cameras.find(c => c.name.toLowerCase() === result.target!.toLowerCase())
       if (camera) {
-        const hd = bool(p.app, `singleHD:${camera.key}`, false) && camera.qualities.includes('HD')
+        const hd = camera.qualities.includes('HD') && (!camera.qualities.includes('SD') || bool(p.app, `singleHD:${camera.key}`, false))
         go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo: result.fromNotification ? 'exit' : 'grid' })
         return
       }
@@ -133,12 +154,13 @@ export function App(): React.JSX.Element {
       api.on('access:expired', payload => {
         const p = payload as { message: string; exit: boolean }
         generation.current++
+        overviewLoading.current = null
         clearStills()
         setNotificationOnly(false)
         if (p.exit) go({ name: 'blank' })
         else entry(p.message)
       }),
-      api.on('access:suspended', () => { generation.current++; clearStills(); setNotificationOnly(false); setWindowVisible(true); go({ name: 'blank' }) }),
+      api.on('access:suspended', () => { generation.current++; overviewLoading.current = null; clearStills(); setNotificationOnly(false); setWindowVisible(true); go({ name: 'blank' }) }),
       api.on('access:resume', () => { setWindowVisible(true); if (screenRef.current.name === 'blank') entry('') }),
       api.on('window:visibility', visible => setWindowVisible(Boolean(visible))),
       api.on('alert:camera', payload => {
@@ -163,6 +185,14 @@ export function App(): React.JSX.Element {
         if (['settings', 'manage', 'changePin', 'setup'].includes(screenRef.current.name)) go({ name: 'grid' })
       }),
       api.on('toast', text => showToast(String(text))),
+      // A plugin link/file was opened (deep link or .avplugin double-click). Never installed silently:
+      // it is only queued here and confirmed in a modal once the app is unlocked.
+      api.on('plugins:pending-install', payload => {
+        if (payload === null) { setPendingInstall(null); return }
+        const p = asPendingInstall(payload)
+        if (p) setPendingInstall(p)
+        else void api.pendingPluginInstall().then(next => setPendingInstall(next ?? null), () => {})
+      }),
       // Full camera list across every source (sources added/removed, HD checks, renames).
       api.on('cameras:updated', payload => { if (Array.isArray(payload)) setAllCameras(payload as CameraView[]) }),
       api.on('update:status', payload => {
@@ -186,21 +216,46 @@ export function App(): React.JSX.Element {
 
   const loadOverview = useCallback(async (force: boolean): Promise<OverviewView | null> => {
     if (overviewLoading.current) return overviewLoading.current
-    if (!force && overview && Date.now() - overviewAt < 60000) return overview
+    if (!force && overviewRef.current && Date.now() - overviewAtRef.current < 60000) return overviewRef.current
     const gen = generation.current
     const task = api.overview().then(value => {
       if (gen !== generation.current) return null
       setOverview(value); setOverviewAt(Date.now())
       return value
-    }, () => null).finally(() => { overviewLoading.current = null })
+    }, () => null).finally(() => { if (overviewLoading.current === task) overviewLoading.current = null })
     overviewLoading.current = task
     return task
-  }, [overview, overviewAt])
+  }, [])
 
   // "Keep connected" camera (e.g. a slow-starting doorbell) stays warm while cameras can be viewed.
   const keepKey = typeof prefs.app.keepConnected === 'string' ? prefs.app.keepConnected : ''
   const keepCamera = allCameras.find(c => c.key === keepKey)
   const viewing = !notificationOnly && !['blank', 'loading', 'setupPin', 'pin', 'settingsPin', 'renew'].includes(screen.name)
+  // The plugin install confirmation only ever appears over an unlocked screen (never over PIN entry).
+  const canPrompt = viewing && screen.name !== 'changePin'
+  useEffect(() => {
+    if (!canPrompt) return
+    // Cold start and unlock-after-deep-link: pick up anything the main process queued while locked.
+    void api.pendingPluginInstall().then(next => { if (next) setPendingInstall(next) }, () => {})
+  }, [canPrompt])
+  // `?` opens the keyboard shortcuts cheat sheet on unlocked screens (never while typing or over another modal).
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  useEffect(() => { if (!viewing) setShortcutsOpen(false) }, [viewing])
+  useEffect(() => {
+    if (!viewing) return
+    const open = (): void => setShortcutsOpen(true)
+    const key = (e: KeyboardEvent): void => {
+      if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (document.querySelector('.backdrop')) return
+      e.preventDefault()
+      setShortcutsOpen(true)
+    }
+    window.addEventListener(SHORTCUTS_EVENT, open)
+    window.addEventListener('keydown', key)
+    return () => { window.removeEventListener(SHORTCUTS_EVENT, open); window.removeEventListener('keydown', key) }
+  }, [viewing])
   // SD (the dashboard quality); an HD camera page starts on it and upgrades.
   const keepHd = false
   const keepTranscode = bool(prefs.app, 'transcodeVideo', false)
@@ -220,14 +275,14 @@ export function App(): React.JSX.Element {
     try { setPrefs(await api.setPrefs(scope, values)) } catch (e) { setStatus(message(e)) }
   }, [])
   const prewarmDashboard = useCallback(() => {
-    if (notificationOnly || !cameras.length) return
+    if (notificationOnly || !dashCameras.length) return
     const cap = capacity()
-    const pages = Math.max(1, Math.ceil(cameras.length / cap))
+    const pages = Math.max(1, Math.ceil(dashCameras.length / cap))
     const page = Math.max(0, Math.min(gridPage, pages - 1))
-    const visible = cameras.slice(page * cap, page * cap + cap).slice(0, 4)
+    const visible = dashCameras.slice(page * cap, page * cap + cap).slice(0, 4)
     const transcode = bool(prefsRef.current.app, 'transcodeVideo', false)
     for (const c of visible) void api.prewarm(c.key, false, transcode).catch(() => {})
-  }, [cameras, capacity, gridPage, notificationOnly])
+  }, [dashCameras, capacity, gridPage, notificationOnly])
 
   useEffect(() => {
     if (screen.name !== 'grid' || notificationOnly || popoutsRestoredRef.current) return
@@ -237,41 +292,66 @@ export function App(): React.JSX.Element {
     }
   }, [screen.name, notificationOnly, prefs.app, allCameras.length])
 
-  const context: AppContext = {
+  const openSettings = useCallback((category?: string, tab?: string, intent?: { focused?: boolean; plugin?: InstalledPluginInfo; plugins?: InstalledPluginInfo[]; banner?: string }) => {
+    if (notificationOnly) { void api.hide(); return }
+    if (category) setSettingsCategory(category)
+    setSettingsTab(tab ?? '')
+    setSettingsFocused(!!intent?.focused)
+    if (intent?.plugin) setSourcesStart(prev => ({ plugin: intent.plugin!, plugins: intent.plugins ?? [intent.plugin!], banner: intent.banner, nonce: (prev?.nonce ?? 0) + 1 }))
+    const gen = generation.current
+    void api.accessState().then(state => {
+      if (gen !== generation.current) return
+      go(state.settingsUntil > Date.now() ? { name: 'settings' } : { name: 'settingsPin', then: 'settings' })
+    }, e => setStatus(message(e)))
+  }, [notificationOnly, go])
+
+  const preferredHd = useCallback((camera: CameraView) => {
+    const live = allCameras.find(c => c.key === camera.key) ?? camera
+    return live.qualities.includes('HD') && (!live.qualities.includes('SD') || bool(prefs.app, `singleHD:${camera.key}`, false))
+  }, [prefs.app, allCameras])
+  const rememberQuality = useCallback((camera: CameraView, hd: boolean) => { void setPref('app', `singleHD:${camera.key}`, hd) }, [setPref])
+  const showSingle = useCallback((camera: CameraView, hd: boolean, returnTo: 'grid' | 'list' | 'exit', fullscreen?: boolean) => go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo, fullscreen }), [go])
+  const leaveSingle = useCallback((returnTo: 'grid' | 'list' | 'exit') => {
+    if (returnTo === 'exit' || notificationOnly) { go({ name: 'blank' }); void api.hide(); return }
+    go({ name: returnTo === 'list' ? 'list' : 'grid' })
+  }, [go, notificationOnly])
+  const dismissUpdate = useCallback(() => setUpdateDismissed(true), [])
+  const transcode = bool(prefs.app, 'transcodeVideo', false)
+
+  const context: AppContext = useMemo(() => ({
     screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, setPrefsMany, windowVisible, recentAlert, prewarmDashboard, notificationOnly, overview, overviewAt, loadOverview,
     toast: showToast,
     status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, settingsTab, setSettingsTab, capacity,
-    openSettings: (category, tab) => {
-      if (notificationOnly) { void api.hide(); return }
-      if (category) setSettingsCategory(category)
-      setSettingsTab(tab ?? '')
-      void api.accessState().then(state => go(state.settingsUntil > Date.now() ? { name: 'settings' } : { name: 'settingsPin', then: 'settings' }))
-    },
-    // HD only when chosen for this camera and the camera's HD works (SD otherwise).
-    preferredHd: camera => bool(prefs.app, `singleHD:${camera.key}`, false) && (allCameras.find(c => c.key === camera.key) ?? camera).qualities.includes('HD'),
-    rememberQuality: (camera, hd) => { void setPref('app', `singleHD:${camera.key}`, hd) },
-    showSingle: (camera, hd, returnTo, fullscreen) => go({ name: 'single', camera, hd, audio: false, dvr: false, returnTo, fullscreen }),
-    leaveSingle: returnTo => {
-      if (returnTo === 'exit' || notificationOnly) { go({ name: 'blank' }); void api.hide(); return }
-      go({ name: returnTo === 'list' ? 'list' : 'grid' })
-    },
-    transcode: bool(prefs.app, 'transcodeVideo', false),
+    settingsFocused, setSettingsFocused, sourcesStart, consumeSourcesStart,
+    openSettings,
+    preferredHd,
+    rememberQuality,
+    showSingle,
+    leaveSingle,
+    transcode,
     sources,
     setSources,
     refreshSources,
     refreshAccess,
     update,
     updateDismissed,
-    dismissUpdate: () => setUpdateDismissed(true),
+    dismissUpdate,
     isFullscreen,
     setIsFullscreen,
     patrolPaused,
-    setPatrolPaused
-  }
+    setPatrolPaused,
+    sourceFilter,
+    setSourceFilter
+  }), [
+    screen, go, entry, applyEntry, lock, allCameras, cameras, prefs, setPref, setPrefsMany, windowVisible, recentAlert, prewarmDashboard, notificationOnly, overview, overviewAt, loadOverview,
+    showToast, status, gridPage, selected, settingsCategory, settingsTab, capacity,
+    settingsFocused, sourcesStart, consumeSourcesStart, openSettings, preferredHd, rememberQuality, showSingle, leaveSingle, transcode,
+    sources, refreshSources, refreshAccess, update, updateDismissed, dismissUpdate, isFullscreen, patrolPaused, sourceFilter
+  ])
   const header = !isFullscreen && !notificationOnly && showsAppHeader(screen)
-  // Single-camera full screen also hides chrome via `.page.fullscreen`, so the drawer follows the header.
-  const fullscreenSingle = screen.name === 'single' && !!screen.fullscreen
-  const feed = header && !fullscreenSingle && bool(prefs.layout, 'alertFeedOpen', false)
+  // Fullscreen state (`isFullscreen`) is kept synced by Single and Recorded, so the drawer follows the header cleanly.
+  // The Activity page already shows the full event history, so the side Feed drawer is hidden there.
+  const feed = header && screen.name !== 'activity' && bool(prefs.layout, 'alertFeedOpen', false)
 
   return (
     <Ctx.Provider value={context}>
@@ -282,10 +362,34 @@ export function App(): React.JSX.Element {
           <ScreenView screen={screen} />
           {feed && <AlertFeed />}
         </div>
-        {toastText && <div key={toastText} className="toast" role="status">{toastText}</div>}
+        {toastItem && <div key={toastItem.id} className="toast" role="status">{toastItem.text}</div>}
+        {shortcutsOpen && viewing && <KeyboardShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+        {pendingInstall && canPrompt && (
+          <PluginInstallPrompt key={pendingKey(pendingInstall)} pending={pendingInstall}
+            onCancel={() => { setPendingInstall(null); void api.clearPendingPluginInstall().catch(() => {}) }}
+            onInstalled={(installed: InstalledPluginInfo, plugins: InstalledPluginInfo[]) => {
+              setPendingInstall(null)
+              void api.clearPendingPluginInstall().catch(() => {})
+              showToast(`✓ ${installed.name} installed.`)
+              openSettings('Sources', undefined, { focused: allCameras.length === 0, plugin: installed, plugins, banner: installedBanner(installed) })
+            }} />
+        )}
       </div>
     </Ctx.Provider>
   )
+}
+
+const pendingKey = (p: PendingPluginInstall): string => (p.kind === 'url' ? `url:${p.url}` : `file:${p.path}`)
+
+/** Validates a `plugins:pending-install` push payload. */
+function asPendingInstall(payload: unknown): PendingPluginInstall | null {
+  if (!payload || typeof payload !== 'object') return null
+  const p = payload as Record<string, unknown>
+  const filename = typeof p.filename === 'string' ? p.filename : ''
+  const sha256 = typeof p.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(p.sha256) ? p.sha256.toLowerCase() : undefined
+  if (p.kind === 'url' && typeof p.url === 'string' && typeof p.host === 'string') return { kind: 'url', url: p.url, host: p.host, filename, ...(sha256 ? { sha256 } : {}) }
+  if (p.kind === 'file' && typeof p.path === 'string') return { kind: 'file', path: p.path, filename }
+  return null
 }
 
 function ScreenView({ screen }: { screen: Screen }): React.JSX.Element {

@@ -22,16 +22,24 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
   const zoomRef = useRef(zoom)
   const panRef = useRef(pan)
   const dragged = useRef(false)
+  const dragCleanup = useRef<(() => void) | null>(null)
   zoomRef.current = zoom
   panRef.current = pan
 
+  const stopDrag = useCallback(() => {
+    dragCleanup.current?.()
+    dragCleanup.current = null
+  }, [])
+
   const reset = useCallback(() => {
+    stopDrag()
     setZoom(MIN_ZOOM)
     setPan({ x: 0, y: 0 })
     setDragging(false)
-  }, [])
+  }, [stopDrag])
 
   useEffect(() => { reset() }, [resetKey, reset])
+  useEffect(() => () => stopDrag(), [stopDrag])
 
   const applyZoom = useCallback((nextZoom: number, focal?: { cx: number; cy: number; width: number; height: number }) => {
     const z = clampZoom(nextZoom)
@@ -73,8 +81,9 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
   const onMouseDown = useCallback((e: MouseEvent) => {
     if (e.button !== 0 || zoomRef.current <= MIN_ZOOM) return
     const target = e.target as HTMLElement
-    if (target.closest('button, input, .controls, .shift, .zoom-badge')) return
+    if (target.closest('button, input, .plyr-dock, .popout-bar, .plyr-caption, .shift, .zoom-badge')) return
     e.preventDefault()
+    stopDrag()
     const startX = e.clientX, startY = e.clientY
     const origin = { ...panRef.current }
     dragged.current = false
@@ -89,10 +98,14 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
       setDragging(false)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+      dragCleanup.current = null
     }
+    dragCleanup.current = onUp
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
-  }, [stage])
+    window.addEventListener('blur', onUp)
+  }, [stage, stopDrag])
 
   const consumeDrag = useCallback((): boolean => {
     if (!dragged.current) return false

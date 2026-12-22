@@ -12,10 +12,10 @@ export const durationLabel = (seconds: number): string => (seconds < 60 ? `${sec
  */
 export function sanitize(text: string, cameraNames: string[]): string {
   let out = text
-  const names = [...new Set(cameraNames.map(n => n.trim()).filter(n => n.length > 1))].sort((a, b) => b.length - a.length)
+  const names = [...new Set(cameraNames.map(n => n.trim()).filter(n => n.length > 2))].sort((a, b) => b.length - a.length)
   names.forEach((name, i) => {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    out = out.replace(new RegExp(escaped, 'gi'), `Camera ${names.length - i}`)
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi'), `Camera ${names.length - i}`)
   })
   return out
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, '[url]')

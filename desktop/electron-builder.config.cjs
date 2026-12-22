@@ -14,6 +14,20 @@ module.exports = {
   productName: 'ArgusView',
   copyright: 'Independent, unofficial community project by @1TickRob',
   directories: { output: 'dist', buildResources: 'resources' },
+  protocols: [
+    {
+      name: 'ArgusView Plugin Link',
+      schemes: ['argusview']
+    }
+  ],
+  fileAssociations: [
+    {
+      ext: 'avplugin',
+      name: 'ArgusView Camera Plugin',
+      description: 'ArgusView Camera Connector Plugin Package',
+      role: 'Editor'
+    }
+  ],
   files: [
     'out/**',
     '!out/smoke-*/**',

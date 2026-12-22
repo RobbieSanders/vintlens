@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, Hint, MultiChoiceDialog, Toggle } from '../../components/ui'
+import { Button, Hint, MultiChoiceDialog, Toggle, useNow } from '../../components/ui'
 import { bool, minuteLabel, num, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
 import { MoreOptions, SegmentRow, SettingRow, SettingsCard, type Kit } from './kit'
@@ -18,12 +18,19 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [editCams, setEditCams] = useState(false)
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
   const [advanced, setAdvanced] = useState(false)
-  const [webhookUrlDraft, setWebhookUrlDraft] = useState(() => str(a, 'webhookUrl', ''))
-  const [webhookSecretDraft, setWebhookSecretDraft] = useState(() => str(a, 'webhookSecret', ''))
+  const storedWebhookUrl = str(a, 'webhookUrl', '')
+  const storedWebhookSecret = str(a, 'webhookSecret', '')
+  const [webhookUrlDraft, setWebhookUrlDraft] = useState(storedWebhookUrl)
+  const [webhookSecretDraft, setWebhookSecretDraft] = useState(storedWebhookSecret)
   const [testingWebhook, setTestingWebhook] = useState(false)
+  const [savingWebhook, setSavingWebhook] = useState(false)
+  useEffect(() => { setWebhookUrlDraft(storedWebhookUrl) }, [storedWebhookUrl])
+  useEffect(() => { setWebhookSecretDraft(storedWebhookSecret) }, [storedWebhookSecret])
   const enabled = bool(a, 'enabled', false), setupDone = bool(a, 'notificationSetupDone', false)
+  const nowMs = useNow(15000)
   const snoozeUntil = num(a, 'snoozeUntil', 0)
-  const snoozed = snoozeUntil > Date.now()
+  const snoozed = snoozeUntil > nowMs
+  const aiCapableKeys = new Set(app.allCameras.filter(c => c.capabilities.localAiSupported).map(c => c.key))
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
   useEffect(() => { api.alertCameras().then(setCams, e => app.setStatus(message(e))) }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
   const setup = (): void => app.go({ name: 'setup', returnTo: 'settings' })
@@ -114,7 +121,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         <Hint>While notifications are on, closing the window keeps ArgusView running near the clock in the taskbar.</Hint>
       </SettingsCard>
       <SettingsCard icon="zone" title="Detection areas" description="Choose which parts of each picture smart detection watches. This doesn’t change your cameras or their own apps.">
-        {(cams ?? []).filter(c => c.enabled).map(c => (
+        {(cams ?? []).filter(c => c.enabled && aiCapableKeys.has(c.key)).map(c => (
           <SettingRow key={c.key} title={c.name} value={zoneFriendly(zoneFor(c.key))}
             onClick={() => setZoneCamera({ key: c.key, name: c.name })} />
         ))}
@@ -130,29 +137,38 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
             onChange={v => kit.set('alerts', 'webhookFormat', v)} />
           <input className="field" type="url" placeholder="Web address, e.g. https://ntfy.sh/my-topic"
             value={webhookUrlDraft}
-            onChange={e => setWebhookUrlDraft(e.target.value)}
-            onBlur={() => kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())} />
+            onChange={e => setWebhookUrlDraft(e.target.value)} />
           <input className="field" type="password" placeholder="Secret key (optional)"
             value={webhookSecretDraft}
-            onChange={e => setWebhookSecretDraft(e.target.value)}
-            onBlur={() => kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())} />
+            onChange={e => setWebhookSecretDraft(e.target.value)} />
           {['json', 'ntfy'].includes(webhookFormat) && kit.toggle('Include a photo', 'webhookSnapshot', false, 'Attaches the smart detection snapshot.')}
           <div className="action-row">
-            <Button className="small" onClick={() => {
-              kit.set('alerts', 'webhookUrl', webhookUrlDraft.trim())
-              kit.set('alerts', 'webhookSecret', webhookSecretDraft.trim())
-              app.setStatus('Saved.')
-            }}>Save</Button>
+            <Button className="small" disabled={savingWebhook} onClick={() => {
+              const cleanUrl = webhookUrlDraft.trim()
+              if (cleanUrl && !/^https?:\/\/\S+/i.test(cleanUrl)) {
+                app.setStatus('Webhook address must start with http:// or https://.')
+                return
+              }
+              setSavingWebhook(true)
+              void api.setPrefs('alerts', { webhookUrl: cleanUrl, webhookSecret: webhookSecretDraft.trim() })
+                .then(p => { app.setPrefs(p); app.setStatus('Saved.') }, e => app.setStatus(message(e)))
+                .finally(() => setSavingWebhook(false))
+            }}>{savingWebhook ? 'Saving…' : 'Save'}</Button>
             <Button className="small primary" disabled={testingWebhook} onClick={() => {
+              const cleanUrl = webhookUrlDraft.trim()
+              if (!/^https?:\/\/\S+/i.test(cleanUrl)) {
+                app.setStatus('Enter a valid http:// or https:// webhook address first.')
+                return
+              }
               setTestingWebhook(true)
-              void api.setPrefs('alerts', { webhookUrl: webhookUrlDraft.trim(), webhookSecret: webhookSecretDraft.trim() })
+              void api.setPrefs('alerts', { webhookUrl: cleanUrl, webhookSecret: webhookSecretDraft.trim() })
                 .then(p => { app.setPrefs(p); return api.testWebhook() })
                 .then(res => app.setStatus(res), e => app.setStatus(message(e)))
                 .finally(() => setTestingWebhook(false))
             }}>{testingWebhook ? 'Sending…' : 'Send a test'}</Button>
           </div>
           <MoreOptions label="What gets sent?">
-            <Hint>Camera name, event type, alarm mode and time (plus a photo if you turn that on). Passwords and camera stream links are never sent. A secret key, if set, is sent in the X-VintLens-Secret header.</Hint>
+            <Hint>Camera name, event type, alarm mode and time (plus a photo if you turn that on). Passwords and camera stream links are never sent. A secret key, if set, is sent in the X-ArgusView-Secret header.</Hint>
           </MoreOptions>
         </>}
       </SettingsCard>

@@ -80,6 +80,14 @@ function medianShift(curr: Uint8Array, ref: Float32Array | Uint8Array): number {
  * learned static background without foreground difference or pixel motion, while preserving
  * real people who walk into view and then stand or sit still.
  */
+export interface PreparedSceneFrame {
+  gw: number
+  gh: number
+  curr: Uint8Array
+  bgShift: number
+  prevShift: number
+}
+
 export class SceneBackground {
   private bg: Float32Array | null = null
   private prev: Uint8Array | null = null
@@ -98,17 +106,31 @@ export class SceneBackground {
    * against both the learned background and previous frame so AI inference can be skipped.
    * When still, smoothly adapts the background and advances `prev`.
    */
-  checkActivity(rgb: Uint8Array, width: number, height: number): boolean {
-    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) return true
+  prepareFrame(rgb: Uint8Array, width: number, height: number): PreparedSceneFrame | null {
+    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) return null
     const gw = Math.min(width, 160)
     const gh = Math.min(height, 90)
-    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return true
     const curr = downsampleLuma(rgb, width, height, gw, gh)
+    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) {
+      return { gw, gh, curr, bgShift: 0, prevShift: 0 }
+    }
+    return {
+      gw,
+      gh,
+      curr,
+      bgShift: medianShift(curr, this.bg),
+      prevShift: medianShift(curr, this.prev)
+    }
+  }
+
+  checkActivity(rgb: Uint8Array, width: number, height: number, prepared?: PreparedSceneFrame | null): boolean {
+    const p = prepared ?? this.prepareFrame(rgb, width, height)
+    if (!p) return true
+    const { gw, gh, curr, bgShift, prevShift } = p
+    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return true
     const bg = this.bg
     const prev = this.prev
     const total = gw * gh
-    const bgShift = medianShift(curr, bg)
-    const prevShift = medianShift(curr, prev)
     let fg = 0, mot = 0
     for (let i = 0; i < total; i++) {
       if (Math.abs(curr[i] - bg[i] - bgShift) >= 18) fg++
@@ -124,16 +146,13 @@ export class SceneBackground {
    * Computes a normalized bounding box around localized active motion/foreground (<0.15 ms)
    * for hardware-adaptive Motion-ROI zoomed inference. Returns null when still or full-frame change.
    */
-  motionRegion(rgb: Uint8Array, width: number, height: number): { left: number; top: number; right: number; bottom: number } | null {
-    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) return null
-    const gw = Math.min(width, 160)
-    const gh = Math.min(height, 90)
+  motionRegion(rgb: Uint8Array, width: number, height: number, prepared?: PreparedSceneFrame | null): { left: number; top: number; right: number; bottom: number } | null {
+    const p = prepared ?? this.prepareFrame(rgb, width, height)
+    if (!p) return null
+    const { gw, gh, curr, bgShift, prevShift } = p
     if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return null
-    const curr = downsampleLuma(rgb, width, height, gw, gh)
     const bg = this.bg
     const prev = this.prev
-    const bgShift = medianShift(curr, bg)
-    const prevShift = medianShift(curr, prev)
     let minX = gw, minY = gh, maxX = -1, maxY = -1, count = 0
     for (let y = 0; y < gh; y++) {
       const row = y * gw
@@ -167,14 +186,14 @@ export class SceneBackground {
     width: number,
     height: number,
     boxes: Box[],
-    keepPresent: boolean
+    keepPresent: boolean,
+    prepared?: PreparedSceneFrame | null
   ): { active: Box[]; keptIndices: number[]; staticRejected: number } {
-    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) {
+    const p = prepared ?? this.prepareFrame(rgb, width, height)
+    if (!p) {
       return { active: boxes.slice(), keptIndices: boxes.map((_, i) => i), staticRejected: 0 }
     }
-    const gw = Math.min(width, 160)
-    const gh = Math.min(height, 90)
-    const curr = downsampleLuma(rgb, width, height, gw, gh)
+    const { gw, gh, curr } = p
 
     // First frame establishes the static room baseline so pre-existing objects do not alert.
     if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) {
@@ -188,8 +207,8 @@ export class SceneBackground {
     const bg = this.bg
     const prev = this.prev
     const totalCells = gw * gh
-    const bgShift = medianShift(curr, bg)
-    const prevShift = medianShift(curr, prev)
+    const bgShift = p.bgShift
+    const prevShift = p.prevShift
 
     // Detect sudden full-frame IR cut-filter or contrast inversions (not uniform brightness shifts
     // and not a single close-up person) and cleanly re-seed background.
@@ -320,6 +339,7 @@ export function reject(b: Box, zone: string): string | null {
 }
 
 export function related(a: Box, b: Box): boolean {
+  if ((a.label ?? 'person') !== (b.label ?? 'person')) return false
   const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
   const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
   const intersection = w * h, union = width(a) * height(a) + width(b) * height(b) - intersection
@@ -387,7 +407,9 @@ export class Framing {
     const ix1 = Math.max(x1, this.padX), ix2 = Math.min(x2, this.padX + this.contentW)
     const iy1 = Math.max(y1, this.padY), iy2 = Math.min(y2, this.padY + this.contentH)
     if (ix2 <= ix1 || iy2 <= iy1 || ((ix2 - ix1) * (iy2 - iy1)) / raw < 0.6) return null
-    if (((ix2 - ix1) * (iy2 - iy1)) / (this.contentW * this.contentH) > 0.65) return null
+    // Allow high-confidence close-ups and zoomed Motion-ROI crops (up to 92% of crop); low-confidence full-crop boxes stay rejected.
+    const maxCropArea = confidence >= 65 ? 0.92 : 0.65
+    if (((ix2 - ix1) * (iy2 - iy1)) / (this.contentW * this.contentH) > maxCropArea) return null
     return {
       left: (this.cropX + (ix1 - this.padX) / this.scale) / this.width,
       top: (iy1 - this.padY) / this.scale / this.height,

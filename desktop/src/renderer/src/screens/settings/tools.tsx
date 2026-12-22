@@ -20,22 +20,27 @@ export async function testNotification(app: AppContext, delayed: boolean, camera
 export function EngineDiagnostics(props: { onClose: () => void }): React.JSX.Element {
   const app = useApp()
   const [body, setBody] = useState('Loading…')
+  const latest = useRef({ alerts: app.prefs.alerts, cameras: app.allCameras, onClose: props.onClose })
+  latest.current = { alerts: app.prefs.alerts, cameras: app.allCameras, onClose: props.onClose }
   useEffect(() => {
+    let alive = true
     const tick = (): void => {
       void Promise.all([api.diagnostics(), api.motionStatuses().catch(() => [])]).then(([d, list]) => {
-        const base = engineReport(d, str(app.prefs.alerts, 'detectionEngine', 'Live') === 'Live')
+        if (!alive) return
+        const { alerts, cameras } = latest.current
+        const base = engineReport(d, str(alerts, 'detectionEngine', 'Live') === 'Live')
         if (!list.length) { setBody(base); return }
         const camLines = list.map(s => {
-          const name = app.allCameras.find(c => c.key === s.cameraKey)?.name ?? s.cameraKey
+          const name = cameras.find(c => c.key === s.cameraKey)?.name ?? s.cameraKey
           return `• ${name}: ${s.state} (${s.mode}, ${s.engine})${s.fps > 0 ? ` · ${s.fps} fps` : ''}${s.inferenceMs > 0 ? ` · ${s.inferenceMs} ms` : ''} · ${s.status}${s.error ? ` · Error: ${s.error}` : ''}`
         }).join('\n')
         setBody(`${base}\n\nPER-CAMERA MONITORS (${list.length})\n${camLines}`)
-      }, () => props.onClose())
+      }, () => { if (alive) latest.current.onClose() })
     }
     tick()
     const t = window.setInterval(tick, 1000)
-    return () => window.clearInterval(t)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { alive = false; window.clearInterval(t) }
+  }, [])
   return <TextDialog title="Live engine details" text={body} onClose={props.onClose} />
 }
 
@@ -54,7 +59,7 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
 
   useEffect(() => {
     let open = true
-    api.motionTest(true, props.cameraKey).catch(e => { setError(message(e)) })
+    let timer: number | null = null
     const tick = async (): Promise<void> => {
       try {
         const d = await api.diagnostics()
@@ -63,6 +68,7 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
         setScore(n(d, prefix + 'Score'))
         const last = n(d, 'motionLastFrame'), movement = n(d, prefix + 'Last')
         const sample = await api.motionSample()
+        if (!open) return
         const counts = { person: 0, vehicle: 0, animal: 0 }
         for (const b of sample?.boxes ?? []) counts[b.label ?? 'person']++
         const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
@@ -95,11 +101,22 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
         drawZone(ctx, zone)
         drawBoxes(ctx, sample.boxes)
       } catch (e) { if (open) setError(message(e)) }
+      if (open) timer = window.setTimeout(() => void tick(), 1000)
     }
-    const t = window.setInterval(() => void tick(), 1000)
-    void tick()
-    return () => { open = false; window.clearInterval(t); void api.motionTest(false) }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+    void (async () => {
+      try {
+        await api.motionTest(true, props.cameraKey)
+        if (open) void tick()
+      } catch (e) {
+        if (open) setError(message(e))
+      }
+    })()
+    return () => {
+      open = false
+      if (timer !== null) window.clearTimeout(timer)
+      void api.motionTest(false).catch(() => {})
+    }
+  }, [props.cameraKey, props.zoneRaw, ai, live]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <Dialog title={`Live test · ${props.camera}`} onClose={props.onClose} wide>

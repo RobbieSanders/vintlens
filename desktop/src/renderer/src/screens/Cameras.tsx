@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, message } from '../api'
-import { Button, ChoiceDialog, Heading, Section, SourceTag, Spinner } from '../components/ui'
+import { Button, ChoiceDialog, Heading, Section, SourceTag, Spinner, useNow } from '../components/ui'
 import { activeFrameSource, saveSnapshot } from '../components/snapshot'
 import { Icon } from '../components/Icon'
 import { markIcon } from '../icons'
 import { LiveVideo } from '../media/LiveVideo'
-import { bool, hasMultipleSources, num, orderCameras, useApp } from '../state'
+import { bool, filteredCameras, hasMultipleSources, num, orderCameras, sourceFilterLabel, useApp } from '../state'
 import type { CameraView, SourceStatus, SourceSummary } from '../../../shared/types'
 
 /** Drag-and-drop wiring the dashboard hands to each tile (absent when reordering isn't allowed). */
@@ -21,17 +21,145 @@ interface TileDrag {
 }
 const DRAG_MIME = 'application/x-argusview-camera'
 
+/** Scrollable Spotlight side rail with top/bottom edge fades, "more" pills, and viewport-aware streaming. */
+function SpotlightRail(props: {
+  cameras: CameraView[]
+  renderTile: (camera: CameraView, local: number, inView: boolean) => React.JSX.Element
+}): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  const frame = useRef(0)
+  const [edges, setEdges] = useState({ up: false, down: false, above: 0, below: 0 })
+  const [inView, setInView] = useState<ReadonlySet<string>>(() => new Set())
+  const leaveTimers = useRef(new Map<string, number>())
+  const count = props.cameras.length
+  const camKeys = props.cameras.map(c => c.key).join('|')
+
+  const measure = (): void => {
+    frame.current = 0
+    const el = ref.current
+    if (!el) return
+    const up = el.scrollTop > 6
+    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 6
+    const first = el.firstElementChild as HTMLElement | null
+    const step = first ? first.offsetHeight + 10 : 0
+    const above = up && step ? Math.ceil((el.scrollTop - 6) / step) : 0
+    const below = down && step ? Math.ceil((el.scrollHeight - el.scrollTop - el.clientHeight - 6) / step) : 0
+    setEdges(prev => (prev.up === up && prev.down === down && prev.above === above && prev.below === below ? prev : { up, down, above, below }))
+  }
+  const schedule = (): void => { if (!frame.current) frame.current = requestAnimationFrame(measure) }
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.addEventListener('scroll', schedule, { passive: true })
+    const ro = new ResizeObserver(schedule)
+    ro.observe(el)
+    schedule()
+    return () => {
+      el.removeEventListener('scroll', schedule)
+      ro.disconnect()
+      if (frame.current) cancelAnimationFrame(frame.current)
+      frame.current = 0
+    }
+  }, [])
+  useEffect(() => { schedule() }, [count])
+
+  // Only stream tiles actually visible inside the rail viewport. Off-screen tiles stay paused on
+  // their last frame with zero FFmpeg/network/decode overhead until scrolled into view.
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const timers = leaveTimers.current
+    const io = new IntersectionObserver(entries => {
+      const entering: string[] = []
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.camKey
+        if (!key) continue
+        if (entry.isIntersecting) {
+          const pending = timers.get(key)
+          if (pending !== undefined) { window.clearTimeout(pending); timers.delete(key) }
+          entering.push(key)
+        } else if (!timers.has(key)) {
+          // Short grace delay prevents thrashing connections during quick scroll bounces.
+          timers.set(key, window.setTimeout(() => {
+            timers.delete(key)
+            setInView(prev => {
+              if (!prev.has(key)) return prev
+              const next = new Set(prev)
+              next.delete(key)
+              return next
+            })
+          }, 450))
+        }
+      }
+      if (entering.length) {
+        setInView(prev => {
+          if (entering.every(k => prev.has(k))) return prev
+          const next = new Set(prev)
+          for (const k of entering) next.add(k)
+          return next
+        })
+      }
+    }, { root: el, threshold: 0.08 })
+    for (const child of el.children) {
+      if ((child as HTMLElement).dataset.camKey) io.observe(child)
+    }
+    return () => {
+      io.disconnect()
+      for (const id of timers.values()) window.clearTimeout(id)
+      timers.clear()
+    }
+  }, [camKeys])
+
+  const nudge = (dir: 1 | -1): void => {
+    const el = ref.current
+    if (!el) return
+    const first = el.firstElementChild as HTMLElement | null
+    const step = first ? first.offsetHeight + 10 : el.clientHeight * 0.8
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    el.scrollBy({ top: dir * step, behavior: reduce ? 'auto' : 'smooth' })
+  }
+
+  return (
+    <div className="spotlight-rail-wrap">
+      <div className="spotlight-rail" ref={ref}>
+        {props.cameras.map((camera, idx) => props.renderTile(camera, idx + 1, inView.has(camera.key)))}
+      </div>
+      <div className={`rail-fade top${edges.up ? ' on' : ''}`} aria-hidden="true" />
+      <div className={`rail-fade bottom${edges.down ? ' on' : ''}`} aria-hidden="true" />
+      <button type="button" className={`rail-cue top${edges.up ? ' on' : ''}`} tabIndex={edges.up ? 0 : -1} aria-hidden={!edges.up}
+        onClick={() => nudge(-1)} title="Scroll the camera rail up">
+        <Icon name="chevronUp" size={14} />More above{edges.above > 0 && <span className="rail-cue-count">· {edges.above}</span>}
+      </button>
+      <button type="button" className={`rail-cue bottom${edges.down ? ' on' : ''}`} tabIndex={edges.down ? 0 : -1} aria-hidden={!edges.down}
+        onClick={() => nudge(1)} title="Scroll the camera rail down">
+        <Icon name="chevronDown" size={14} />More below{edges.below > 0 && <span className="rail-cue-count">· {edges.below}</span>}
+      </button>
+    </div>
+  )
+}
+
 function Tile(props: {
   camera: CameraView; local: number; selected: boolean; audioOn: boolean;
+  inView?: boolean;
   showSource?: boolean; alertKind?: string; snoozedUntil?: number; isSpotlightMain?: boolean; canSpotlight?: boolean; onSpotlight?: () => void;
   onToggleAudio: () => void; onSnapshot: (source: HTMLVideoElement | HTMLCanvasElement | null) => void;
   onPopout: () => void; onOpen: (fullscreen: boolean) => void;
-  onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null) => void; onTiming: (m: string) => void
+  onOptions: (source: HTMLVideoElement | HTMLCanvasElement | null, sleeping: boolean) => void; onTiming: (m: string) => void
   drag?: TileDrag
+  /** Bumped by the dashboard (right-click › Reconnect camera) to restart this tile's stream. */
+  reconnectSignal?: number
 }): React.JSX.Element {
   const app = useApp()
   const frame = useRef<HTMLDivElement>(null)
   const [caption, setCaption] = useState<{ text: string; visible: boolean }>({ text: 'Connecting…', visible: true })
+  // Remounting LiveVideo restarts the stream from scratch (fresh attempt counter, new connection).
+  const [retryEpoch, setRetryEpoch] = useState(0)
+  const reconnect = (): void => { setCaption({ text: 'Reconnecting…', visible: true }); setRetryEpoch(n => n + 1) }
+  const firstSignal = useRef(props.reconnectSignal ?? 0)
+  useEffect(() => {
+    if ((props.reconnectSignal ?? 0) !== firstSignal.current) { firstSignal.current = props.reconnectSignal ?? 0; reconnect() }
+  }, [props.reconnectSignal]) // eslint-disable-line react-hooks/exhaustive-deps
   const [live, setLive] = useState(false)
   const clickTimer = useRef<number | null>(null)
   const favorite = bool(app.prefs.layout, 'favorite:' + props.camera.key, false)
@@ -57,26 +185,33 @@ function Tile(props: {
   const [snap, setSnap] = useState<{ image: string | null; capturedAt: number } | null>(null)
   const [snapBusy, setSnapBusy] = useState(false)
   const mounted = useRef(true)
+  const forceNextSnap = useRef(false)
+  const snapGen = useRef(0)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const sleeping = onDemand && !awake
   const loadSnapshot = (force: boolean): void => {
+    const gen = ++snapGen.current
     setSnapBusy(true)
     api.cameraSnapshot(props.camera.key, force).then(r => {
       if (!mounted.current) return
       // Never replace a newer still with an older cached one (forced and cached requests can race).
       setSnap(prev => (r.image && (!prev?.image || r.capturedAt >= prev.capturedAt) ? { image: r.image, capturedAt: r.capturedAt } : prev ?? { image: null, capturedAt: r.capturedAt }))
-    }, () => {}).finally(() => { if (mounted.current) setSnapBusy(false) })
+    }, () => {}).finally(() => { if (mounted.current && gen === snapGen.current) setSnapBusy(false) })
   }
+  const isVisible = props.inView !== false
+  useEffect(() => { if (!isVisible) setLive(false) }, [isVisible])
   useEffect(() => {
-    if (!sleeping || !app.windowVisible) return
-    loadSnapshot(false)
+    if (!sleeping || !app.windowVisible || !isVisible) return
+    const force = forceNextSnap.current
+    forceNextSnap.current = false
+    loadSnapshot(force)
     const t = window.setInterval(() => loadSnapshot(false), 60000)
     return () => window.clearInterval(t)
-  }, [sleeping, app.windowVisible, props.camera.key]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sleeping, app.windowVisible, isVisible, props.camera.key]) // eslint-disable-line react-hooks/exhaustive-deps
   // Motion / doorbell alerts wake the camera automatically.
   useEffect(() => { if (onDemand && props.alertKind) setAwake(true) }, [onDemand, props.alertKind])
   const wake = (): void => { setRemaining(sleepSeconds); setAwake(true) }
-  const sleep = (): void => { setAwake(false); setLive(false); setCaption({ text: '', visible: false }); loadSnapshot(true) }
+  const sleep = (): void => { forceNextSnap.current = true; setAwake(false); setLive(false); setCaption({ text: '', visible: false }) }
   useEffect(() => {
     if (!onDemand || !awake) return
     setRemaining(sleepSeconds)
@@ -89,14 +224,20 @@ function Tile(props: {
 
   const drag = props.drag
   const dragHint = drag ? ' · drag to reorder' : ''
+  const failed = !sleeping && caption.visible && !!caption.text && /unavailable|offline|failed/i.test(caption.text)
   return (
-    <div className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}${sleeping ? ' sleeping' : ''}${drag?.dragging ? ' dragging' : ''}${drag?.dropLabel ? ' drop-target' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}${sleeping ? ' · On-demand, sleeping' : ''}`}
+    <div data-cam-key={props.camera.key} className={`tile glass${props.selected ? ' selected' : ''}${props.alertKind ? ' alerting' : ''}${props.isSpotlightMain ? ' spotlight-main' : ''}${sleeping ? ' sleeping' : ''}${drag?.dragging ? ' dragging' : ''}${drag?.dropLabel ? ' drop-target' : ''}`} tabIndex={0} role="button" aria-label={`${props.camera.name} camera${props.showSource ? ` · ${props.camera.sourceName}` : ''}${sleeping ? ' · On-demand, sleeping' : ''}`}
       title={sleeping ? `Click to wake live video · double-click for full screen${dragHint} · right-click for more` : `Click to open · double-click for full screen${dragHint} · right-click for more`}
       draggable={!!drag} onDragStart={drag?.onDragStart} onDragEnd={drag?.onDragEnd} onDragOver={drag?.onDragOver} onDragLeave={drag?.onDragLeave} onDrop={drag?.onDrop}
       onClick={sleeping ? () => { if (clickTimer.current || drag?.recentlyDragged()) return; clickTimer.current = window.setTimeout(() => { clickTimer.current = null; wake() }, 230) } : click}
-      onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source()) }}
-      onFocus={() => { app.setSelected(props.camera.key); void app.setPref('layout', 'lastCamera', props.camera.key) }}
-      onKeyDown={e => { if (e.key === 'Enter') { if (sleeping && !e.altKey) wake(); else props.onOpen(e.altKey) } if (e.key === 'ContextMenu') props.onOptions(source()) }}>
+      onDoubleClick={doubleClick} onContextMenu={e => { e.preventDefault(); props.onOptions(source(), sleeping) }}
+      onFocus={() => {
+        if (app.selected !== props.camera.key) {
+          app.setSelected(props.camera.key)
+          void app.setPref('layout', 'lastCamera', props.camera.key)
+        }
+      }}
+      onKeyDown={e => { if (e.key === 'Enter') { if (sleeping && !e.altKey) wake(); else props.onOpen(e.altKey) } if (e.key === 'ContextMenu') props.onOptions(source(), sleeping) }}>
       <div className="frame" ref={frame}>
         {sleeping ? <>
           {snap?.image
@@ -106,13 +247,22 @@ function Tile(props: {
           <div className="ondemand-center" onClick={stop} onDoubleClick={stop}>
             <button type="button" className="ondemand-wake" onClick={wake} title="Start live video for this camera"><Icon name="play" size={14} /> Wake live</button>
           </div>
-        </> : <LiveVideo camera={props.camera} hd={false} audio={props.audioOn} mode="grid" transcode={app.transcode} paused={!app.windowVisible} delayMs={props.local * 25}
+        </> : <LiveVideo key={retryEpoch} camera={props.camera} hd={false} audio={props.audioOn} mode="grid" transcode={app.transcode} paused={!app.windowVisible || !isVisible} delayMs={props.local * 25}
           onLabel={(text, visible) => { setCaption({ text, visible }); if (visible && text) setLive(false) }} onTiming={props.onTiming}
           onFirstFrame={d => {
             setLive(true)
             props.onTiming((d.confirmed ? `First frame observed · ${d.attemptMs} ms · Attempt ${d.attempt + 1}` : `Video output ready (frame statistics unavailable) · ${d.attemptMs} ms`) + (d.source ? ` · ${d.source}` : ''))
           }} />}
-        {!sleeping && caption.visible && caption.text && <div className="caption">{caption.text}</div>}
+        {!sleeping && isVisible && caption.visible && caption.text && (failed
+          ? <div className="caption failed" role="status">
+            <span className="caption-text"><Icon name="alert" size={13} />{caption.text.replace(/\s*·\s*Open camera to retry$/i, '')}</span>
+            <button type="button" className="tile-retry" title={`Reconnect ${props.camera.name}`}
+              onClick={e => { e.stopPropagation(); reconnect() }} onDoubleClick={stop}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation() }}>
+              <Icon name="refresh" size={12} />Retry
+            </button>
+          </div>
+          : <div className="caption">{caption.text}</div>)}
         {onDemand && awake && (
           <div className="ondemand-awake" onClick={stop} onDoubleClick={stop}>
             <span className="ondemand-timer" title="Returns to battery-saving snapshot mode automatically">Live · {clock(remaining)}</span>
@@ -196,13 +346,14 @@ function EmptySources(): React.JSX.Element {
       <h3>{title}</h3>
       <p>{detail}</p>
       <div className="action-row">
-        <Button primary autoFocus onClick={() => app.openSettings('Sources')}>{first ? <>Add your first camera <Icon name="chevronRight" size={15} /></> : broken.length ? 'Fix connection' : 'Open camera sources'}</Button>
+        <Button primary autoFocus onClick={() => app.openSettings('Sources', undefined, first ? { focused: true } : undefined)}>{first ? <>Add your first camera <Icon name="chevronRight" size={15} /></> : broken.length ? 'Fix connection' : 'Open camera sources'}</Button>
       </div>
       {first && <div className="empty-pills" aria-label="Works with">
         <span className="empty-pill">Local IP &amp; ONVIF cameras</span>
         <span className="empty-pill">Home Assistant / Frigate / go2rtc</span>
         <span className="empty-pill">Community plugins</span>
       </div>}
+      {first && <div className="empty-foot"><Icon name="lock" size={12} /> Read-only camera access · protected by your PIN</div>}
     </div>
   )
 }
@@ -233,13 +384,18 @@ export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Elemen
 
 export function Grid(): React.JSX.Element {
   const app = useApp()
-  const { cameras } = app
+  const { sourceFilter } = app
+  const cameras = useMemo(() => filteredCameras(app.cameras, sourceFilter), [app.cameras, sourceFilter])
+  const filterLabel = sourceFilter ? sourceFilterLabel(app, sourceFilter) : ''
   const layoutMode = num(app.prefs.layout, 'layout', 5)
   const isSpotlight = layoutMode === 5 && cameras.length >= 2 && !bool(app.prefs.alerts, 'lowMemory', false)
   const capacity = app.capacity()
   const pages = Math.max(1, Math.ceil(cameras.length / capacity))
   const page = Math.max(0, Math.min(app.gridPage, pages - 1))
-  const [options, setOptions] = useState<{ camera: CameraView; source: HTMLVideoElement | HTMLCanvasElement | null } | null>(null)
+  const [options, setOptions] = useState<{ camera: CameraView; source: HTMLVideoElement | HTMLCanvasElement | null; sleeping: boolean } | null>(null)
+  // Per-camera reconnect requests from the tile menu; each bump restarts that tile's stream.
+  const [reconnects, setReconnects] = useState<Record<string, number>>({})
+  const reconnectCam = (key: string): void => setReconnects(r => ({ ...r, [key]: (r[key] ?? 0) + 1 }))
   const [audioKey, setAudioKey] = useState<string>('')
   const { patrolPaused, setPatrolPaused } = app
   const [dragKey, setDragKey] = useState<string | null>(null)
@@ -247,14 +403,16 @@ export function Grid(): React.JSX.Element {
   const dragEndedAt = useRef(0)
   const openedAt = useRef(performance.now())
   const timings = useRef(new Map<string, string>())
+  const nowMs = useNow(15000)
   const snoozeUntil = num(app.prefs.alerts, 'snoozeUntil', 0)
-  const snoozed = snoozeUntil > Date.now()
+  const snoozed = snoozeUntil > nowMs
   const patrolSec = num(app.prefs.layout, 'patrolSeconds', 0)
   const savedSpot = typeof app.prefs.layout.spotlightCamera === 'string' ? app.prefs.layout.spotlightCamera : ''
-  const camSnoozeFor = (key: string): number => { const u = num(app.prefs.alerts, 'snoozeCam:' + key, 0); return u > Date.now() ? u : 0 }
+  const camSnoozeFor = (key: string): number => { const u = num(app.prefs.alerts, 'snoozeCam:' + key, 0); return u > nowMs ? u : 0 }
   const multiSource = hasMultipleSources(app)
 
-  useEffect(() => { if (page !== app.gridPage) app.setGridPage(page) }, [page, app])
+  const { setPref, setGridPage } = app
+  useEffect(() => { if (page !== app.gridPage) setGridPage(page) }, [page, app.gridPage, setGridPage])
   useEffect(() => {
     void api.putDiagnostic('gridTiming', 'Connecting dashboard cameras')
     void app.loadOverview(false)
@@ -264,9 +422,31 @@ export function Grid(): React.JSX.Element {
   const alertMatchKey = app.recentAlert
     ? (cameras.find(c => (app.recentAlert!.cameraKey && c.key === app.recentAlert!.cameraKey) || c.name.toLowerCase() === app.recentAlert!.camera.toLowerCase())?.key ?? '')
     : ''
+  // Picking a Spotlight camera by hand (tile click, drag, or Sources picker) wins over the currently promoted alert.
+  const [overriddenAlert, setOverriddenAlert] = useState<object | null>(null)
+  // Patrol rotates Spotlight in memory so automatic cycling does not write camera_layout.json every 10-30s.
+  const [patrolSpot, setPatrolSpot] = useState('')
+  const prevSavedSpot = useRef(savedSpot)
+  useEffect(() => {
+    if (savedSpot !== prevSavedSpot.current) {
+      prevSavedSpot.current = savedSpot
+      setPatrolSpot('')
+      if (app.recentAlert) setOverriddenAlert(app.recentAlert)
+    }
+  }, [savedSpot, app.recentAlert])
+  useEffect(() => { if (!patrolSec) setPatrolSpot('') }, [patrolSec])
+  const promoteKey = app.recentAlert && app.recentAlert !== overriddenAlert ? alertMatchKey : ''
+  const activeSpot = patrolSpot && cameras.some(c => c.key === patrolSpot) ? patrolSpot : savedSpot
   const spotlightKey = isSpotlight
-    ? (alertMatchKey || (cameras.some(c => c.key === savedSpot) ? savedSpot : cameras[0]?.key ?? ''))
+    ? (promoteKey || (cameras.some(c => c.key === activeSpot) ? activeSpot : cameras[0]?.key ?? ''))
     : ''
+  const spotlight = (camera: CameraView): void => {
+    setOverriddenAlert(app.recentAlert)
+    setPatrolSpot('')
+    app.setSelected(camera.key)
+    void setPref('layout', 'spotlightCamera', camera.key)
+  }
+  const sideCams = isSpotlight ? cameras.filter(c => c.key !== spotlightKey) : []
 
   // Camera Patrol / Auto-Cycle mode (pages or Spotlight rotation — stays active even while Quick panel is open).
   useEffect(() => {
@@ -275,13 +455,13 @@ export function Grid(): React.JSX.Element {
       if (isSpotlight) {
         const idx = Math.max(0, cameras.findIndex(c => c.key === spotlightKey))
         const next = cameras[(idx + 1) % cameras.length]
-        if (next) void app.setPref('layout', 'spotlightCamera', next.key)
+        if (next) setPatrolSpot(next.key)
       } else if (pages > 1) {
-        app.setGridPage((page + 1) % pages)
+        setGridPage((page + 1) % pages)
       }
     }, patrolSec * 1000)
     return () => window.clearInterval(timer)
-  }, [patrolSec, patrolPaused, options, app.windowVisible, cameras, isSpotlight, spotlightKey, pages, page, app])
+  }, [patrolSec, patrolPaused, options, app.windowVisible, cameras, isSpotlight, spotlightKey, pages, page, setGridPage])
 
   const report = (camera: CameraView, text: string): void => {
     timings.current.set(camera.name, text)
@@ -292,12 +472,19 @@ export function Grid(): React.JSX.Element {
   let visible = cameras.slice(page * capacity, page * capacity + capacity)
   if (isSpotlight && spotlightKey) {
     const spotCam = cameras.find(c => c.key === spotlightKey)
-    if (spotCam) {
-      const rest = cameras.filter(c => c.key !== spotlightKey).slice(0, 3)
-      visible = [spotCam, ...rest]
-    }
+    if (spotCam) visible = [spotCam, ...sideCams]
   }
-  const gridClass = isSpotlight ? 'spotlight' : visible.length <= 1 ? 'focus' : visible.length === 2 ? 'two' : visible.length <= 4 ? 'quad' : visible.length <= 6 ? 'six' : 'nine'
+  const gridClass = isSpotlight
+    ? visible.length === 2 ? 'spotlight spot-2' : visible.length === 3 ? 'spotlight spot-3' : visible.length === 4 ? 'spotlight' : visible.length === 5 ? 'spotlight spot-5' : 'spotlight spot-scroll'
+    : visible.length <= 1 ? 'focus'
+    : visible.length === 2 ? 'two'
+    : visible.length === 3 ? 'three'
+    : visible.length === 4 ? 'quad'
+    : visible.length === 5 ? 'five'
+    : visible.length === 6 ? 'six'
+    : visible.length === 7 ? 'seven'
+    : visible.length === 8 ? 'eight'
+    : 'nine'
 
   // ── Drag-and-drop reordering, straight on the live dashboard ──
   const canDrag = !app.notificationOnly && cameras.length > 1
@@ -319,6 +506,8 @@ export function Grid(): React.JSX.Element {
     const next = [...full]
     if (isSpotlight && (fromKey === spotlightKey || toKey === spotlightKey)) {
       // Spotlight swap: the two cameras trade places so the old Spotlight lands exactly where the new one was.
+      setOverriddenAlert(app.recentAlert)
+      setPatrolSpot('')
       ;[next[from], next[to]] = [next[to], next[from]]
       persistOrder(next, fromKey === spotlightKey ? toKey : fromKey)
       app.toast(`${full[fromKey === spotlightKey ? to : from].name} is now in Spotlight.`)
@@ -387,8 +576,17 @@ export function Grid(): React.JSX.Element {
           <Button onClick={() => quickSnooze(0)}>Resume alerts</Button>
         </div>
       )}
-      {(patrolSec > 0 || audioKey || (pages > 1 && !isSpotlight)) && (
+      {(patrolSec > 0 || audioKey || sourceFilter || (pages > 1 && !isSpotlight)) && (
         <div className="dash-subbar">
+          {sourceFilter && (
+            <div className="filter-chip" role="status" aria-label={`Filtered to ${filterLabel}`}>
+              <span className="filter-chip-label"><Icon name="filter" size={13} />Filtered: <b title={filterLabel}>{filterLabel}</b>
+                <span className="filter-chip-count">{cameras.length} of {app.cameras.length}</span></span>
+              <button type="button" className="filter-chip-clear" onClick={() => app.setSourceFilter(null)} title="Show every camera on the dashboard">
+                Show all<Icon name="x" size={12} />
+              </button>
+            </div>
+          )}
           {patrolSec > 0 && (
             <button type="button" className={`cmd small${patrolPaused ? '' : ' on'}`} onClick={() => setPatrolPaused(p => !p)} title="Click to pause or resume Camera Patrol">
               <Icon name={patrolPaused ? 'pause' : 'refresh'} size={14} /><span>Patrol {patrolPaused ? 'paused' : `· ${patrolSec}s`}</span>
@@ -406,41 +604,74 @@ export function Grid(): React.JSX.Element {
       )}
       {visible.length > 0 && (
         <div className="dash-body">
-          <div className={`grid ${gridClass}${dragKey ? ' drag-active' : ''}`} key={`${page}:${gridClass}:${visible.length}`}>
-            {visible.map((camera, local) => (
-              <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
-                audioOn={audioKey === camera.key && camera.capabilities.audio} showSource={multiSource}
-                alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
-                snoozedUntil={camSnoozeFor(camera.key)}
-                isSpotlightMain={isSpotlight && local === 0}
-                canSpotlight={isSpotlight}
-                onSpotlight={() => void app.setPref('layout', 'spotlightCamera', camera.key)}
-                drag={tileDrag(camera, isSpotlight && local === 0)}
-                onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
-                onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
-                onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
-                onOpen={fullscreen => open(camera, fullscreen)} onOptions={source => setOptions({ camera, source })}
-                onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
-            ))}
-          </div>
+          {isSpotlight && visible.length >= 6 ? (
+            <div className={`grid spotlight spot-scroll${dragKey ? ' drag-active' : ''}`} key={`${page}:spot-scroll`}>
+              {(() => {
+                const renderTile = (camera: CameraView, local: number, tileInView = true): React.JSX.Element => (
+                  <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
+                    inView={tileInView}
+                    audioOn={audioKey === camera.key && camera.capabilities.audio} showSource={multiSource}
+                    alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
+                    snoozedUntil={camSnoozeFor(camera.key)}
+                    isSpotlightMain={local === 0}
+                    canSpotlight={true}
+                    onSpotlight={() => spotlight(camera)}
+                    drag={tileDrag(camera, local === 0)}
+                    reconnectSignal={reconnects[camera.key]}
+                    onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
+                    onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
+                    onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
+                    onOpen={fullscreen => open(camera, fullscreen)} onOptions={(source, sleeping) => setOptions({ camera, source, sleeping })}
+                    onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
+                )
+                return (
+                  <>
+                    {renderTile(visible[0], 0, true)}
+                    <SpotlightRail cameras={visible.slice(1)} renderTile={renderTile} />
+                  </>
+                )
+              })()}
+            </div>
+          ) : (
+            <div className={`grid ${gridClass}${dragKey ? ' drag-active' : ''}`} key={`${page}:grid`}>
+              {visible.map((camera, local) => (
+                <Tile key={camera.key} camera={camera} local={local} selected={app.selected === camera.key}
+                  audioOn={audioKey === camera.key && camera.capabilities.audio} showSource={multiSource}
+                  alertKind={alertMatchKey === camera.key ? app.recentAlert?.kind : undefined}
+                  snoozedUntil={camSnoozeFor(camera.key)}
+                  isSpotlightMain={isSpotlight && local === 0}
+                  canSpotlight={isSpotlight}
+                  onSpotlight={() => spotlight(camera)}
+                  drag={tileDrag(camera, isSpotlight && local === 0)}
+                  reconnectSignal={reconnects[camera.key]}
+                  onToggleAudio={() => setAudioKey(prev => (prev === camera.key ? '' : camera.key))}
+                  onSnapshot={src => { void saveSnapshot(src, camera.name).then(app.setStatus) }}
+                  onPopout={() => { api.popout(camera.key, app.preferredHd(camera)).catch(e => app.setStatus(message(e))) }}
+                  onOpen={fullscreen => open(camera, fullscreen)} onOptions={(source, sleeping) => setOptions({ camera, source, sleeping })}
+                  onTiming={text => report(camera, text.startsWith('First frame') ? text : `${text} · ${Math.round(performance.now() - openedAt.current)} ms since dashboard opened`)} />
+              ))}
+            </div>
+          )}
         </div>
       )}
       {app.allCameras.length === 0 && <EmptySources />}
-      {app.allCameras.length > 0 && cameras.length === 0 && <div className="hint">All your cameras are hidden from the dashboard. Show them again from <button type="button" className="link-btn" onClick={() => app.openSettings('Cameras')}><b>Organize cameras in Settings</b></button>.</div>}
+      {app.allCameras.length > 0 && app.cameras.length === 0 && <div className="hint">All your cameras are hidden from the dashboard. Show them again from <button type="button" className="link-btn" onClick={() => app.openSettings('Cameras')}><b>Organize cameras in Settings</b></button>.</div>}
       {options && <ChoiceDialog title={options.camera.name}
         options={[
           ...(options.camera.qualities.includes('HD') ? ['Open HD'] : []),
-          'Open SD',
+          ...(options.camera.qualities.includes('SD') || !options.camera.qualities.includes('HD') ? ['Open SD'] : []),
           'Open full screen',
           'Pop out (always on top)',
           camSnoozeFor(options.camera.key) > 0 ? 'Resume camera alerts' : 'Snooze camera 30m',
-          'Save snapshot',
+          ...(options.source ? ['Save snapshot'] : []),
+          ...(!options.sleeping ? ['Reconnect camera'] : []),
           'Refresh camera dashboard'
         ]}
         onClose={() => setOptions(null)}
         onChoose={choice => {
           const { camera, source } = options
           setOptions(null)
+          if (choice === 'Reconnect camera') { reconnectCam(camera.key); app.setStatus(`Reconnecting ${camera.name}…`); return }
           if (choice === 'Refresh camera dashboard') { app.go({ name: 'refresh' }); return }
           if (choice === 'Save snapshot') { void saveSnapshot(source, camera.name).then(app.setStatus); return }
           if (choice === 'Snooze camera 30m') { quickSnoozeCam(camera, 30); return }
@@ -466,15 +697,16 @@ export function List(): React.JSX.Element {
         <Button onClick={() => app.openSettings()}>Settings</Button>
         <Button onClick={() => app.lock('Camera access locked.')}>Lock</Button>
       </div>
-      <div className="catalog">
+      <div className="camera-catalog">
         {orderCameras(app.allCameras, app.prefs.layout).map(c => {
           const hidden = bool(app.prefs.layout, 'hidden:' + c.key, false)
           const favorite = bool(app.prefs.layout, 'favorite:' + c.key, false)
+          const openCard = (): void => { void app.setPref('layout', 'lastCamera', c.key); app.setSelected(c.key); app.showSingle(c, app.preferredHd(c), 'list') }
           return (
             <div key={c.key} className="card" tabIndex={0} role="button" aria-label={`${c.name} camera${multiSource ? ` from ${c.sourceName}` : ''}. View live.`}
               onMouseEnter={() => void api.prewarm(c.key, false, app.transcode)}
-              onClick={() => { void app.setPref('layout', 'lastCamera', c.key); app.setSelected(c.key); app.showSingle(c, app.preferredHd(c), 'list') }}
-              onKeyDown={e => { if (e.key === 'Enter') app.showSingle(c, app.preferredHd(c), 'list') }}>
+              onClick={openCard}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCard() } }}>
               <img className="icon glass" src={markIcon} alt="" />
               <div style={{ minWidth: 0 }}>
                 <div className="title">{favorite && <Icon name="star" size={13} className="tile-fav" />}{c.name}</div>

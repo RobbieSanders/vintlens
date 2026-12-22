@@ -59,21 +59,21 @@ function makeKey(instanceId: string, rawKey: string): string {
   return `vivint:${instanceId}:${rawKey}`
 }
 
-/** True only when Vivint explicitly rejected the refresh token / grant (not on transient network or 5xx/429 errors). */
+/** True only when Vivint explicitly rejected the refresh token / grant (not on transient network, WAF 403, or 5xx/429 errors). */
 export function isRefreshRejected(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? '')
-  if (/temporarily_unavailable|server_error|rate limit|HTTP 429|HTTP 5\d\d/i.test(msg)) return false
-  return /\b(invalid_grant|invalid_client|unauthorized_client|access_denied|login_required|interaction_required|HTTP 400|HTTP 401|HTTP 403)\b|Full sign-in required/i.test(msg)
+  if (/temporarily_unavailable|server_error|rate limit|HTTP 429|HTTP 5\d\d|non-JSON/i.test(msg)) return false
+  return /\b(invalid_grant|invalid_client|unauthorized_client|access_denied|login_required|interaction_required|HTTP 401)\b|Full sign-in required/i.test(msg)
 }
 
-async function ensureFreshTokens(instanceId: string, secrets: SecretStore): Promise<{ access: string; refresh: string; accessUntil: number }> {
+async function ensureFreshTokens(instanceId: string, secrets: SecretStore, force = false): Promise<{ access: string; refresh: string; accessUntil: number }> {
   const existing = renewing.get(instanceId)
   if (existing) await existing
   const refresh = secrets.get('refresh')
   if (!refresh) throw new Error('SESSION_EXPIRED: 30-day Vivint sign-in expired. Renew this source in Settings.')
   const access = secrets.get('access') ?? ''
   const accessUntil = Number(secrets.get('accessUntil') ?? '0') || 0
-  if (access && accessUntil > Date.now() + 60000) return { access, refresh, accessUntil }
+  if (!force && access && accessUntil > Date.now() + 30000) return { access, refresh, accessUntil }
 
   const task = (async () => {
     const client = new VivintClient()
@@ -111,13 +111,24 @@ async function ensureFreshTokens(instanceId: string, secrets: SecretStore): Prom
 }
 
 async function withClient<T>(instanceId: string, secrets: SecretStore, fn: (client: VivintClient) => Promise<T>): Promise<T> {
-  const { access, refresh, accessUntil } = await ensureFreshTokens(instanceId, secrets)
-  const client = new VivintClient()
+  const runOnce = async (forceRefresh: boolean): Promise<T> => {
+    const { access, refresh, accessUntil } = await ensureFreshTokens(instanceId, secrets, forceRefresh)
+    const client = new VivintClient()
+    try {
+      client.restore(access, refresh, accessUntil)
+      return await fn(client)
+    } finally {
+      client.clear()
+    }
+  }
   try {
-    client.restore(access, refresh, accessUntil)
-    return await fn(client)
-  } finally {
-    client.clear()
+    return await runOnce(false)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e ?? '')
+    if (/\bHTTP 401\b/.test(msg) && !msg.startsWith('SESSION_EXPIRED:')) {
+      return await runOnce(true)
+    }
+    throw e
   }
 }
 
@@ -182,9 +193,12 @@ const vivintPlugin = {
       if (!done) return { status: 'mfa_required', prompt: 'Enter the next verification code.' }
       return await finishAuth(instanceId, client, secrets, true)
     } catch (e) {
-      client.clear()
-      pending.delete(instanceId)
-      return { status: 'error', message: safe(e) }
+      const msg = safe(e)
+      if (/expired|session or challenge rejected|rate limit|start sign-in again/i.test(msg)) {
+        client.clear()
+        pending.delete(instanceId)
+      }
+      return { status: 'error', message: msg }
     }
   },
 
@@ -253,7 +267,15 @@ const vivintPlugin = {
             key: `vivint:${instanceId}:${a.key}`,
             sourceId: instanceId,
             cameraKey: camKey,
-            history: a.history ? { ...a.history, sourceId: instanceId, sourceName, cameraKey: camKey } : null
+            history: a.history ? {
+              ...a.history,
+              sourceId: instanceId,
+              sourceName,
+              providerId: 'vivint',
+              cameraKey: camKey,
+              playable: Boolean(a.history.clip || a.history.historyId),
+              hasThumbnail: Boolean(a.history.thumbnail)
+            } : null
           }
         })
       }
@@ -284,8 +306,20 @@ const vivintPlugin = {
         : ct.startsWith('image/jpeg') || ct.startsWith('image/jpg') || ct.startsWith('application/octet-stream') ? 'image/jpeg'
           : ''
     if (!mime) { await response.body?.cancel(); return null }
-    const buf = Buffer.from(await response.arrayBuffer())
-    if (!buf.length || buf.length > MAX_THUMB_BYTES) return null
+    const len = Number(response.headers.get('content-length') ?? '0')
+    if (len > MAX_THUMB_BYTES) { await response.body?.cancel(); return null }
+    const chunks: Uint8Array[] = []
+    let total = 0
+    const reader = response.body.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.length
+      if (total > MAX_THUMB_BYTES) { await reader.cancel(); return null }
+      chunks.push(value)
+    }
+    if (!total) return null
+    const buf = Buffer.concat(chunks, total)
     return `data:${mime};base64,${buf.toString('base64')}`
   },
 

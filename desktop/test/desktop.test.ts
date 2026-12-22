@@ -1,18 +1,19 @@
 // Tests for desktop-only logic: RTSP relay authentication, live GOP caching and safe reports.
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
 import { Store, migrateKeys } from '../src/main/store'
 import { AlertPreferences } from '../src/main/alertPrefs'
 import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES } from '../src/shared/prefKeys'
 import { describe, expect, it } from 'vitest'
 import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
-import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsConversion, needsLongProbe, setStreamFixStore, type StreamFix } from '../src/main/media/ffmpeg'
+import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsConversion, needsHttpRelay, needsLongProbe, rtspInput, setHttpRelay, setStreamFixStore, shouldDecode, type StreamFix } from '../src/main/media/ffmpeg'
+import { HttpRelay } from '../src/main/media/httpRelay'
 import { authorization } from '../src/main/media/rtspRelay'
 import { MediaRegistry } from '../src/main/media/registry'
-import { LiveStreamHub } from '../src/main/media/liveStreams'
+import { ChunkQueue, LiveStreamHub } from '../src/main/media/liveStreams'
 import { AppSession } from '../src/main/session'
 import { selectStream } from '../src/main/core/provider'
 import { cameraView } from '../src/main/access'
@@ -44,8 +45,9 @@ describe('RTSP relay authorization', () => {
     expect(header).toContain('opaque="o"')
     expect(header).toContain(`response="${md5(`${md5('u:r:p')}:n:00000002:${cnonce}:auth:${md5('SETUP:rtsp://h/t')}`)}"`)
   })
-  it('refuses unsupported digest algorithms', () => {
-    expect(authorization('Digest realm="r", nonce="n", algorithm=SHA-256', 'DESCRIBE', 'rtsp://h/', 'u', 'p', 1)).toBeNull()
+  it('supports SHA-256 digest and refuses unsupported digest algorithms', () => {
+    expect(authorization('Digest realm="r", nonce="n", algorithm=SHA-256', 'DESCRIBE', 'rtsp://h/', 'u', 'p', 1)).toContain('algorithm=SHA-256')
+    expect(authorization('Digest realm="r", nonce="n", algorithm=SHA-512-256-sess', 'DESCRIBE', 'rtsp://h/', 'u', 'p', 1)).toBeNull()
   })
 })
 
@@ -318,6 +320,24 @@ describe('stream selection & HD hiding with Opus streams', () => {
     setHdStatus(primaryHd, 'unavailable')
     expect(cameraView(baseCam).qualities).toEqual(['SD'])
   })
+
+  it('keeps HD available when only a non-preferred fallback HD stream is marked unavailable', () => {
+    setStreamFixStore({}, () => {})
+    const preferredHd = { label: 'HD', transport: 'webrtc' as const, address: 'http://10.0.0.9:1984/api/webrtc?src=cam1', username: '', password: '' }
+    const fallbackHd = { label: 'HD (RTSP)', transport: 'rtsp' as const, address: 'rtsp://10.0.0.9:8554/cam1', username: '', password: '' }
+    const sd = { label: 'SD', transport: 'rtsp' as const, address: 'rtsp://10.0.0.9:8554/cam1_sd', username: '', password: '' }
+    const cam = {
+      name: 'Bridge Cam',
+      key: 'bridge:b1:cam1',
+      sourceId: 'b1',
+      sourceName: 'go2rtc',
+      providerId: 'bridge',
+      capabilities: { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: false, pushEvents: false },
+      streams: [preferredHd, fallbackHd, sd]
+    }
+    setHdStatus(fallbackHd, 'unavailable')
+    expect(cameraView(cam).qualities).toEqual(['HD', 'SD'])
+  })
 })
 
 describe('alert snooze', () => {
@@ -371,6 +391,22 @@ describe('MediaRegistry malformed URLs', () => {
   })
 })
 
+describe('ChunkQueue (O(1) stream framing)', () => {
+  it('peeks uint32, finds newlines, and consumes exact lengths across split chunks', () => {
+    const q = new ChunkQueue()
+    q.push(Buffer.from([0x00, 0x01]))
+    q.push(Buffer.from([0x02, 0x03, 0x41, 0x42, 0x0a, 0x58, 0x59]))
+    expect(q.length).toBe(9)
+    expect(q.peekUInt32BE()).toBe(0x00010203)
+    expect(q.indexOfNewline()).toBe(6)
+    expect(q.take(4)).toEqual(Buffer.from([0x00, 0x01, 0x02, 0x03]))
+    expect(q.indexOfNewline()).toBe(2)
+    expect(q.take(3).toString('latin1')).toBe('AB\n')
+    expect(q.take(2).toString('latin1')).toBe('XY')
+    expect(q.length).toBe(0)
+  })
+})
+
 describe('drawZone include mode', () => {
   it('dims outside active zones using evenodd fill without clearing video pixels', () => {
     const src = readFileSync(join(__dirname, '..', 'src/renderer/src/components/boxes.ts'), 'utf8')
@@ -402,18 +438,53 @@ describe('LocalEventStore', () => {
     reloaded.clear()
     expect(new LocalEventStore(dir).list()).toHaveLength(0)
   })
+
+  it('never deletes unrelated user files when configured with a custom archive folder', () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'vl-root-'))
+    const userVideosDir = mkdtempSync(join(tmpdir(), 'vl-user-videos-'))
+    const personalFile = join(userVideosDir, 'family-vacation.mp4')
+    writeFileSync(personalFile, 'do-not-delete')
+
+    const store = new LocalEventStore(rootDir, userVideosDir)
+    const id = store.record({
+      time: 1700000002000, camera: 'Porch', cameraKey: '1:10', kind: 'Person seen',
+      confidence: 90, arm: 'Disarmed', pixels: null, width: 640, height: 360, boxes: [], capMb: 250
+    })
+    expect(existsSync(personalFile)).toBe(true)
+    expect(store.get(id)).toBeDefined()
+
+    // Clearing the archive must remove ArgusView index/events but keep user's own files untouched.
+    store.clear()
+    expect(existsSync(personalFile)).toBe(true)
+    expect(readFileSync(personalFile, 'utf8')).toBe('do-not-delete')
+    expect(new LocalEventStore(rootDir, userVideosDir).list()).toHaveLength(0)
+  })
+})
+
+describe('TimeShiftPlaylist 60-minute buffer capacity', () => {
+  it('parses 1800-segment (60-minute, >64 KB) HLS playlists without failing', () => {
+    const lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-MAP:URI="init.mp4"']
+    for (let i = 1; i <= 1800; i++) {
+      lines.push('#EXTINF:2.000000,', `segment-${String(i).padStart(8, '0')}.m4s`)
+    }
+    const text = lines.join('\n') + '\n'
+    expect(text.length).toBeGreaterThan(65536)
+    const parsed = TimeShiftPlaylist.parse(text, 1800)
+    expect(parsed.segments).toHaveLength(1800)
+    expect(parsed.initSegment).toBe('init.mp4')
+  })
 })
 
 describe('webhooks', () => {
   it('validates http/https URLs and builds JSON, Discord and ntfy payloads safely', () => {
     expect(validWebhookUrl('https://ntfy.sh/test')?.hostname).toBe('ntfy.sh')
-    expect(validWebhookUrl('http://192.168.1.50:8123/api/webhook/vintlens')?.port).toBe('8123')
+    expect(validWebhookUrl('http://192.168.1.50:8123/api/webhook/argusview')?.port).toBe('8123')
     expect(validWebhookUrl('file:///etc/passwd')).toBeNull()
     expect(validWebhookUrl('not a url')).toBeNull()
 
-    const ev = { kind: 'Person lingering', camera: 'Driveway', cameraKey: '1:11', arm: 'Armed Stay', time: 1700000000000, source: 'VintLens live detection', confidence: 92, snapshotDataUrl: 'data:image/jpeg;base64,AAAA' }
+    const ev = { kind: 'Person lingering', camera: 'Driveway', cameraKey: '1:11', arm: 'Armed Stay', time: 1700000000000, source: 'ArgusView live detection', confidence: 92, snapshotDataUrl: 'data:image/jpeg;base64,AAAA' }
     const jsonReq = buildWebhookRequest({ enabled: true, url: 'http://ha.local/hook', format: 'json', secret: 's3cr3t', includeSnapshot: true }, ev)
-    expect(jsonReq.headers['X-VintLens-Secret']).toBe('s3cr3t')
+    expect(jsonReq.headers['X-ArgusView-Secret']).toBe('s3cr3t')
     const parsed = JSON.parse(jsonReq.body as string)
     expect(parsed.event).toBe('Person lingering')
     expect(parsed.snapshot).toBe('data:image/jpeg;base64,AAAA')
@@ -427,10 +498,17 @@ describe('webhooks', () => {
 
     const ntfySnap = buildWebhookRequest({ enabled: true, url: 'https://ntfy.sh/home', format: 'ntfy', secret: '', includeSnapshot: true }, ev)
     expect(ntfySnap.headers['Content-Type']).toBe('image/jpeg')
-    expect(ntfySnap.headers.Filename).toBe('vintlens-detection.jpg')
+    expect(ntfySnap.headers.Filename).toBe('argusview-detection.jpg')
     expect(ntfySnap.headers.Message).toContain('Driveway')
     expect(ntfySnap.body).toBeInstanceOf(Uint8Array)
     expect((ntfySnap.body as Uint8Array).length).toBe(3)
+
+    // Non-Latin-1 characters (emoji, smart quotes, em-dash, CRLF) must be stripped from HTTP headers.
+    const unicodeEv = { ...ev, camera: 'Bob’s Porch 🎥\r\nInjected: bad' }
+    const unicodeNtfy = buildWebhookRequest({ enabled: true, url: 'https://ntfy.sh/home', format: 'ntfy', secret: 'tok\r\n🚀', includeSnapshot: true }, unicodeEv)
+    for (const [k, val] of Object.entries(unicodeNtfy.headers)) {
+      expect(/^[\x20-\x7e]*$/.test(val), `header ${k} must be printable ASCII`).toBe(true)
+    }
   })
 })
 
@@ -465,5 +543,50 @@ describe('AI hardware auto-detection', () => {
     })
     expect(profile.recommendedModel).toBe('fast')
     expect(profile.recommendedGpu).toBe(false)
+  })
+})
+
+describe('HttpRelay & MJPEG stream handling', () => {
+  it('injects Authorization headers via loopback proxy and forces raw decode without -re for MJPEG', async () => {
+    const { createServer } = await import('node:http')
+    let seenAuth = ''
+    const upstream = createServer((req, res) => {
+      seenAuth = String(req.headers.authorization ?? '')
+      res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' })
+      res.end('ok-stream')
+    })
+    await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r))
+    const upPort = (upstream.address() as { port: number }).port
+
+    const relay = new HttpRelay()
+    await relay.start()
+    setHttpRelay(relay)
+    try {
+      const haStream = {
+        label: 'SD',
+        transport: 'mjpeg' as const,
+        address: `http://127.0.0.1:${upPort}/api/camera_proxy_stream/camera.porch`,
+        username: '',
+        password: '',
+        headers: { Authorization: 'Bearer super-secret-ha-token' }
+      }
+      expect(needsHttpRelay(haStream)).toBe(true)
+      expect(shouldDecode(haStream)).toBe(true)
+
+      const args = rtspInput(haStream, { realtime: true })
+      expect(args).not.toContain('-re')
+      const inputUrl = args[args.indexOf('-i') + 1]
+      expect(inputUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}$/)
+      expect(inputUrl).not.toContain('super-secret-ha-token')
+
+      const res = await fetch(inputUrl)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ok-stream')
+      expect(seenAuth).toBe('Bearer super-secret-ha-token')
+    } finally {
+      setHttpRelay(null)
+      relay.stop()
+      await new Promise<void>(r => upstream.close(() => r()))
+    }
   })
 })

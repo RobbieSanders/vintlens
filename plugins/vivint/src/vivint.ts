@@ -340,13 +340,18 @@ export class VivintClient {
     this.refreshToken = optString(response, 'refresh_token', previousRefresh ?? '')
     const now = Date.now()
     const lifetime = optNumber(response, 'expires_in', 0)
-    this.accessExpiry = now + Math.max(30, Math.min(lifetime > 0 ? lifetime : 300, 86400)) * 1000
+    this.accessExpiry = now + Math.max(60, Math.min(lifetime > 0 ? lifetime : 300, 86400)) * 1000
     try {
       const parts = optString(response, 'id_token', '').split('.')
       if (parts.length === 3) {
         const claims = parseObject(Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'))
         const exp = optNumber(claims, 'exp', 0) * 1000
-        if (exp > 0) this.accessExpiry = lifetime > 0 ? Math.min(this.accessExpiry, exp) : Math.min(now + 86400000, exp)
+        const iat = optNumber(claims, 'iat', 0) * 1000
+        // Adjust for local clock skew using iat when available so minor PC clock drift doesn't cause a refresh storm.
+        const relativeExp = exp > 0 && iat > 0 && exp > iat ? now + (exp - iat) : exp
+        if (relativeExp > now + 60000) {
+          this.accessExpiry = lifetime > 0 ? Math.min(this.accessExpiry, relativeExp) : Math.min(now + 86400000, relativeExp)
+        }
       }
     } catch { /* id token claims are optional */ }
   }
@@ -667,6 +672,8 @@ export class VivintClient {
       const partitions = optArray(await this.system(panelId), 'par')
       if (!partitions) { batch.stats.historyFailures++; continue }
       const names = new Map<string, string>(), arms = new Map<string, string>()
+      const byId = new Map<string, { name: string; arm: string; id: string }>()
+      const idByName = new Map<string, string>()
       for (let j = 0; j < partitions.length; j++) {
         const partition = objectAt(partitions, j)
         if (!partition) continue
@@ -677,9 +684,12 @@ export class VivintClient {
           const d = objectAt(devices, k)
           if (!d || optBoolean(d, 'cpri', false) || !isCamera(d)) continue
           const name = optString(d, 'n', '').trim()
+          const id = optString(d, '_id', String(k))
           if (name) {
             names.set(name.toLowerCase(), name); arms.set(name.toLowerCase(), armValue)
-            batch.cameraArms.set(`${panelId}:${optString(d, '_id', String(k))}`, armValue)
+            byId.set(id, { name, arm: armValue, id })
+            idByName.set(name.toLowerCase(), id)
+            batch.cameraArms.set(`${panelId}:${id}`, armValue)
           }
         }
       }
@@ -701,15 +711,20 @@ export class VivintClient {
         if (eventKind === null) { batch.stats.unrecognized(event, time); continue }
         batch.stats.recognize(eventKind, time)
         batch.stats.recordingFields.inspect(event, eventKind)
+        const pnlctx = optObject(event, 'pnlctx')
+        const rawDid = optString(event, 'did', '') || (pnlctx ? optString(pnlctx, 'did', '') : '')
+        const matchedById = rawDid ? byId.get(rawDid) : undefined
         const device = eventDevice(event).toLowerCase()
-        const name = names.get(device)
+        const name = matchedById?.name ?? names.get(device)
         if (name === undefined) { batch.stats.unmatched++; continue }
+        const resolvedDid = (matchedById?.id ?? rawDid) || idByName.get(device) || ''
+        const arm = matchedById?.arm ?? arms.get(device) ?? 'Unknown'
         const now = Date.now()
         if (time > now + 5000) { batch.stats.future++; continue }
         if (now - time > 300000) { batch.stats.tooOld++; continue }
         batch.events.push({
-          key: `${panelId}:${time}:${device}:${eventKind}`, camera: name, kind: eventKind, arm: arms.get(device) ?? 'Unknown', time,
-          history: historyEntry(eventKind, name, time, panelId, optString(event, 'did', ''), event, false)
+          key: `${panelId}:${time}:${resolvedDid || device}:${eventKind}`, camera: name, kind: eventKind, arm, time,
+          history: historyEntry(eventKind, name, time, panelId, resolvedDid, event, false)
         })
       }
     }

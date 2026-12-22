@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { markIcon } from '../icons'
 import { Icon, renderIcon } from './Icon'
 
@@ -73,14 +73,16 @@ export function Progress(): React.JSX.Element { return <div className="progress"
 export function Spinner(): React.JSX.Element { return <div className="spinner" /> }
 
 export function Dialog(props: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode; wide?: boolean }): React.JSX.Element {
+  const onCloseRef = useRef(props.onClose)
+  onCloseRef.current = props.onClose
   useEffect(() => {
-    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); props.onClose() } }
+    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); onCloseRef.current() } }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
-  }, [props])
+  }, [])
   return (
     <div className="backdrop" onMouseDown={e => { if (e.target === e.currentTarget) props.onClose() }}>
-      <div className="dialog glass" role="dialog" aria-label={props.title} style={props.wide ? { width: 'min(860px, 94vw)' } : undefined}>
+      <div className="dialog glass" role="dialog" aria-modal="true" aria-label={props.title} style={props.wide ? { width: 'min(860px, 94vw)' } : undefined}>
         <h4>{props.title}</h4>
         <div className="body">{props.children}</div>
         <div className="actions">{props.actions ?? <Button onClick={props.onClose} autoFocus>Close</Button>}</div>
@@ -104,8 +106,8 @@ export function ChoiceDialog(props: { title: string; options: string[]; details?
   return (
     <Dialog title={props.title} onClose={props.onClose} actions={<Button onClick={props.onClose}>Cancel</Button>}>
       {props.options.map((option, i) => (
-        <div key={option} tabIndex={0} role="radio" aria-checked={option === props.selected} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
-          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') props.onChoose(option, i) }}>
+        <div key={`${option}-${i}`} tabIndex={0} role="radio" aria-checked={option === props.selected} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onChoose(option, i) } }}>
           <span className="choice-mark" aria-hidden="true" />
           <span className="choice-text">
             <span className="choice-label">{option}</span>
@@ -119,10 +121,13 @@ export function ChoiceDialog(props: { title: string; options: string[]; details?
 
 export function MultiChoiceDialog(props: { title: string; options: string[]; checked: boolean[]; onSave: (checked: boolean[]) => void; onClose: () => void }): React.JSX.Element {
   const [checked, setChecked] = useState(props.checked)
+  const toggleAt = (i: number): void => setChecked(c => c.map((v, j) => (j === i ? !v : v)))
   return (
     <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose}>Cancel</Button><Button primary onClick={() => props.onSave(checked)}>Save</Button></>}>
       {props.options.map((option, i) => (
-        <div key={option + i} tabIndex={0} className={`choice${checked[i] ? ' selected' : ''}`} onClick={() => setChecked(c => c.map((v, j) => (j === i ? !v : v)))}>
+        <div key={`${option}-${i}`} tabIndex={0} role="checkbox" aria-checked={checked[i]} className={`choice${checked[i] ? ' selected' : ''}`}
+          onClick={() => toggleAt(i)}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAt(i) } }}>
           <span className={`multi-check${checked[i] ? ' on' : ''}`} aria-hidden="true">{checked[i] && <Icon name="check" size={13} strokeWidth={2.2} />}</span>{option}
         </div>
       ))}
@@ -150,18 +155,25 @@ export function ConfirmDialog(props: { title: string; message: string; confirm: 
 }
 
 /** Six-digit (or verification-code) entry with an on-screen keypad and keyboard digits. */
-export function Keypad(props: { value: string; max: number; onChange: (value: string) => void; disabled?: boolean; label: string }): React.JSX.Element {
-  const { value, max, onChange, disabled } = props
+export function Keypad(props: { value: string; max: number; onChange: (value: string) => void; onSubmit?: () => void; disabled?: boolean; label: string }): React.JSX.Element {
+  const { value, max, onChange, onSubmit, disabled } = props
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
-      if (disabled || (e.target instanceof HTMLInputElement)) return
+      if (disabled || e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof HTMLInputElement)) return
       if (/^[0-9]$/.test(e.key)) { if (value.length < max) onChange(value + e.key); e.preventDefault() }
       else if (e.key === 'Backspace') { onChange(value.slice(0, -1)); e.preventDefault() }
       else if (e.key === 'Delete') onChange('')
+      else if (e.key === 'Enter' && onSubmit && value.length === max) {
+        const target = e.target as HTMLElement | null
+        // Let explicitly focused buttons (e.g. Cancel, Back, Reset) handle their own Enter click.
+        if (target?.tagName === 'BUTTON' && !target.closest('.keypad')) return
+        e.preventDefault()
+        onSubmit()
+      }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [value, max, onChange, disabled])
+  }, [value, max, onChange, onSubmit, disabled])
   const press = (k: string): void => {
     if (disabled) return
     if (k === 'Clear') onChange('')

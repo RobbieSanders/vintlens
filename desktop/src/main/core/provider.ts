@@ -49,6 +49,7 @@ export interface History {
   historyId: string
   sourceId?: string
   sourceName?: string
+  providerId?: string
   cameraKey?: string
   playable?: boolean
   hasThumbnail?: boolean

@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { UpdateStatus } from './api'
-import type { CameraView, EntryResult, HistoryView, OverviewView, PrefScope, PrefValue, PrefsSnapshot, SourceSummary } from '../../shared/types'
+import type { CameraView, EntryResult, HistoryView, InstalledPluginInfo, OverviewView, PrefScope, PrefValue, PrefsSnapshot, SourceSummary } from '../../shared/types'
 
 export type Screen =
   | { name: 'blank' }
@@ -21,6 +21,16 @@ export type Screen =
   | { name: 'changePin'; old: string | null; next: string | null; message: string }
   | { name: 'renew'; instanceId: string; label: string; step: 'login' | 'mfa'; message: string; returnTo: 'grid' | 'settings' }
   | { name: 'setup'; returnTo: 'settings' | 'grid' }
+
+export interface SettingsIntent {
+  /** Show the centered first-run wizard instead of the full Settings sidebar. */
+  focused?: boolean
+  /** Jump straight into this freshly installed plugin's sign-in form. */
+  plugin?: InstalledPluginInfo
+  plugins?: InstalledPluginInfo[]
+  banner?: string
+}
+export interface SourcesStart { plugin: InstalledPluginInfo; plugins: InstalledPluginInfo[]; banner?: string; nonce: number }
 
 export interface AppContext {
   screen: Screen
@@ -49,7 +59,14 @@ export interface AppContext {
   setGridPage(page: number): void
   selected: string
   setSelected(key: string): void
-  openSettings(category?: string, tab?: string): void
+  /** Opens Settings (asking for the settings PIN first when needed). `intent` can request the focused first-run layout. */
+  openSettings(category?: string, tab?: string, intent?: SettingsIntent): void
+  /** True while Settings shows only the centered Add-a-camera wizard (first run), without the category sidebar. */
+  settingsFocused: boolean
+  setSettingsFocused(on: boolean): void
+  /** A one-shot request for Camera sources to open the Add Camera flow at a specific plugin's sign-in. */
+  sourcesStart: SourcesStart | null
+  consumeSourcesStart(): void
   settingsCategory: string
   setSettingsCategory(category: string): void
   settingsTab: string
@@ -74,6 +91,9 @@ export interface AppContext {
   /** Camera Patrol pause state, shared by the dashboard and the header's Quick controls. */
   patrolPaused: boolean
   setPatrolPaused(paused: boolean | ((prev: boolean) => boolean)): void
+  /** Dashboard source-group filter (`providerId:instanceId` or a bare `instanceId`), or null for every camera. */
+  sourceFilter: string | null
+  setSourceFilter(key: string | null): void
 }
 
 export const Ctx = createContext<AppContext | null>(null)
@@ -96,6 +116,25 @@ export function orderCameras(all: CameraView[], layout: Record<string, PrefValue
 /** True when cameras come from more than one source, so source badges add useful context. */
 export function hasMultipleSources(app: Pick<AppContext, 'allCameras' | 'sources'>): boolean {
   return app.sources.length > 1 || new Set(app.allCameras.map(c => c.sourceId)).size > 1
+}
+
+/** The instance portion of a source id (`providerId:instanceId` → `instanceId`; bare ids are returned unchanged). */
+export const sourceInstance = (id: string): string => id.slice(id.indexOf(':') + 1)
+
+/** True when a camera belongs to a source-group key (full `providerId:instanceId` or bare `instanceId`). */
+export function cameraInSource(camera: CameraView, key: string): boolean {
+  return camera.sourceId === key || sourceInstance(key) === camera.sourceId || sourceInstance(camera.sourceId) === sourceInstance(key)
+}
+
+/** Dashboard cameras after the shared source-group filter is applied. */
+export function filteredCameras(cameras: CameraView[], key: string | null): CameraView[] {
+  return key ? cameras.filter(c => cameraInSource(c, key)) : cameras
+}
+
+/** Human label for a source-group key (saved source label, then a camera's reported source name). */
+export function sourceFilterLabel(app: Pick<AppContext, 'sources' | 'allCameras'>, key: string): string {
+  const s = app.sources.find(x => `${x.providerId}:${x.instanceId}` === key || x.instanceId === key || x.instanceId === sourceInstance(key))
+  return s?.label || app.allCameras.find(c => cameraInSource(c, key))?.sourceName || 'Camera source'
 }
 
 /** Resolves a history event to its camera (namespaced key first, legacy panel:device fallback). */

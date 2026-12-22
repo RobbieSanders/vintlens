@@ -1,6 +1,7 @@
 // Port of LocalMotionMonitor: opt-in local motion / AI person detection for one selected
 // camera, with Live (fresh frames) and Buffered (completed segments) engines.
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { cpus, freemem, totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { AlertPreferences } from '../alertPrefs'
@@ -9,7 +10,7 @@ import { selectFfmpegStream, type Alert, type Camera, type Stream } from '../cor
 import * as SecurityPolicy from '../core/securityPolicy'
 import type { AiHardwareProfile, CameraAiStatus } from '../../shared/types'
 import { FfmpegProcess, hdStatus, needsConversion, rtspInput, setHdStatus } from '../media/ffmpeg'
-import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, deleteTree, type LiveFrame, type LiveFrames } from '../media/timeShift'
+import { FRAME_HEIGHT, FRAME_WIDTH, TimeShiftRecorder, type LiveFrame, type LiveFrames } from '../media/timeShift'
 import type { Store } from '../store'
 import type { SessionVault } from '../vault'
 import { LocalEventPreview } from './localPreview'
@@ -57,8 +58,11 @@ export class LocalMotionMonitor {
   private readonly tracking = new Tracker()
   private readonly scene = new SceneBackground()
   private previousAiConfig = ''
-  private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private systemLowMemory = false
+  private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private liveRecordFailedAt = 0; private systemLowMemory = false
   private accurateSlowFallback = false; private slowAccurateCount = 0
+  private generation = 0
+  private aiCrashCount = 0
+  private sessionAiFallback = false
   private memoryCheckedAt = 0; private statsAt = 0; private staleFrames = 0; private lastCpuAt = 0; private lastCpu = 0; private lastReceived = 0; private recordHealthAt = 0
   private sampleInterval = 900
   private availableMiB = 0
@@ -219,7 +223,7 @@ export class LocalMotionMonitor {
     try {
       if (isFresh) {
         this.d.set('liveClipStage55', 'Preparing completed footage')
-        result = LocalEventPreview.capture(this.ctx.cacheRoot, pending.key, pending.session, pending.pixels, pending.boxes, latest, this.recorder!.playlist(), true, 1800, this.options.localClipSeconds())
+        result = LocalEventPreview.capture(this.ctx.cacheRoot, pending.key, pending.session, pending.pixels, pending.boxes, latest, this.recorder!.playlist(), true, 1800, this.options.localClipSeconds(), this.recorder!.manifestText())
       } else {
         const reason = !recordingOk ? 'Recording unavailable' : latest === null ? 'No completed recording segment' : 'No completed segment covering detection'
         result = LocalEventPreview.snapshot(pending.key, pending.session, pending.pixels, pending.boxes, reason + ' · Snapshot shown')
@@ -250,13 +254,16 @@ export class LocalMotionMonitor {
 
   async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number, targetKey?: string): Promise<Alert | null> {
     this.clearEventPreview(); this.clearPendingLiveClip()
+    const gen = this.generation
     const now = performance.now()
     const marker = this.ctx.vault.sessionMarker(), key = targetKey ?? this.options.localMotionCamera(marker)
     this.currentKey = key
     if (!test) clearTestSample()
     if (!key) { this.pause('Off · No camera selected'); return null }
     if (blocked) { this.pause('Paused · ' + blocked); return null }
-    const mode = this.options.localDetectionModeFor(key), personMode = mode === 'AI person'
+    const rawMode = this.options.localDetectionModeFor(key)
+    const personMode = rawMode === 'AI person' && !this.sessionAiFallback
+    const mode = personMode ? 'AI person' : 'Basic motion'
     const identity = marker + ':' + key
     let quality = personMode && this.options.camText('aiQuality', key, 'SD') === 'HD' ? 'HD' : 'SD'
     const night = this.options.camBool('aiNight', key, false), zone = this.options.cameraZone(key)
@@ -309,7 +316,7 @@ export class LocalMotionMonitor {
       this.memoryProfile(now)
       if (this.systemLowMemory) { this.pause('Paused · Windows reports low available memory'); return null }
     }
-    if (personMode && !this.ai) {
+    if (personMode && (!this.ai || !this.ai.isAlive())) {
       try {
         this.ai = this.ctx.acquireAi ? this.ctx.acquireAi() : new PersonDetector()
         this.d.set('personRuntimeStatus', 'Isolated Local AI engine connected; awaiting inference')
@@ -319,6 +326,7 @@ export class LocalMotionMonitor {
       if (now < this.retryAt) { this.report(`Retrying camera in ${Math.ceil((this.retryAt - now) / 1000)}s`); return null }
       try {
         const inventory = this.ctx.listCameras ? await this.ctx.listCameras() : []
+        if (gen !== this.generation) return null
         this.camera = inventory.find(c => c.key === key) ?? null
         if (!this.camera || !this.current(marker, key)) { this.pause('Selected camera unavailable or session changed'); this.retryAt = now + 15000; return null }
         if (!this.camera.capabilities.localAiSupported) { this.pause('Camera does not support 24/7 local AI'); return null }
@@ -328,6 +336,7 @@ export class LocalMotionMonitor {
         this.activeStream = stream
         this.d.set('aiSource52', stream.label + (this.hdFallback ? ' (HD recovery)' : quality === 'HD' && !stream.label.startsWith('HD') ? ' (HD unavailable)' : ''))
         this.session = marker
+        if (this.liveRecordFailed && now - this.liveRecordFailedAt > 300000) this.liveRecordFailed = false
         if (usingLive) {
           this.liveGuard = this.ctx.onLiveGuard ? this.ctx.onLiveGuard(true) : (this.d.set('liveActive54', true), this.d.commit())
           if (!this.liveGuard) throw new Error('Cannot save live recovery state')
@@ -376,6 +385,7 @@ export class LocalMotionMonitor {
         this.recordBufferStatus(healthy)
         if (!healthy) {
           this.liveRecordFailed = true
+          this.liveRecordFailedAt = now
           this.error('Live recording unavailable · ' + this.recorder.failureReason())
           this.pause('Recovering live detection without video recording')
           this.retryAt = now + 1000
@@ -455,8 +465,9 @@ export class LocalMotionMonitor {
         if (personMode) {
           const inferenceStart = performance.now()
           if (!usingLive && this.lastInferenceAt !== 0 && inferenceStart - this.lastInferenceAt < 500) continue
+          const preparedScene = this.scene.prepareFrame(frame, WIDTH, HEIGHT)
           // Motion-first AI pre-gate: skip YOLOX inference on dead-still rooms when nobody is present.
-          if (ignoreStatic && !test && !this.presence.isPresent() && this.tracking.streak() === 0 && !this.scene.checkActivity(frame, WIDTH, HEIGHT)) {
+          if (ignoreStatic && !test && !this.presence.isPresent() && this.tracking.streak() === 0 && !this.scene.checkActivity(frame, WIDTH, HEIGHT, preparedScene)) {
             this.d.setMany({ aiValidation52: 'Scene still · AI sleeping (CPU/GPU saved)', aiConfirm52: 0 })
             display = frame
             continue
@@ -464,9 +475,10 @@ export class LocalMotionMonitor {
           this.lastInferenceAt = inferenceStart
           const ai = this.ai
           if (!ai) return null
-          const roi = this.scene.motionRegion(frame, WIDTH, HEIGHT)
+          const roi = this.scene.motionRegion(frame, WIDTH, HEIGHT, preparedScene)
           const rawResult = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, useGpu, aiTier, roi)
-          if (!this.recorder) return null
+          if (gen !== this.generation || !this.recorder) return null
+          this.aiCrashCount = 0
           if (modelMode === 'Auto' && aiTier === 'accurate') {
             if (rawResult.elapsedMs > 1100) {
               this.slowAccurateCount++
@@ -476,7 +488,7 @@ export class LocalMotionMonitor {
             }
           }
           const rawCandidates: Box[] = rawResult.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
-          const bg = ignoreStatic ? this.scene.evaluate(frame, WIDTH, HEIGHT, rawCandidates, this.presence.isPresent()) : null
+          const bg = ignoreStatic ? this.scene.evaluate(frame, WIDTH, HEIGHT, rawCandidates, this.presence.isPresent(), preparedScene) : null
           const candidates = bg ? bg.active : rawCandidates
           const staticRejected = bg ? bg.staticRejected : 0
           const activeBoxes = bg ? bg.keptIndices.map(i => rawResult.boxes[i]) : rawResult.boxes
@@ -575,7 +587,7 @@ export class LocalMotionMonitor {
             this.pendingClipWall = eventWall
             if (video) this.d.setMany({ liveClipStage55: 'Awaiting popup handoff', liveClipWait55: 0, liveClipPrepare55: 0, liveClipBytes55: 0, liveClipDuration55: 0, liveClipSegments55: 0, liveClipFirstFrame55: 0 })
           }
-        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), wantClip, 400, clipSec)
+        } else this.eventPreview = LocalEventPreview.capture(this.ctx.cacheRoot, event.key, marker, triggerFrame, boxes, latest, this.recorder.playlist(), wantClip, 400, clipSec, this.recorder.manifestText())
       } catch { /* preview is optional */ }
     }
     this.lastAlert = now
@@ -586,19 +598,25 @@ export class LocalMotionMonitor {
   private fallbackAi(e: unknown): void {
     let detail = e instanceof Error && e.message ? e.message : (e as Error)?.name ?? 'Error'
     if (detail.length > 200) detail = detail.substring(0, 200)
-    this.d.setMany({ personRuntimeStatus: `AI unavailable: ${detail} · Basic motion restored`, personCount: 0, personInferenceMs: 0 })
-    if (this.currentKey && this.options.localDetectionModeFor(this.currentKey) === 'AI person') {
-      if (this.options.prefs.has('localDetectionMode:' + this.currentKey)) this.options.setText('localDetectionMode:' + this.currentKey, 'Basic motion')
-      else this.options.setText('localDetectionMode', 'Basic motion')
-    } else if (this.options.localDetectionMode() === 'AI person') {
-      this.options.setText('localDetectionMode', 'Basic motion')
+    this.aiCrashCount++
+    // Allow up to 3 automatic AI worker restarts before falling back to Basic motion for this session
+    // (never permanently overwrite the user's saved localDetectionMode preference on a transient crash).
+    if (this.aiCrashCount < 3 && !detail.includes('not installed')) {
+      this.d.setMany({ personRuntimeStatus: `AI restarting (${this.aiCrashCount}/3): ${detail}`, personCount: 0, personInferenceMs: 0 })
+      this.error(`AI restarting (${this.aiCrashCount}/3) · ${detail}`)
+      this.pause(`AI restarting (${this.aiCrashCount}/3)`)
+      this.retryAt = performance.now() + 2500 * this.aiCrashCount
+      return
     }
+    this.sessionAiFallback = true
+    this.d.setMany({ personRuntimeStatus: `AI unavailable this session: ${detail} · Basic motion active`, personCount: 0, personInferenceMs: 0 })
     this.error('AI unavailable · ' + detail)
-    this.decision('AI failed · Basic motion restored')
-    this.pause('AI failed · Basic motion restored')
+    this.decision('AI failed · Basic motion active for this session')
+    this.pause('AI failed · Basic motion active')
   }
 
   pause(reason: string, silent = false): void {
+    this.generation++
     this.clearPendingLiveClip()
     if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     this.lastInferenceAt = 0
@@ -632,12 +650,12 @@ async function sampleSegment(segment: string): Promise<Uint8Array[]> {
     temp = mkdtempSync(join(dir, '..', 'decode-'))
     const combined = join(temp, 'sample.mp4')
     writeFileSync(combined, Buffer.concat([readFileSync(join(dir, 'init.mp4')), readFileSync(segment)]))
-    const process = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', combined, '-vf', `fps=1,scale=${WIDTH}:${HEIGHT}:flags=bicubic`,
+    const process = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', combined, '-vf', `fps=1,scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
       '-frames:v', '3', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { stdout: true })
     const chunks: Buffer[] = []
     process.child.stdout?.on('data', (c: Buffer) => chunks.push(c))
     await new Promise<void>(resolve => {
-      const timer = setTimeout(() => { process.kill(); resolve() }, 4000)
+      const timer = setTimeout(() => process.kill(), 4000)
       process.onExit(() => { clearTimeout(timer); resolve() })
     })
     const data = Buffer.concat(chunks), size = WIDTH * HEIGHT * 3, frames: Uint8Array[] = []
@@ -646,14 +664,14 @@ async function sampleSegment(segment: string): Promise<Uint8Array[]> {
   } catch {
     return []
   } finally {
-    if (temp) deleteTree(temp)
+    if (temp) void rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
   }
 }
 
-/** Grabs a single 640x360 RGB frame from a camera stream for the zone-drawing editor. */
+/** Grabs a single 640x360 RGB frame (aspect-ratio preserved with padding, matching AI inference) for the zone-drawing editor. */
 export async function grabCameraFrame(stream: Stream): Promise<Uint8Array | null> {
   const args = [...rtspInput(stream, { lowLatency: true, hardware: true }), '-map', '0:v:0', '-an', '-frames:v', '1',
-    '-vf', `scale=${WIDTH}:${HEIGHT}:flags=bilinear`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
+    '-vf', `scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
   const proc = new FfmpegProcess(args, { stdout: true })
   const chunks: Buffer[] = []
   const needed = WIDTH * HEIGHT * 3

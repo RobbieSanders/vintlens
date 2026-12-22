@@ -15,7 +15,81 @@ export interface LiveOptions {
   deepProbe?: boolean
   /** Decode in FFmpeg and send raw pictures (TV-style fallback). */
   decode?: boolean
+  /** Max pixel width when `decode` is enabled (defaults to 1920; dashboard tiles use 960). */
+  maxWidth?: number
+  /** Optional FPS cap when `decode` is enabled (0 or omitted = passthrough; dashboard tiles use 15). */
+  maxFps?: number
   hardware: boolean
+}
+
+/** O(1) push / O(n) single-copy chunk queue — avoids O(n²) Buffer.concat churn on multi-MB frames. */
+export class ChunkQueue {
+  private chunks: Buffer[] = []
+  length = 0
+
+  push(chunk: Buffer): void {
+    if (!chunk.length) return
+    this.chunks.push(chunk)
+    this.length += chunk.length
+  }
+
+  peekUInt32BE(): number {
+    if (this.length < 4) return 0
+    if (this.chunks[0].length >= 4) return this.chunks[0].readUInt32BE(0)
+    const tmp = Buffer.allocUnsafe(4)
+    let filled = 0
+    for (const c of this.chunks) {
+      const n = Math.min(c.length, 4 - filled)
+      c.copy(tmp, filled, 0, n)
+      filled += n
+      if (filled === 4) break
+    }
+    return tmp.readUInt32BE(0)
+  }
+
+  indexOfNewline(maxScan = 256): number {
+    let seen = 0
+    for (const c of this.chunks) {
+      const limit = Math.min(c.length, maxScan - seen)
+      const idx = c.subarray(0, limit).indexOf(0x0a)
+      if (idx >= 0) return seen + idx
+      seen += limit
+      if (seen >= maxScan) break
+    }
+    return -1
+  }
+
+  take(n: number): Buffer {
+    if (n <= 0) return Buffer.alloc(0)
+    if (this.chunks.length && this.chunks[0].length >= n) {
+      const first = this.chunks[0]
+      this.length -= n
+      if (first.length === n) {
+        this.chunks.shift()
+        return first
+      }
+      const out = Buffer.from(first.subarray(0, n))
+      this.chunks[0] = first.subarray(n)
+      return out
+    }
+    const out = Buffer.allocUnsafe(n)
+    let filled = 0
+    while (filled < n) {
+      const first = this.chunks[0]
+      const need = n - filled
+      if (first.length <= need) {
+        first.copy(out, filled)
+        filled += first.length
+        this.chunks.shift()
+      } else {
+        first.copy(out, filled, 0, need)
+        filled += need
+        this.chunks[0] = first.subarray(need)
+      }
+    }
+    this.length -= n
+    return out
+  }
 }
 
 const LINGER_MS = 10000
@@ -24,7 +98,7 @@ const LINGER_MS = 10000
 // The starting budget fits a 4-camera dashboard plus one HD camera page; it is lowered
 // automatically when a camera refuses a session (RTSP 453/503) through the relay.
 const DEFAULT_PER_HOST = 5
-const MIN_PER_HOST = 2
+const MIN_PER_HOST = 1
 // The "keep connected" camera is refreshed by the main window every few seconds while it is
 // visible and unlocked; without refreshes it closes after this long.
 const KEEP_MS = 20000
@@ -46,7 +120,7 @@ interface Consumer {
 interface Source {
   key: string
   process: FfmpegProcess
-  pending: Buffer
+  queue: ChunkQueue
   init: Buffer[]
   initDone: boolean
   moof: Buffer | null
@@ -124,7 +198,8 @@ export class LiveStreamHub {
   private consumers = new Map<string, Consumer>()
 
   private sourceKey(stream: Stream, options: LiveOptions): string {
-    return [stream.address, stream.username, options.audio, options.transcode, !!options.decode].join('|')
+    const rawPart = options.decode ? `|w${options.maxWidth || 1920}|f${options.maxFps || 0}` : ''
+    return [stream.address, stream.username, options.audio, options.transcode, !!options.decode].join('|') + rawPart
   }
 
   private limits = new Map<string, number>()
@@ -229,11 +304,16 @@ export class LiveStreamHub {
     if (options.decode) {
       // TV-style playback (what VLC does): FFmpeg decodes the camera video itself, which works
       // for streams Chromium's player cannot start (no keyframes, unusual formats). Pictures go
-      // to the window as raw YUV frames (YUV4MPEG), capped at 1920 px wide. No audio.
-      args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.hardware }), '-map', '0:v:0', '-an',
-        '-vf', "scale='min(1920,iw)':-2:flags=fast_bilinear", '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-f', 'yuv4mpegpipe', 'pipe:1']
+      // to the window as raw YUV frames (YUV4MPEG). Grid tiles scale down & cap FPS to save CPU/RAM.
+      const maxW = options.maxWidth && options.maxWidth > 0 ? Math.round(options.maxWidth) : 1920
+      const maxFps = options.maxFps && options.maxFps > 0 ? Math.round(options.maxFps) : 0
+      const vf = maxFps > 0
+        ? `fps=${maxFps},scale='min(${maxW},iw)':-2:flags=fast_bilinear`
+        : `scale='min(${maxW},iw)':-2:flags=fast_bilinear`
+      args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.hardware, realtime: true }), '-map', '0:v:0', '-an',
+        '-vf', vf, '-pix_fmt', 'yuv420p', '-fps_mode', maxFps > 0 ? 'cfr' : 'passthrough', '-f', 'yuv4mpegpipe', 'pipe:1']
     } else {
-      args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.transcode && options.hardware }), '-map', '0:v:0']
+      args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.transcode && options.hardware, realtime: true }), '-map', '0:v:0']
       if (options.transcode) args.push(...videoEncoderArgs('live'))
       else args.push('-c:v', 'copy')
       if (options.audio) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k')
@@ -241,7 +321,7 @@ export class LiveStreamHub {
       args.push('-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', '-flush_packets', '1', 'pipe:1')
     }
     const source: Source = {
-      key, process: new FfmpegProcess(args, { stdout: true }), pending: Buffer.alloc(0), init: [], initDone: false, moof: null,
+      key, process: new FfmpegProcess(args, { stdout: true }), queue: new ChunkQueue(), init: [], initDone: false, moof: null,
       gop: [], gopBytes: 0, gopValid: false, consumers: new Set(), linger: null, exited: false,
       host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0, stopping: false,
       raw: !!options.decode, frameBytes: 0
@@ -269,21 +349,20 @@ export class LiveStreamHub {
 
   /** Splits FFmpeg output into top-level boxes; caches init and the current GOP; fans out. */
   private ingest(source: Source, chunk: Buffer): void {
-    let buffer = source.pending.length ? Buffer.concat([source.pending, chunk]) : chunk
-    let offset = 0
-    while (buffer.length - offset >= 8) {
-      const size = buffer.readUInt32BE(offset)
+    const q = source.queue
+    q.push(chunk)
+    while (q.length >= 8) {
+      const size = q.peekUInt32BE()
       if (size < 8) { source.process.kill(); return }
-      if (buffer.length - offset < size) break
-      const box = buffer.subarray(offset, offset + size)
-      offset += size
+      if (q.length < size) break
+      const box = q.take(size)
       const type = box.toString('latin1', 4, 8)
       if (!source.initDone && (type === 'ftyp' || type === 'moov')) {
-        source.init.push(Buffer.from(box))
+        source.init.push(box)
         if (type === 'moov') { source.initDone = true; source.initAt = Date.now() }
         this.broadcast(source, box)
       } else if (type === 'moof') {
-        source.moof = Buffer.from(box)
+        source.moof = box
       } else if (type === 'mdat' && source.moof) {
         const fragment = Buffer.concat([source.moof, box])
         if (!source.videoAt) source.videoAt = Date.now()
@@ -297,7 +376,6 @@ export class LiveStreamHub {
         this.broadcast(source, fragment)
       } else this.broadcast(source, box)
     }
-    source.pending = offset < buffer.length ? Buffer.from(buffer.subarray(offset)) : Buffer.alloc(0)
   }
 
   /**
@@ -305,44 +383,45 @@ export class LiveStreamHub {
    * per picture. The header and the latest picture are cached so new viewers see it at once.
    */
   private ingestRaw(source: Source, chunk: Buffer): void {
-    let buffer = source.pending.length ? Buffer.concat([source.pending, chunk]) : chunk
-    let offset = 0
+    const q = source.queue
+    q.push(chunk)
     if (!source.initDone) {
-      const end = buffer.indexOf(0x0a)
-      if (end < 0) { source.pending = Buffer.from(buffer); return }
-      const header = buffer.toString('latin1', 0, end)
+      const end = q.indexOfNewline(256)
+      if (end < 0) { if (q.length > 256) source.process.kill(); return }
+      const headerBuf = q.take(end + 1)
+      const header = headerBuf.toString('latin1', 0, end)
       const w = Number(/ W(\d+)/.exec(header)?.[1]), h = Number(/ H(\d+)/.exec(header)?.[1])
       if (!w || !h) { source.process.kill(); return }
       source.frameBytes = w * h + 2 * (Math.ceil(w / 2) * Math.ceil(h / 2))
-      source.init = [Buffer.from(buffer.subarray(0, end + 1))]
+      source.init = [headerBuf]
       source.initDone = true; source.initAt = Date.now()
-      this.broadcast(source, source.init[0])
-      offset = end + 1
+      this.broadcast(source, headerBuf)
     }
     while (true) {
-      const lineEnd = buffer.indexOf(0x0a, offset)
-      if (lineEnd < 0 || buffer.length - (lineEnd + 1) < source.frameBytes) break
-      const frame = buffer.subarray(offset, lineEnd + 1 + source.frameBytes)
-      offset = lineEnd + 1 + source.frameBytes
+      const lineEnd = q.indexOfNewline(256)
+      if (lineEnd < 0) { if (q.length > 256) source.process.kill(); break }
+      const frameLen = lineEnd + 1 + source.frameBytes
+      if (q.length < frameLen) break
+      const frame = q.take(frameLen)
       if (!source.videoAt) source.videoAt = Date.now()
-      const copy = Buffer.from(frame)
-      source.gop = [copy]; source.gopBytes = copy.length
-      this.broadcast(source, copy)
+      source.gop = [frame]; source.gopBytes = frame.length
+      this.broadcast(source, frame)
     }
-    source.pending = offset < buffer.length ? Buffer.from(buffer.subarray(offset)) : Buffer.alloc(0)
   }
 
   private broadcast(source: Source, data: Buffer): void {
-    for (const consumer of source.consumers) this.push(consumer, data)
+    for (const consumer of source.consumers) {
+      if (consumer.claimed) this.push(consumer, data)
+    }
   }
 
-  private push(consumer: Consumer, data: Buffer): void {
+  private push(consumer: Consumer, data: Buffer, initial = false): void {
     const controller = consumer.controller
     if (!controller || consumer.closed) return
     // Raw pictures: a viewer that falls behind skips pictures instead (always shows the latest).
-    if (consumer.source.raw && consumer.source.initDone && data !== consumer.source.init[0] && (controller.desiredSize ?? 0) < -2 * consumer.source.frameBytes) return
+    if (!initial && consumer.source.raw && consumer.source.initDone && data !== consumer.source.init[0] && (controller.desiredSize ?? 0) < -2 * consumer.source.frameBytes) return
     // A viewer that cannot keep up is disconnected rather than slowing the shared camera feed.
-    if ((controller.desiredSize ?? 0) < -MAX_CONSUMER_BACKLOG) { this.close(consumer.id); return }
+    if (!initial && (controller.desiredSize ?? 0) < -MAX_CONSUMER_BACKLOG) { this.close(consumer.id); return }
     try { controller.enqueue(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) } catch { this.close(consumer.id) }
   }
 
@@ -362,11 +441,6 @@ export class LiveStreamHub {
     consumer.body = new ReadableStream<Uint8Array>({
       start: controller => {
         consumer.controller = controller
-        // Late joiners start from the cached init segment and the latest keyframe group.
-        if (source!.initDone) {
-          for (const box of source!.init) this.push(consumer, box)
-          for (const fragment of source!.gop) this.push(consumer, fragment)
-        } else for (const box of source!.init) this.push(consumer, box)
       },
       cancel: () => { this.close(id) }
     }, new ByteLengthQueuingStrategy({ highWaterMark: 4 * 1024 * 1024 }))
@@ -387,7 +461,8 @@ export class LiveStreamHub {
       if (keep) existing.keepUntil = Date.now() + KEEP_MS
       if (!existing.consumers.size && existing.linger) {
         clearTimeout(existing.linger)
-        existing.linger = setTimeout(() => { existing.linger = null; if (!existing.consumers.size) this.stopSource(existing) }, keep ? KEEP_MS : LINGER_MS)
+        const delay = Math.max(keep ? KEEP_MS : LINGER_MS, existing.keepUntil - Date.now())
+        existing.linger = setTimeout(() => { existing.linger = null; if (!existing.consumers.size) this.stopSource(existing) }, delay)
       }
       return
     }
@@ -408,6 +483,14 @@ export class LiveStreamHub {
     if (!consumer || consumer.claimed) return null
     consumer.claimed = true
     clearTimeout(consumer.idleTimer)
+    // Flush cached init + latest keyframe group on claim so large GOPs never trigger backlog disconnect before fetch().
+    const source = consumer.source
+    if (source.initDone) {
+      for (const box of source.init) this.push(consumer, box, true)
+      for (const fragment of source.gop) this.push(consumer, fragment, true)
+    } else {
+      for (const box of source.init) this.push(consumer, box, true)
+    }
     return consumer.body
   }
 

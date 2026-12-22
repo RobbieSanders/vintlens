@@ -1,5 +1,5 @@
 // Interactive draw/move/resize detection zone editor (Active zone / Masked zone) on a real camera frame.
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { api, message } from '../../api'
 import { Button, Dialog, Hint, Spinner } from '../../components/ui'
 import { getStill } from '../../media/LiveVideo'
@@ -26,6 +26,7 @@ const clip = (x: number): number => Math.max(0, Math.min(1, x))
 
 export function ZoneEditor(props: Props): React.JSX.Element {
   const [zone, setZone] = useState<CameraZone>(() => parseZone(props.initialRaw))
+  const [history, setHistory] = useState<CameraZone[]>([])
   const [frame, setFrame] = useState<{ width: number; height: number; pixels: Uint8Array } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -33,15 +34,32 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const bgCanvas = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<DragState | null>(null)
+  const grabGen = useRef(0)
+  const aliveRef = useRef(true)
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false } }, [])
+
+  const pushHistory = (snapshot: CameraZone): void => {
+    setHistory(h => [...h.slice(-24), { mode: snapshot.mode, rects: snapshot.rects.map(r => ({ ...r })) }])
+  }
+  const undo = (): void => {
+    setHistory(h => {
+      if (!h.length) return h
+      const prev = h[h.length - 1]
+      setZone(prev)
+      return h.slice(0, -1)
+    })
+  }
 
   const grab = useCallback(() => {
+    const gen = ++grabGen.current
     setLoading(true); setError('')
     api.grabMotionFrame(props.cameraKey)
       .then(result => {
+        if (!aliveRef.current || gen !== grabGen.current) return
         if (!result) setError('Could not capture a camera frame. You can still draw zones or try Refresh.')
         setFrame(result)
-      }, e => setError(message(e)))
-      .finally(() => setLoading(false))
+      }, e => { if (aliveRef.current && gen === grabGen.current) setError(message(e)) })
+      .finally(() => { if (aliveRef.current && gen === grabGen.current) setLoading(false) })
   }, [props.cameraKey])
 
   useEffect(() => { grab() }, [grab])
@@ -61,40 +79,54 @@ export function ZoneEditor(props: Props): React.JSX.Element {
       return
     }
     if (cachedStill) {
+      let cancelled = false
       const img = new Image()
       img.onload = () => {
-        if (!bgCanvas.current) return
+        if (cancelled || !bgCanvas.current) return
         bgCanvas.current.width = 640; bgCanvas.current.height = 360
-        bgCanvas.current.getContext('2d')?.drawImage(img, 0, 0, 640, 360)
+        const ctx = bgCanvas.current.getContext('2d')
+        if (!ctx) return
+        ctx.fillStyle = '#000'
+        ctx.fillRect(0, 0, 640, 360)
+        const iw = img.naturalWidth || 640
+        const ih = img.naturalHeight || 360
+        const scale = Math.min(640 / iw, 360 / ih)
+        const dw = Math.round(iw * scale), dh = Math.round(ih * scale)
+        ctx.drawImage(img, Math.round((640 - dw) / 2), Math.round((360 - dh) / 2), dw, dh)
       }
       img.src = cachedStill
+      return () => { cancelled = true }
     }
+    return undefined
   }, [frame, cachedStill])
 
-  const pointOf = (e: MouseEvent): { x: number; y: number } | null => {
+  const pointOf = (e: PointerEvent): { x: number; y: number } | null => {
     const r = stageRef.current?.getBoundingClientRect()
     if (!r || r.width <= 0 || r.height <= 0) return null
     return { x: clip((e.clientX - r.left) / r.width), y: clip((e.clientY - r.top) / r.height) }
   }
 
-  const startModify = (e: MouseEvent, index: number, kind: Handle): void => {
+  const startModify = (e: PointerEvent, index: number, kind: Handle): void => {
     e.stopPropagation()
     if (e.button !== 0) return
     const p = pointOf(e)
     const origin = zone.rects[index]
     if (!p || !origin) return
+    pushHistory(zone)
+    try { stageRef.current?.setPointerCapture(e.pointerId) } catch { /* ignore */ }
     dragRef.current = { kind, index, startX: p.x, startY: p.y, origin: { ...origin } }
   }
 
-  const onDown = (e: MouseEvent): void => {
+  const onDown = (e: PointerEvent): void => {
     if (e.button !== 0 || zone.mode === 'full' || zone.rects.length >= 6) return
     const p = pointOf(e)
     if (!p) return
+    try { stageRef.current?.setPointerCapture(e.pointerId) } catch { /* ignore */ }
     dragRef.current = { kind: 'draw', index: -1, startX: p.x, startY: p.y, origin: { left: p.x, top: p.y, right: p.x, bottom: p.y } }
     setDraft({ left: p.x, top: p.y, right: p.x, bottom: p.y })
   }
 
-  const onMove = (e: MouseEvent): void => {
+  const onMove = (e: PointerEvent): void => {
     const drag = dragRef.current
     if (!drag) return
     const p = pointOf(e)
@@ -118,10 +150,10 @@ export function ZoneEditor(props: Props): React.JSX.Element {
       const top = Math.max(0, Math.min(1 - h, o.top + dy))
       next = { left, top, right: left + w, bottom: top + h }
     } else {
-      if (drag.kind === 'nw' || drag.kind === 'sw') next.left = Math.min(o.right - 0.04, clip(o.left + dx))
-      if (drag.kind === 'ne' || drag.kind === 'se') next.right = Math.max(o.left + 0.04, clip(o.right + dx))
-      if (drag.kind === 'nw' || drag.kind === 'ne') next.top = Math.min(o.bottom - 0.04, clip(o.top + dy))
-      if (drag.kind === 'sw' || drag.kind === 'se') next.bottom = Math.max(o.top + 0.04, clip(o.bottom + dy))
+      if (drag.kind === 'nw' || drag.kind === 'sw') next.left = Math.min(o.right - 0.03, clip(o.left + dx))
+      if (drag.kind === 'ne' || drag.kind === 'se') next.right = Math.max(o.left + 0.03, clip(o.right + dx))
+      if (drag.kind === 'nw' || drag.kind === 'ne') next.top = Math.min(o.bottom - 0.03, clip(o.top + dy))
+      if (drag.kind === 'sw' || drag.kind === 'se') next.bottom = Math.max(o.top + 0.03, clip(o.bottom + dy))
     }
     const clean = normalizeRect(next)
     if (clean) {
@@ -129,19 +161,26 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     }
   }
 
-  const onUp = (): void => {
+  const onUp = (e: PointerEvent): void => {
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
+    try { if (stageRef.current?.hasPointerCapture(e.pointerId)) stageRef.current.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
     if (drag.kind === 'draw' && draft) {
       const clean = normalizeRect(draft)
-      if (clean) setZone(z => ({ ...z, rects: [...z.rects, clean].slice(0, 6) }))
+      if (clean) {
+        pushHistory(zone)
+        setZone(z => ({ ...z, rects: [...z.rects, clean].slice(0, 6) }))
+      }
     }
     setDraft(null)
   }
 
   const setMode = (mode: CameraZone['mode']): void => {
-    setZone(z => (mode === 'full' ? { mode: 'full', rects: [] } : { mode, rects: z.rects }))
+    if (mode === zone.mode) return
+    pushHistory(zone)
+    // Preserve drawn boxes in state when toggling to 'full' so an accidental click is reversible before saving.
+    setZone(z => ({ mode, rects: z.rects }))
   }
   const allRects = draft ? [...zone.rects, draft] : zone.rects
 
@@ -152,8 +191,8 @@ export function ZoneEditor(props: Props): React.JSX.Element {
         <Button className={`small${zone.mode === 'include' ? ' primary' : ''}`} onClick={() => setMode('include')}>Only watch areas I draw</Button>
         <Button className={`small${zone.mode === 'exclude' ? ' primary' : ''}`} onClick={() => setMode('exclude')}>Ignore areas I draw</Button>
       </div>
-      <div ref={stageRef} className={`zone-stage${zone.mode !== 'full' ? ' drawable' : ''}`}
-        onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp}>
+      <div ref={stageRef} className={`zone-stage${zone.mode !== 'full' ? ' drawable' : ''}`} style={{ touchAction: 'none' }}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         <canvas ref={bgCanvas} width={640} height={360} />
         {loading && <div className="zone-loading"><Spinner /></div>}
         {zone.mode !== 'full' && allRects.map((r, i) => {
@@ -161,15 +200,15 @@ export function ZoneEditor(props: Props): React.JSX.Element {
           return (
             <div key={i} className={`zone-box ${zone.mode}${editable ? ' editable' : ''}`}
               style={{ left: `${r.left * 100}%`, top: `${r.top * 100}%`, width: `${(r.right - r.left) * 100}%`, height: `${(r.bottom - r.top) * 100}%` }}
-              onMouseDown={editable ? e => startModify(e, i, 'move') : undefined}>
+              onPointerDown={editable ? e => startModify(e, i, 'move') : undefined}>
               {editable && <>
                 <button type="button" className="zone-del" title="Remove box"
-                  onMouseDown={e => e.stopPropagation()}
-                  onClick={e => { e.stopPropagation(); setZone(z => ({ ...z, rects: z.rects.filter((_, j) => j !== i) })) }}>×</button>
-                <span className="zone-handle nw" onMouseDown={e => startModify(e, i, 'nw')} />
-                <span className="zone-handle ne" onMouseDown={e => startModify(e, i, 'ne')} />
-                <span className="zone-handle sw" onMouseDown={e => startModify(e, i, 'sw')} />
-                <span className="zone-handle se" onMouseDown={e => startModify(e, i, 'se')} />
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); pushHistory(zone); setZone(z => ({ ...z, rects: z.rects.filter((_, j) => j !== i) })) }}>×</button>
+                <span className="zone-handle nw" onPointerDown={e => startModify(e, i, 'nw')} />
+                <span className="zone-handle ne" onPointerDown={e => startModify(e, i, 'ne')} />
+                <span className="zone-handle sw" onPointerDown={e => startModify(e, i, 'sw')} />
+                <span className="zone-handle se" onPointerDown={e => startModify(e, i, 'se')} />
               </>}
             </div>
           )
@@ -186,8 +225,8 @@ export function ZoneEditor(props: Props): React.JSX.Element {
       <div className="action-row" style={{ justifyContent: 'space-between' }}>
         <div className="action-row">
           <Button className="small" onClick={grab} disabled={loading}>Refresh picture</Button>
-          {zone.rects.length > 0 && <Button className="small" onClick={() => setZone(z => ({ ...z, rects: z.rects.slice(0, -1) }))}>Undo</Button>}
-          {zone.rects.length > 0 && <Button className="small" onClick={() => setZone(z => ({ ...z, rects: [] }))}>Clear boxes</Button>}
+          {history.length > 0 && <Button className="small" onClick={undo}>Undo</Button>}
+          {zone.mode !== 'full' && zone.rects.length > 0 && <Button className="small" onClick={() => { pushHistory(zone); setZone(z => ({ ...z, rects: [] })) }}>Clear boxes</Button>}
         </div>
         <Button primary onClick={() => { props.onSave(serializeZone(zone)); props.onClose() }}>Save</Button>
       </div>

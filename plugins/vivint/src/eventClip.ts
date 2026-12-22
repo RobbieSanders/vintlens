@@ -31,7 +31,8 @@ function wasabi(u: URL | null): boolean {
 
 function lastSegment(u: URL): string {
   const segments = u.pathname.split('/')
-  return decodeURIComponent(segments[segments.length - 1] ?? '')
+  const raw = segments[segments.length - 1] ?? ''
+  try { return decodeURIComponent(raw) } catch { return raw }
 }
 
 export function signatureShape(raw: string | null | undefined): string {

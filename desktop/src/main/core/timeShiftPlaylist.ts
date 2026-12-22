@@ -19,7 +19,8 @@ export class TimeShiftPlaylist {
   static parse(input: string | null, maxSegments: number): TimeShiftPlaylist {
     let entries: Segment[] = []
     let init: string | null = null
-    if (input == null || input.length > 65536 || !input.startsWith('#EXTM3U')) return new TimeShiftPlaylist(entries, null)
+    const maxBytes = Math.max(65536, maxSegments * 96 + 4096)
+    if (input == null || input.length > maxBytes || !input.startsWith('#EXTM3U')) return new TimeShiftPlaylist(entries, null)
     let duration = 0
     for (const raw of input.split(/\r?\n/)) {
       const line = raw.trim()

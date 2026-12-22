@@ -11,11 +11,13 @@ export function clampZoom(value: number): number {
 }
 
 export function clampPan(pan: Pan, zoom: number, width: number, height: number): Pan {
-  if (zoom <= MIN_ZOOM || width <= 0 || height <= 0) return { x: 0, y: 0 }
+  if (!Number.isFinite(zoom) || !Number.isFinite(width) || !Number.isFinite(height) || zoom <= MIN_ZOOM || width <= 0 || height <= 0) return { x: 0, y: 0 }
   const maxX = ((zoom - 1) * width) / 2
   const maxY = ((zoom - 1) * height) / 2
+  const x = Number.isFinite(pan.x) ? pan.x : 0
+  const y = Number.isFinite(pan.y) ? pan.y : 0
   return {
-    x: Math.max(-maxX, Math.min(maxX, pan.x)),
-    y: Math.max(-maxY, Math.min(maxY, pan.y))
+    x: Math.max(-maxX, Math.min(maxX, x)),
+    y: Math.max(-maxY, Math.min(maxY, y))
   }
 }

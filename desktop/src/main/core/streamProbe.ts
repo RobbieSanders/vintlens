@@ -115,9 +115,11 @@ export function probeStream(stream: Stream, timeoutMs = 10000): Promise<StreamPr
 
   const args = [...baseInput, '-map', '0:v:0', '-frames:v', '1', '-an', '-f', 'null', '-']
   const proc = new FfmpegProcess(args)
-  let rawStderr = ''
+  let headStderr = ''
+  let tailStderr = ''
   proc.child.stderr?.on('data', (chunk: string) => {
-    rawStderr = (rawStderr + chunk).slice(-16384)
+    if (headStderr.length < 8192) headStderr = (headStderr + chunk).slice(0, 8192)
+    tailStderr = (tailStderr + chunk).slice(-8192)
   })
 
   return new Promise<StreamProbeResult>(resolve => {
@@ -139,6 +141,7 @@ export function probeStream(stream: Stream, timeoutMs = 10000): Promise<StreamPr
 
     proc.onExit(code => {
       const latencyMs = Math.round(performance.now() - started)
+      const rawStderr = headStderr + '\n' + tailStderr
       const info = parseProbeOutput(rawStderr)
       if (code === 0 && info.codec) {
         const parts = [info.codec, info.resolution, info.hasAudio ? 'Audio' : 'No audio'].filter(Boolean)

@@ -2,18 +2,76 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api, message } from '../api'
 import { drawBoxes } from '../components/boxes'
 import { Button, ChoiceDialog, Dialog, Heading, SourceTag, Spinner } from '../components/ui'
-import { Icon } from '../components/Icon'
+import { Icon, type IconName } from '../components/Icon'
+import { FORWARD, PBtn, Scrubber, StatusPill, type PillTone } from '../components/player'
 import { saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
-import { cameraIcon, systemIcon } from '../icons'
-import { bool, cameraForEvent, display, eventTime, hasMultipleSources, hourMinute, playbackClock, useApp, wallClock } from '../state'
+import { bool, cameraForEvent, display, hourMinute, playbackClock, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
 
 const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud' as 'cloud' | 'local', tabChosen: false }
 const TYPES = ['All events', 'Doorbell pressed', 'Person lingering', 'Person seen', 'Vehicle seen', 'Animal seen', 'Motion detected', 'System events']
 const DATES = ['All recent', 'Today', 'Last 24 hours']
+const DEFAULTS = { type: 'All events', camera: 'All cameras', date: 'All recent' }
 
-function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?: () => void; onIgnoreSpot?: () => void; onDelete: () => void; onClose: () => void }): React.JSX.Element {
+/** Event categories drive the monochrome glyph + subtle color accent on every row and chip. */
+type Category = 'doorbell' | 'person' | 'vehicle' | 'animal' | 'motion' | 'system' | 'other'
+const CATEGORY_ICON: Record<Category, IconName> = { doorbell: 'doorbell', person: 'person', vehicle: 'car', animal: 'paw', motion: 'activity', system: 'shield', other: 'camera' }
+function categoryOf(kind: string, system = false): Category {
+  const k = kind.toLowerCase()
+  if (system || k.startsWith('system ')) return 'system'
+  if (k.includes('doorbell') || k.includes('ring')) return 'doorbell'
+  if (k.includes('person') || k.includes('people')) return 'person'
+  if (k.includes('vehicle') || k.includes('car')) return 'vehicle'
+  if (k.includes('animal') || k.includes('pet')) return 'animal'
+  if (k.includes('motion')) return 'motion'
+  return 'other'
+}
+
+const dayStart = (t: number): number => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime() }
+const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+const yearFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+function dayLabel(start: number): string {
+  const today = dayStart(Date.now())
+  if (start === today) return 'Today'
+  if (start === dayStart(today - 43200000)) return 'Yesterday'
+  return new Date(start).getFullYear() === new Date().getFullYear() ? weekdayFormat.format(start) : yearFormat.format(start)
+}
+
+/** Groups consecutive items by calendar day, keeping each item's flat index for keyboard focus. */
+function groupByDay<T extends { time: number }>(items: T[]): { day: number; label: string; rows: { item: T; idx: number }[] }[] {
+  const groups: { day: number; label: string; rows: { item: T; idx: number }[] }[] = []
+  items.forEach((item, idx) => {
+    const day = dayStart(item.time)
+    const last = groups[groups.length - 1]
+    if (last && last.day === day) last.rows.push({ item, idx })
+    else groups.push({ day, label: dayLabel(day), rows: [{ item, idx }] })
+  })
+  return groups
+}
+
+function EmptyState(props: { icon: IconName; title: string; children?: React.ReactNode; actions?: React.ReactNode; tone?: 'quiet' }): React.JSX.Element {
+  return (
+    <div className={`act-empty${props.tone ? ' ' + props.tone : ''}`} role="status">
+      <span className="act-empty-icon" aria-hidden="true"><Icon name={props.icon} size={24} strokeWidth={1.5} /></span>
+      <div className="act-empty-title">{props.title}</div>
+      {props.children && <div className="act-empty-desc">{props.children}</div>}
+      {props.actions && <div className="act-empty-actions">{props.actions}</div>}
+    </div>
+  )
+}
+
+function Notice(props: { tone: 'warn' | 'danger' | 'info'; icon: IconName; children: React.ReactNode; action?: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className={`act-notice ${props.tone}`} role={props.tone === 'info' ? 'note' : 'alert'}>
+      <Icon name={props.icon} size={16} />
+      <div className="act-notice-text">{props.children}</div>
+      {props.action}
+    </div>
+  )
+}
+
+function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; sourceName?: string; onPlay?: () => void; onIgnoreSpot?: () => void; onDelete: () => void; onClose: () => void }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const c = canvasRef.current
@@ -37,7 +95,7 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?
         <Button className="danger" onClick={props.onDelete}>Delete</Button>
         <Button onClick={props.onClose}>Close</Button>
       </>}>
-      <div className="status">{display(props.item.time)} · {props.item.arm}{props.item.confidence > 0 ? ` · ${props.item.confidence}% confidence` : ''}</div>
+      <div className="status">{display(props.item.time)}{props.sourceName ? ` · ${props.sourceName}` : ''} · {props.item.arm}{props.item.confidence > 0 ? ` · ${props.item.confidence}% confidence` : ''}</div>
       <canvas ref={canvasRef} className="sample" style={{ maxHeight: '58vh' }} width={640} height={360} />
     </Dialog>
   )
@@ -85,13 +143,27 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
     return () => { mounted.current = false }
   }, [])
 
-  const loadLocal = useCallback(() => {
-    api.localEvents().then(res => {
+  const loadLocal = useCallback((): Promise<void> => {
+    return api.localEvents().then(res => {
       if (!mounted.current) return
       setLocalItems(res.items)
       setLocalBytes(res.bytes)
     }, () => {})
   }, [])
+
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshNow = (): void => {
+    if (refreshing) return
+    setRefreshing(true)
+    const began = Date.now()
+    void Promise.all([
+      app.loadOverview(true).then(v => { if (mounted.current) setError(v ? '' : 'Recent activity could not be loaded. Try refresh.') }),
+      loadLocal()
+    ]).finally(() => {
+      // Keep the spin visible briefly so a fast refresh still reads as "done".
+      window.setTimeout(() => { if (mounted.current) setRefreshing(false) }, Math.max(0, 450 - (Date.now() - began)))
+    })
+  }
 
   useEffect(() => {
     let active = true
@@ -104,19 +176,49 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
     return () => { active = false; window.clearInterval(timer) }
   }, [loadLocal]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const matchesFilters = (kind: string, camera: string, time: number): boolean => {
-    if (filters.type !== 'All events' && !(filters.type === 'System events' ? kind.startsWith('System ') : filters.type === kind)) return false
+  const target = (event: HistoryView) => cameraForEvent(app.allCameras, event)
+  const cloudSource = (event: HistoryView, camera = target(event)): { name: string; providerId?: string } => {
+    const matched = app.sources.find(s =>
+      event.sourceId === s.instanceId || event.sourceId === `${s.providerId}:${s.instanceId}` || camera?.sourceId === `${s.providerId}:${s.instanceId}`
+    )
+    return {
+      name: event.sourceName || camera?.sourceName || matched?.label || '',
+      providerId: event.providerId || camera?.providerId || matched?.providerId
+    }
+  }
+  const localSource = (item: LocalAiEvent): { name: string; providerId?: string } => {
+    const cam = app.allCameras.find(c => c.key === item.cameraKey)
+    const matched = app.sources.find(s =>
+      cam?.sourceId === `${s.providerId}:${s.instanceId}` ||
+      item.cameraKey.startsWith(`${s.providerId}:${s.instanceId}:`) ||
+      item.cameraKey.startsWith(`${s.instanceId}:`)
+    )
+    return {
+      name: item.sourceName || cam?.sourceName || matched?.label || '',
+      providerId: item.providerId || cam?.providerId || matched?.providerId
+    }
+  }
+
+  const matchesFilters = (kind: string, camera: string, time: number, sourceName = ''): boolean => {
+    if (filters.type !== 'All events') {
+      const ok = filters.type === 'System events'
+        ? kind.startsWith('System ')
+        : filters.type === 'Person seen'
+          ? (kind === 'Person seen' || kind === 'Person lingering')
+          : filters.type === kind
+      if (!ok) return false
+    }
     if (filters.camera !== 'All cameras' && filters.camera.toLowerCase() !== camera.toLowerCase()) return false
     const today = new Date(); today.setHours(0, 0, 0, 0)
     if (filters.date === 'Today' && time < today.getTime()) return false
     if (filters.date === 'Last 24 hours' && Date.now() - time > 86400000) return false
     const q = filters.search.trim().toLowerCase()
-    if (q && !kind.toLowerCase().includes(q) && !camera.toLowerCase().includes(q)) return false
+    if (q && !kind.toLowerCase().includes(q) && !camera.toLowerCase().includes(q) && !sourceName.toLowerCase().includes(q)) return false
     return true
   }
 
-  const visible = (overview?.events ?? []).filter(e => matchesFilters(e.kind, e.camera, e.time))
-  const visibleLocal = localItems.filter(e => matchesFilters(e.kind, e.camera, e.time))
+  const visible = (overview?.events ?? []).filter(e => matchesFilters(e.kind, e.camera, e.time, cloudSource(e).name))
+  const visibleLocal = localItems.filter(e => matchesFilters(e.kind, e.camera, e.time, localSource(e).name))
 
   const eventKey = (e: HistoryView): string => `${e.panel}:${e.device}:${e.time}:${e.kind}`
   const drainThumbs = useCallback(() => {
@@ -168,19 +270,42 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
     return () => observer.disconnect()
   }, [thumbsEnabled, visibleIdsKey, overview?.signature, drainThumbs, filters.tab])
 
-  // Load snapshots lazily for visible Local AI events.
-  const localIdsKey = visibleLocal.slice(0, 30).map(e => e.id).join(',')
+  // Load snapshots lazily via IntersectionObserver for ALL Local AI events (no 30-item cap).
+  const localIdsKey = visibleLocal.filter(e => e.hasSnapshot).map(e => e.id).join(',')
   useEffect(() => {
-    if (filters.tab !== 'local' || !thumbsEnabled) return
+    if (filters.tab !== 'local' || !thumbsEnabled || !pageRef.current) return
     let active = true
-    for (const item of visibleLocal.slice(0, 30)) {
-      if (!item.hasSnapshot || localThumbs[item.id]) continue
-      void api.localEventSnapshot(item.id).then(data => {
-        if (active && data) setLocalThumbs(prev => (prev[item.id] ? prev : { ...prev, [item.id]: data }))
+    const loadOne = (id: string): void => {
+      void api.localEventSnapshot(id).then(data => {
+        if (active && data) setLocalThumbs(prev => (prev[id] ? prev : { ...prev, [id]: data }))
       }, () => {})
     }
-    return () => { active = false }
+    const rows = pageRef.current.querySelectorAll<HTMLElement>('[data-local-thumb-id]')
+    if (!rows.length) return
+    if (typeof IntersectionObserver === 'undefined') {
+      rows.forEach(r => { const id = r.dataset.localThumbId; if (id && !localThumbs[id]) loadOne(id) })
+      return () => { active = false }
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const id = (entry.target as HTMLElement).dataset.localThumbId
+        observer.unobserve(entry.target)
+        if (id && !localThumbs[id]) loadOne(id)
+      }
+    }, { root: pageRef.current, rootMargin: '240px 0px' })
+    rows.forEach(r => observer.observe(r))
+    return () => { active = false; observer.disconnect() }
   }, [localIdsKey, thumbsEnabled, filters.tab]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Prune deleted local event thumbnails & reset stale camera filter if removed.
+  useEffect(() => {
+    const validIds = new Set(localItems.map(i => i.id))
+    setLocalThumbs(prev => {
+      const entries = Object.entries(prev).filter(([k]) => validIds.has(k))
+      return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries)
+    })
+  }, [localItems])
 
   useEffect(() => {
     if (!overview) return
@@ -193,10 +318,11 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   const openLocalClip = async (item: LocalAiEvent): Promise<void> => {
     try {
       const r = await api.playLocalEvent(item.id)
+      const src = localSource(item)
       app.go({
         name: 'recorded',
         title: `${item.camera} · Local AI clip`,
-        detail: `${item.kind} · ${display(item.time)} · Local AI`,
+        detail: `${item.kind} · ${display(item.time)}${src.name ? ` · ${src.name}` : ''} · Local AI`,
         url: r.url,
         token: r.token,
         streaming: false,
@@ -220,12 +346,13 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   // Keyboard navigation across Activity items (Up/Down/Enter, Esc back).
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (document.querySelector('.backdrop')) return
+      if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
       if (e.target instanceof HTMLInputElement) {
         if (e.key === 'Escape') (e.target as HTMLInputElement).blur()
         return
       }
       if (e.key === 'Escape') { app.go({ name: 'grid' }); return }
+      if (e.target instanceof HTMLElement && e.target.closest('button, a, textarea, select, [role="button"]')) return
       const count = filters.tab === 'cloud' ? visible.length : visibleLocal.length
       if (!count) return
       if (e.key === 'ArrowDown') { e.preventDefault(); setFocusIdx(i => Math.min(count - 1, i + 1)) }
@@ -245,14 +372,29 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  // Keep the keyboard-focused row comfortably in view (below the sticky day header).
+  useEffect(() => {
+    if (focusIdx < 0 || !pageRef.current) return
+    pageRef.current.querySelector<HTMLElement>(`[data-row-idx="${focusIdx}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [focusIdx])
+
+  const bump = (): void => { setFocusIdx(-1); setFilterTick(t => t + 1) }
+  const setTab = (tab: 'cloud' | 'local'): void => {
+    filters.tab = tab; filters.tabChosen = true; bump()
+    if (tab === 'local') void loadLocal()
+  }
+  const clearFilters = (): void => {
+    filters.type = DEFAULTS.type; filters.camera = DEFAULTS.camera; filters.date = DEFAULTS.date; filters.search = ''
+    bump()
+  }
+  const typeActive = filters.type !== DEFAULTS.type
+  const cameraActive = filters.camera !== DEFAULTS.camera
+  const dateActive = filters.date !== DEFAULTS.date
+  const searchActive = filters.search.trim() !== ''
+  const anyFilter = typeActive || cameraActive || dateActive || searchActive
+
   const noCloudSources = overview?.signature === 'no-sources'
-  const summary = filters.tab === 'local'
-    ? `${localItems.length} saved clip${localItems.length === 1 ? '' : 's'} · ${(localBytes / 1048576).toFixed(1)} MB used on this computer`
-    : noCloudSources ? 'No cloud history sources connected'
-    : overview ? `${overview.arm} · History as of ${hourMinute(app.overviewAt)} · Auto refresh: 60s` : 'Loading activity…'
-  const target = (event: HistoryView) => cameraForEvent(app.allCameras, event)
-  const multiSource = hasMultipleSources(app)
-  const localSource = (item: LocalAiEvent): string => app.allCameras.find(c => c.key === item.cameraKey)?.sourceName ?? ''
+  const armTone = !overview ? 'off' : /disarm|off/i.test(overview.arm) ? 'ok' : /arm/i.test(overview.arm) ? 'armed' : 'off'
 
   // Daily summary filter chips for Today's events.
   const todayStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() })()
@@ -268,131 +410,281 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   const toggleChip = (type: string): void => {
     if (filters.date === 'Today' && filters.type === type) { filters.date = 'All recent'; filters.type = 'All events' }
     else { filters.date = 'Today'; filters.type = type }
-    setFocusIdx(-1)
-    setFilterTick(t => t + 1)
+    bump()
+  }
+  const chips: { cat: Category; type: string; count: number; label: string }[] = [
+    { cat: 'doorbell', type: 'Doorbell pressed', count: todayCounts.doorbell, label: 'Doorbell' },
+    { cat: 'person', type: 'Person seen', count: todayCounts.person, label: todayCounts.person === 1 ? 'Person' : 'People' },
+    { cat: 'vehicle', type: 'Vehicle seen', count: todayCounts.vehicle, label: todayCounts.vehicle === 1 ? 'Vehicle' : 'Vehicles' },
+    { cat: 'animal', type: 'Animal seen', count: todayCounts.animal, label: todayCounts.animal === 1 ? 'Animal' : 'Animals' },
+    { cat: 'motion', type: 'Motion detected', count: todayCounts.motion, label: 'Motion' }
+  ]
+
+  const inspect = (item: LocalAiEvent): void => {
+    const img = localThumbs[item.id]
+    if (img) setInspectLocal({ item, image: img })
+    else void api.localEventSnapshot(item.id).then(data => { if (data) setInspectLocal({ item, image: data }) })
+  }
+
+  const filterPill = (key: 'type' | 'camera' | 'date', icon: IconName, label: string, value: string, active: boolean): React.JSX.Element => (
+    <button type="button" className={`act-filter${active ? ' on' : ''}`} onClick={() => setDialog(key)} aria-label={`${label}: ${value}`} title={`${label}: ${value}`}>
+      <Icon name={icon} size={15} />
+      <span className="act-filter-text">{value}</span>
+      <Icon name="chevronDown" size={13} className="act-filter-chev" />
+    </button>
+  )
+
+  const thumbBox = (cat: Category, src: string | undefined, pending: boolean, alt: string): React.JSX.Element => (
+    thumbsEnabled
+      ? <div className={`act-thumb${src ? ' has-photo' : ''}${!src && pending ? ' pending' : ''}`}>
+          {src ? <img src={src} alt={alt} /> : <Icon name={CATEGORY_ICON[cat]} size={24} strokeWidth={1.5} />}
+        </div>
+      : <div className="act-glyph" aria-hidden="true"><Icon name={CATEGORY_ICON[cat]} size={18} /></div>
+  )
+
+  const count = filters.tab === 'cloud' ? visible.length : visibleLocal.length
+
+  const cloudList = (): React.JSX.Element | null => {
+    if (!overview) return <div className="act-loading"><Spinner /><span>Loading activity…</span></div>
+    if (noCloudSources) {
+      return (
+        <EmptyState icon="history" title="No cloud history connected"
+          actions={<>
+            <Button primary onClick={() => setTab('local')}><Icon name="sparkles" size={15} /> View Smart detection clips</Button>
+            <Button onClick={() => app.openSettings('Sources')}>Camera sources</Button>
+          </>}>
+          None of your camera sources provide cloud event history. Detections from smart detection are saved on this computer instead.
+        </EmptyState>
+      )
+    }
+    if (overview.events.length === 0) {
+      return overview.historyAvailable
+        ? <EmptyState icon="shieldCheck" title="All quiet" tone="quiet">No recent camera or alarm events. New activity appears here automatically.</EmptyState>
+        : null
+    }
+    if (visible.length === 0) {
+      return (
+        <EmptyState icon="search" title="No matching events" actions={<Button onClick={clearFilters}><Icon name="x" size={14} /> Clear filters</Button>}>
+          Nothing in the available history matches your current filters.
+        </EmptyState>
+      )
+    }
+    return (
+      <div className="act-timeline">
+        {groupByDay(visible).map(group => (
+          <section key={group.day} className="act-day" aria-label={group.label}>
+            <div className="act-day-head"><span className="act-day-label">{group.label}</span><span className="act-day-count">{group.rows.length}</span></div>
+            <div className="act-rows">
+              {group.rows.map(({ item: event, idx }) => {
+                const camera = target(event)
+                const cat = categoryOf(event.kind, event.system)
+                const key = eventKey(event)
+                const cameraName = event.system ? 'System' : camera ? camera.name : event.camera ? `${event.camera} (unavailable)` : 'Unknown camera'
+                const src = cloudSource(event, camera)
+                const play = (): void => { if (event.playable) app.go({ name: 'event', event, download: false }) }
+                return (
+                  <div key={event.id} data-thumb-id={event.hasThumbnail ? event.id : undefined} data-row-idx={idx}
+                    className={`act-row cat-${cat}${event.playable ? ' playable' : ''}${focusIdx === idx ? ' focused' : ''}`}
+                    tabIndex={event.playable ? 0 : -1} role={event.playable ? 'button' : undefined}
+                    aria-label={event.playable ? `${event.kind} ${camera?.name ?? ''} ${display(event.time)} Play recording` : undefined}
+                    onClick={play}
+                    onKeyDown={e => { if (e.key === 'Enter') play() }}>
+                    {thumbBox(cat, thumbs[key], event.hasThumbnail, 'Event thumbnail')}
+                    <div className="act-main">
+                      <div className="act-title">
+                        <span className="act-cat-dot" aria-hidden="true" />
+                        <span className="act-kind">{event.kind}</span>
+                      </div>
+                      <div className="act-meta">
+                        {src.name && <SourceTag name={src.name} providerId={src.providerId} />}
+                        <span className={`act-cam${!event.system && !camera ? ' missing' : ''}`}>{!event.system && <Icon name="camera" size={13} />}{cameraName}</span>
+                      </div>
+                    </div>
+                    <div className="act-side">
+                      <time className="act-time" dateTime={new Date(event.time).toISOString()} title={display(event.time)}>{hourMinute(event.time)}</time>
+                      {event.playable
+                        ? <span className="act-play" aria-hidden="true"><Icon name="play" size={12} /> Play</span>
+                        : !event.system && <span className="act-badge muted" title="This event has no recording">No recording</span>}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    )
+  }
+
+  const localList = (): React.JSX.Element => {
+    if (localItems.length === 0) {
+      return (
+        <EmptyState icon="sparkles" title="No smart detection clips yet"
+          actions={<Button primary onClick={() => app.openSettings('AI camera settings')}><Icon name="settings" size={15} /> Smart detection settings</Button>}>
+          Turn on smart detection to save short clips and snapshots whenever people, vehicles or animals are spotted.
+        </EmptyState>
+      )
+    }
+    if (visibleLocal.length === 0) {
+      return (
+        <EmptyState icon="search" title="No clips match your filters" actions={<Button onClick={clearFilters}><Icon name="x" size={14} /> Clear filters</Button>}>
+          Try another event type, camera or date range.
+        </EmptyState>
+      )
+    }
+    return (
+      <div className="act-timeline">
+        {groupByDay(visibleLocal).map(group => (
+          <section key={group.day} className="act-day" aria-label={group.label}>
+            <div className="act-day-head"><span className="act-day-label">{group.label}</span><span className="act-day-count">{group.rows.length}</span></div>
+            <div className="act-rows">
+              {group.rows.map(({ item, idx }) => {
+                const cat = categoryOf(item.kind)
+                const src = localSource(item)
+                return (
+                  <div key={item.id} data-row-idx={idx} data-local-thumb-id={item.hasSnapshot ? item.id : undefined} className={`act-row cat-${cat} playable${focusIdx === idx ? ' focused' : ''}`} tabIndex={0} role="button"
+                    aria-label={`${item.kind} ${item.camera} ${display(item.time)} ${item.hasClip ? 'Play clip' : 'View snapshot'}`}
+                    onClick={() => void openLocalItem(item)}
+                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); void openLocalItem(item) } }}>
+                    {thumbBox(cat, localThumbs[item.id], item.hasSnapshot, 'Detection snapshot')}
+                    <div className="act-main">
+                      <div className="act-title">
+                        <span className="act-cat-dot" aria-hidden="true" />
+                        <span className="act-kind">{item.kind}</span>
+                        {item.confidence > 0 && <span className="act-badge conf" title="Detection confidence">{item.confidence}%</span>}
+                      </div>
+                      <div className="act-meta">
+                        {src.name && <SourceTag name={src.name} providerId={src.providerId} />}
+                        <span className="act-cam"><Icon name="camera" size={13} />{item.camera}</span>
+                        <span className="act-badge">{item.hasClip ? <><Icon name="video" size={12} /> Clip</> : <><Icon name="snapshot" size={12} /> Snapshot</>}</span>
+                      </div>
+                    </div>
+                    <div className="act-side">
+                      <time className="act-time" dateTime={new Date(item.time).toISOString()} title={display(item.time)}>{hourMinute(item.time)}</time>
+                      <div className="act-tools" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+                        {item.hasSnapshot && (
+                          <button type="button" className="act-icon-btn" onClick={() => inspect(item)} title="Inspect detection frame" aria-label="Inspect detection frame">
+                            <Icon name="search" size={15} />
+                          </button>
+                        )}
+                        <button type="button" className="act-icon-btn danger" onClick={() => { void api.deleteLocalEvent(item.id).then(() => loadLocal()) }} title="Delete event" aria-label="Delete event">
+                          <Icon name="trash" size={15} />
+                        </button>
+                      </div>
+                      <span className="act-play" aria-hidden="true"><Icon name={item.hasClip ? 'play' : 'eye'} size={12} /> {item.hasClip ? 'Play' : 'View'}</span>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    )
   }
 
   return (
-    <div className="page scroll" ref={pageRef}>
-      <Heading title="Recent activity" status={error || app.status || summary} back={{ label: 'Dashboard', onClick: () => app.go({ name: 'grid' }), onMouseEnter: app.prewarmDashboard }} />
-      <div className="cam-tabs" role="tablist" aria-label="Activity source">
-        <button type="button" role="tab" aria-selected={filters.tab === 'cloud'}
-          className={`cam-tab${filters.tab === 'cloud' ? ' active' : ''}`}
-          onClick={() => { filters.tab = 'cloud'; filters.tabChosen = true; setFocusIdx(-1); setFilterTick(t => t + 1) }}>
-          Cloud history ({overview?.events.length ?? 0})
-        </button>
-        <button type="button" role="tab" aria-selected={filters.tab === 'local'}
-          className={`cam-tab${filters.tab === 'local' ? ' active' : ''}`}
-          onClick={() => { filters.tab = 'local'; filters.tabChosen = true; setFocusIdx(-1); setFilterTick(t => t + 1); loadLocal() }}>
-          Smart detection clips ({localItems.length})
-        </button>
-      </div>
-      {todayTotal > 0 && (
-        <div className="summary-chips" aria-label="Today's event summary">
-          <span className="chip-heading">Today:</span>
-          {todayCounts.doorbell > 0 && (
-            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Doorbell pressed' ? ' active' : ''}`} onClick={() => toggleChip('Doorbell pressed')}>
-              <Icon name="doorbell" size={13} /> {todayCounts.doorbell} Doorbell
-            </button>
-          )}
-          {todayCounts.person > 0 && (
-            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Person seen' ? ' active' : ''}`} onClick={() => toggleChip('Person seen')}>
-              <Icon name="person" size={13} /> {todayCounts.person} {todayCounts.person === 1 ? 'Person' : 'People'}
-            </button>
-          )}
-          {todayCounts.vehicle > 0 && (
-            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Vehicle seen' ? ' active' : ''}`} onClick={() => toggleChip('Vehicle seen')}>
-              <Icon name="car" size={13} /> {todayCounts.vehicle} {todayCounts.vehicle === 1 ? 'Vehicle' : 'Vehicles'}
-            </button>
-          )}
-          {todayCounts.animal > 0 && (
-            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Animal seen' ? ' active' : ''}`} onClick={() => toggleChip('Animal seen')}>
-              <Icon name="paw" size={13} /> {todayCounts.animal} {todayCounts.animal === 1 ? 'Animal' : 'Animals'}
-            </button>
-          )}
-          {todayCounts.motion > 0 && (
-            <button type="button" className={`summary-chip${filters.date === 'Today' && filters.type === 'Motion detected' ? ' active' : ''}`} onClick={() => toggleChip('Motion detected')}>
-              <Icon name="activity" size={13} /> {todayCounts.motion} Motion
-            </button>
+    <div className="page scroll act-page" ref={pageRef}>
+      <div className="act-wrap">
+        <header className="act-head">
+          <span className="act-head-icon" aria-hidden="true"><Icon name="activity" size={22} strokeWidth={1.5} /></span>
+          <div className="act-head-text">
+            <h1>Activity</h1>
+            <div className="act-head-meta">
+              {filters.tab === 'local' ? <>
+                <span className="dash-chip"><Icon name="sparkles" size={12} /> {localItems.length} saved clip{localItems.length === 1 ? '' : 's'}</span>
+                <span className="act-meta-text">{(localBytes / 1048576).toFixed(1)} MB used on this computer</span>
+              </> : noCloudSources ? (
+                <span className="act-meta-text">No cloud history sources connected</span>
+              ) : overview ? <>
+                <span className="dash-chip"><span className={`dash-dot ${armTone}`} />{overview.arm}</span>
+                <span className="act-meta-text">Updated {hourMinute(app.overviewAt)}<span className="dash-sep"> · </span>Auto-refresh 60s</span>
+              </> : <span className="act-meta-text">Loading activity…</span>}
+              {app.status && <span className="act-meta-text act-status-text" title={app.status}>{app.status}</span>}
+            </div>
+          </div>
+          <button type="button" className={`act-refresh${refreshing ? ' spinning' : ''}`} onClick={refreshNow} disabled={refreshing} title="Refresh activity" aria-label="Refresh activity">
+            <Icon name="refresh" size={15} /><span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+          </button>
+        </header>
+
+        <div className="settings-tabs act-tabs" role="tablist" aria-label="Activity source">
+          <button type="button" role="tab" aria-selected={filters.tab === 'cloud'} className={`settings-tab${filters.tab === 'cloud' ? ' on' : ''}`} onClick={() => setTab('cloud')}>
+            <span className="settings-tab-icon"><Icon name="history" size={16} /></span>
+            Cloud history
+            <span className="settings-tab-badge">{overview?.events.length ?? 0}</span>
+          </button>
+          <button type="button" role="tab" aria-selected={filters.tab === 'local'} className={`settings-tab${filters.tab === 'local' ? ' on' : ''}`} onClick={() => setTab('local')}>
+            <span className="settings-tab-icon"><Icon name="sparkles" size={16} /></span>
+            Smart detection clips
+            <span className="settings-tab-badge">{localItems.length}</span>
+          </button>
+        </div>
+
+        {error && <Notice tone="danger" icon="alert" action={<Button className="small" onClick={refreshNow}>Retry</Button>}>{error}</Notice>}
+        {filters.tab === 'cloud' && overview && !noCloudSources && !overview.historyAvailable && (
+          <Notice tone="warn" icon="alert" action={<Button className="small" onClick={refreshNow}>Retry</Button>}>History is unavailable for one or more sources. Refresh to try again.</Notice>
+        )}
+
+        <div className="act-panel">
+          <div className="act-bar">
+            <div className="act-filters">
+              {filterPill('type', typeActive ? CATEGORY_ICON[categoryOf(filters.type, filters.type === 'System events')] : 'sliders', 'Event type', filters.type, typeActive)}
+              {filterPill('camera', 'camera', 'Camera', filters.camera, cameraActive)}
+              {filterPill('date', 'calendar', 'Date', filters.date, dateActive)}
+            </div>
+            <label className={`act-search${searchActive ? ' filled' : ''}`}>
+              <Icon name="search" size={15} />
+              <input type="search" placeholder="Search camera, event, or source…" value={filters.search} aria-label="Search camera, event, or source"
+                onChange={e => { filters.search = e.target.value; bump() }} />
+              {searchActive && (
+                <button type="button" className="act-search-clear" onClick={() => { filters.search = ''; bump() }} title="Clear search" aria-label="Clear search">
+                  <Icon name="x" size={13} />
+                </button>
+              )}
+            </label>
+            {anyFilter && (
+              <button type="button" className="act-clear" onClick={clearFilters}><Icon name="x" size={13} /> Clear filters</button>
+            )}
+          </div>
+          {todayTotal > 0 && (
+            <div className="act-today" aria-label="Today's event summary">
+              <span className="act-today-label">Today<span className="act-today-total">{todayTotal}</span></span>
+              {chips.filter(c => c.count > 0).map(c => {
+                const on = filters.date === 'Today' && filters.type === c.type
+                return (
+                  <button key={c.cat} type="button" className={`act-chip cat-${c.cat}${on ? ' on' : ''}`} aria-pressed={on} onClick={() => toggleChip(c.type)}>
+                    <Icon name={CATEGORY_ICON[c.cat]} size={13} />
+                    <b>{c.count}</b> {c.label}
+                  </button>
+                )
+              })}
+            </div>
           )}
         </div>
-      )}
-      <div className="toolbar">
-        <Button onClick={() => setDialog('type')}>{filters.type}</Button>
-        <Button onClick={() => setDialog('camera')}>{filters.camera}</Button>
-        <Button onClick={() => setDialog('date')}>{filters.date}</Button>
-        <input className="field activity-search" type="search" placeholder="Search camera or event…" value={filters.search}
-          onChange={e => { filters.search = e.target.value; setFocusIdx(-1); setFilterTick(t => t + 1) }} />
-      </div>
-      <div className="toolbar">
-        <Button onClick={() => {
-          void app.loadOverview(true).then(v => setError(v ? '' : 'Recent activity could not be loaded. Try refresh.'))
-          loadLocal()
-        }}>Refresh</Button>
-        <Button onClick={() => app.go({ name: 'grid' })} onMouseEnter={app.prewarmDashboard}>Back to cameras</Button>
-      </div>
 
-      {filters.tab === 'cloud' ? <>
-        {overview && !noCloudSources && <div className="hint">Select an event to play its recording (or use ↑/↓ and Enter)</div>}
-        {noCloudSources && <div className="hint">No cloud history sources are connected. Smart detection clips from all cameras appear under Smart detection clips.</div>}
-        {overview && !noCloudSources && !overview.historyAvailable && <div className="hint">History unavailable for one or more panels. Refresh to try again.</div>}
-        {overview && overview.historyAvailable && overview.events.length === 0 && <div className="hint">No recent recognized camera or alarm events.</div>}
-        {overview && overview.events.length > 0 && visible.length === 0 && <div className="hint">No matching events in the available history.</div>}
-        {visible.map((event, idx) => {
-          const camera = target(event)
-          const sub = (event.system ? '' : camera ? `${camera.name}  ·  ` : event.camera ? `${event.camera} (unavailable)  ·  ` : 'Unknown camera  ·  ')
-            + eventTime(event.time) + (!event.system && !event.playable ? '  ·  Recording unavailable' : '')
-          return (
-            <div key={event.id} data-thumb-id={event.hasThumbnail ? event.id : undefined}
-              className={`event${event.playable ? ' playable' : ''}${focusIdx === idx ? ' focused' : ''}`}
-              tabIndex={event.playable ? 0 : -1} role={event.playable ? 'button' : undefined}
-              aria-label={event.playable ? `${event.kind} ${camera?.name ?? ''} ${eventTime(event.time)} Play recording` : undefined}
-              onClick={() => event.playable && app.go({ name: 'event', event, download: false })}
-              onKeyDown={e => { if (e.key === 'Enter' && event.playable) app.go({ name: 'event', event, download: false }) }}>
-              {thumbsEnabled && <div className="thumb">{thumbs[eventKey(event)] ? <img className="photo" src={thumbs[eventKey(event)]} alt="Event thumbnail" /> : <img className="glyph" src={event.system ? systemIcon : cameraIcon} alt="" />}</div>}
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="title">{event.kind}</div>
-                <div className="sub">{multiSource && (event.sourceName || camera?.sourceName) && <SourceTag name={event.sourceName || camera?.sourceName || ''} providerId={camera?.providerId} />}{sub}</div>
-              </div>
-              {event.playable && <span className="play"><Icon name="play" size={14} /></span>}
-            </div>
-          )
-        })}
-      </> : <>
-        <div className="hint">People, vehicles and animals spotted by smart detection, saved only on this computer. The oldest clips are removed automatically when space runs low, and everything is cleared when you sign out.</div>
-        {localItems.length === 0 && <div className="hint">No clips saved yet. Turn on smart detection in Settings › Smart detection.</div>}
-        {localItems.length > 0 && visibleLocal.length === 0 && <div className="hint">No clips match your filters.</div>}
-        {visibleLocal.map((item, idx) => (
-          <div key={item.id} className={`event playable${focusIdx === idx ? ' focused' : ''}`} tabIndex={0} role="button"
-            onClick={() => void openLocalItem(item)}
-            onKeyDown={e => { if (e.key === 'Enter') void openLocalItem(item) }}>
-            {thumbsEnabled && <div className="thumb">{localThumbs[item.id] ? <img className="photo" src={localThumbs[item.id]} alt="Detection snapshot" /> : <img className="glyph" src={cameraIcon} alt="" />}</div>}
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div className="title">{item.kind}{item.confidence > 0 ? ` · ${item.confidence}%` : ''}</div>
-              <div className="sub">{multiSource && localSource(item) && <SourceTag name={localSource(item)} />}{item.camera}  ·  {eventTime(item.time)}  ·  {item.hasClip ? 'Clip + Snapshot' : 'Snapshot'}</div>
-            </div>
-            <div className="action-row" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
-              {item.hasSnapshot && (
-                <Button className="small" onClick={() => {
-                  const img = localThumbs[item.id]
-                  if (img) setInspectLocal({ item, image: img })
-                  else void api.localEventSnapshot(item.id).then(data => { if (data) setInspectLocal({ item, image: data }) })
-                }} title="Inspect detection frame"><Icon name="search" size={14} /></Button>
-              )}
-              <Button className="small" onClick={() => {
-                void api.deleteLocalEvent(item.id).then(() => loadLocal())
-              }} title="Delete event"><Icon name="trash" size={14} /></Button>
-            </div>
-            <span className="play"><Icon name={item.hasClip ? 'play' : 'eye'} size={14} /></span>
+        {filters.tab === 'local' && (
+          <Notice tone="info" icon="info">
+            Saved only on this computer. The oldest clips are removed automatically when space runs low, and everything is cleared when you sign out.
+          </Notice>
+        )}
+
+        {filters.tab === 'cloud' ? cloudList() : localList()}
+
+        {count > 0 && (
+          <div className="act-foot">
+            <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+            <span><kbd>Enter</kbd> {filters.tab === 'cloud' ? 'play' : 'open'}</span>
+            <span><kbd>Esc</kbd> cameras</span>
           </div>
-        ))}
-      </>}
+        )}
+      </div>
 
-      {dialog === 'type' && <ChoiceDialog title="Event type" options={TYPES} selected={filters.type} onClose={() => setDialog(null)} onChoose={v => { filters.type = v; setDialog(null); setFilterTick(t => t + 1) }} />}
-      {dialog === 'camera' && <ChoiceDialog title="Camera" options={['All cameras', ...new Set(app.allCameras.map(c => c.name))]} selected={filters.camera} onClose={() => setDialog(null)} onChoose={v => { filters.camera = v; setDialog(null); setFilterTick(t => t + 1) }} />}
-      {dialog === 'date' && <ChoiceDialog title="Date" options={DATES} selected={filters.date} onClose={() => setDialog(null)} onChoose={v => { filters.date = v; setDialog(null); setFilterTick(t => t + 1) }} />}
+      {dialog === 'type' && <ChoiceDialog title="Event type" options={TYPES} selected={filters.type} onClose={() => setDialog(null)} onChoose={v => { filters.type = v; setDialog(null); bump() }} />}
+      {dialog === 'camera' && <ChoiceDialog title="Camera" options={['All cameras', ...new Set(app.allCameras.map(c => c.name))]} selected={filters.camera} onClose={() => setDialog(null)} onChoose={v => { filters.camera = v; setDialog(null); bump() }} />}
+      {dialog === 'date' && <ChoiceDialog title="Date" options={DATES} selected={filters.date} onClose={() => setDialog(null)} onChoose={v => { filters.date = v; setDialog(null); bump() }} />}
       {inspectLocal && (
-        <LocalSnapshotDialog item={inspectLocal.item} image={inspectLocal.image}
+        <LocalSnapshotDialog item={inspectLocal.item} image={inspectLocal.image} sourceName={localSource(inspectLocal.item).name}
           onPlay={inspectLocal.item.hasClip ? () => { const it = inspectLocal.item; setInspectLocal(null); void openLocalClip(it) } : undefined}
           onIgnoreSpot={inspectLocal.item.boxes.length > 0 && inspectLocal.item.cameraKey ? () => {
             const it = inspectLocal.item
@@ -432,7 +724,7 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
     setFailed(false); setText('Opening recorded footage')
     const off = api.on('clip:status', label => { if (active) setText(String(label)) })
     const began = performance.now()
-    const title = `${event.camera} · Recording`, detail = `${event.kind} · ${display(event.time)} · Not live`
+    const title = `${event.camera} · Recording`, detail = `${event.kind} · ${display(event.time)}${event.sourceName ? ` · ${event.sourceName}` : ''} · Not live`
     const request = props.download
       ? api.downloadClip(event.id).then(r => ({ ...r, streaming: false, timings: '' }))
       : api.streamClip(event.id).then(r => ({ ...r, streaming: true }))
@@ -459,10 +751,10 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
         {!failed && <Spinner />}
         <div>{text}</div>
       </div>
-      <div className="toolbar">
-        <Button onClick={() => app.go({ name: 'activity' })} autoFocus>Back</Button>
-        {retryable && <Button disabled={!failed} onClick={() => setAttempt(a => a + 1)}>Retry</Button>}
-        <Button onClick={() => goLive(app, event)}>Go live</Button>
+      <div className="plyr-actions">
+        <PBtn className="solid" icon="chevronLeft" label="Back" onClick={() => app.go({ name: 'activity' })} autoFocus />
+        {retryable && <PBtn className="solid" icon="refresh" label="Retry" disabled={!failed} onClick={() => setAttempt(a => a + 1)} />}
+        <PBtn className="plyr-live" onClick={() => goLive(app, event)} title="Watch this camera live"><span className="plyr-live-dot" aria-hidden="true" /><span className="lbl">Go live</span></PBtn>
       </div>
     </div>
   )
@@ -516,6 +808,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
       window.clearTimeout(cancelled)
       pendingClipReleases.delete(props.token)
     }
+    let active = true
     const v = video.current!
     const timer = window.setInterval(() => setTick(t => t + 1), 500)
     const onFrame = (): void => {
@@ -526,10 +819,11 @@ export function Recorded(props: { title: string; detail: string; url: string; to
     const onError = async (): Promise<void> => {
       if (props.streaming) {
         const status = await api.remoteStatus(props.token).catch(() => ({ status: 0, blocked: false }))
+        if (!active) return
         void api.streamFailed(`Streaming failed: ${status.status > 0 ? 'HTTP ' + status.status : 'media error'}`)
         if (!status.blocked && !rendered.current && props.event) { app.go({ name: 'event', event: props.event, download: true }); return }
         setProblem('Playback interrupted. Go back and retry.')
-      } else setProblem('Unable to play this recording on this computer. Return and retry.')
+      } else if (active) setProblem('Unable to play this recording on this computer. Return and retry.')
     }
     const onEnded = (): void => setEnded(true)
     const onPlay = (): void => setEnded(false)
@@ -541,6 +835,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
     v.src = props.url
     void v.play().catch(() => {})
     return () => {
+      active = false
       window.clearInterval(timer)
       v.removeEventListener('timeupdate', onFrame)
       v.removeEventListener('error', onError)
@@ -592,12 +887,16 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
-      if (e.key === 'Escape') { if (fullscreen) setFullscreen(false); else back() }
-      else if (e.key === 'f' || e.key === 'F' || e.key === 'F11') { e.preventDefault(); setFullscreen(f => !f) }
+      if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
+      if (e.key === 'Escape') { if (fullscreen) setFullscreen(false); else back(); return }
+      if (e.key === 'F11') { e.preventDefault(); setFullscreen(f => !f); return }
+      if (e.ctrlKey || e.altKey || e.metaKey) return
+      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); setFullscreen(f => !f) }
       else if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn() }
       else if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut() }
       else if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset() }
       else if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot() }
+      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); if (video.current) { const nextMuted = !video.current.muted; video.current.muted = nextMuted; setMuted(nextMuted); setTick(t => t + 1) } }
       else if (e.key === '[' && prevEvent) { e.preventDefault(); app.go({ name: 'event', event: prevEvent, download: false }) }
       else if (e.key === ']' && nextEvent) { e.preventDefault(); app.go({ name: 'event', event: nextEvent, download: false }) }
       else if (e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); toggle() }
@@ -608,39 +907,80 @@ export function Recorded(props: { title: string; detail: string; url: string; to
     return () => window.removeEventListener('keydown', key)
   })
   const buffering = !!v && !v.paused && v.readyState < 3
-  const position = problem ? (props.streaming ? 'Recording unavailable' : problem) : !ready || buffering ? (props.streaming ? 'Buffering recording…' : 'Loading recording…')
-    : ended ? 'Recording complete'
-    : `${props.event ? `${wallClock(props.event.time + current)} (approx.)` : 'RECORDED'} · ${playbackClock(current)} / ${duration > 0 ? playbackClock(duration) : '—'}`
+  const playing = !!v && !v.paused && !ended
+  const canSeek = ready && duration > 0
+  const [stateTone, stateText]: [PillTone, string] = problem ? ['bad', props.streaming ? 'Recording unavailable' : problem]
+    : !ready || buffering ? ['busy', props.streaming ? 'Buffering…' : 'Loading…']
+    : ended ? ['idle', 'Recording complete']
+    : playing ? ['rec', 'Playing'] : ['paused', 'Paused']
+  const approx = props.event && ready && !problem ? `${wallClock(props.event.time + current)} (approx.)` : ''
+  const sourceDetail = problem && props.streaming ? problem : props.detail
 
   const controls = (
-    <div className={fullscreen ? 'controls glass' : 'stack'}>
-      <div className="status">{app.status || position}</div>
-      <input type="range" min={0} max={Math.max(1, Math.round(duration))} step={100} value={Math.round(current)} disabled={!ready || duration <= 0}
-        aria-label="Recording timeline" onChange={e => seekTo(Number(e.target.value))} />
-      <div className="toolbar">
-        <Button onClick={back}>Back</Button>
-        {props.event && <Button disabled={!prevEvent} onClick={() => prevEvent && app.go({ name: 'event', event: prevEvent, download: false })} title="Newer event ([)">‹ Newer</Button>}
-        {props.event && <Button disabled={!nextEvent} onClick={() => nextEvent && app.go({ name: 'event', event: nextEvent, download: false })} title="Older event (])">Older ›</Button>}
-        <Button disabled={!ready || duration <= 0} onClick={() => seek(-10000)} title="Rewind 10 seconds"><Icon name="rewind" size={15} /> 10s</Button>
-        <Button disabled={!ready} onClick={toggle} title={v && !v.paused && !ended ? 'Pause' : 'Play'}>{ended ? 'Replay' : <Icon name={v && !v.paused ? 'pause' : 'play'} size={16} />}</Button>
-        <Button disabled={!ready || duration <= 0} onClick={() => seek(10000)} title="Forward 10 seconds">10s <Icon name="rewind" size={15} style={{ transform: 'scaleX(-1)' }} /></Button>
-        <Button disabled={!ready} onClick={() => { if (v) { v.muted = !muted; setMuted(!muted) } }}>{muted ? 'Audio off' : 'Audio on'}</Button>
-        <Button disabled={!ready} onClick={() => { const next = speed === 1 ? 2 : speed === 2 ? 4 : 1; if (v) v.playbackRate = next; setSpeed(next) }}>{speed}x</Button>
-        <Button disabled={!ready} onClick={snapshot} title="Save snapshot (S)"><Icon name="snapshot" size={15} /> Snapshot</Button>
-        {(props.event || props.localEventId) && <Button disabled={saving} onClick={saveClip} title="Download this recording as MP4">{saving ? 'Saving…' : <><Icon name="download" size={15} /> Save clip</>}</Button>}
-        <Button onClick={() => setFullscreen(f => !f)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'}>{fullscreen ? 'Exit full screen' : <><Icon name="fullscreen" size={15} /> Full screen</>}</Button>
-        <Button onClick={() => goLive(app, props.event)}>{props.event ? 'Go live' : 'Cameras'}</Button>
+    <div className={`plyr-dock${fullscreen ? ' overlay' : ''}`}>
+      <div className="plyr-meta">
+        <StatusPill tone={stateTone}>{stateText}</StatusPill>
+        <span className="plyr-note">{app.status || approx || (props.event ? '' : 'Recorded footage')}</span>
+        <span className="plyr-time"><b>{playbackClock(current)}</b><span className="plyr-sep">/</span>{duration > 0 ? playbackClock(duration) : '—'}</span>
+      </div>
+      <div className="plyr-track">
+        <Scrubber max={Math.round(duration)} value={Math.round(current)} step={100} disabled={!canSeek} label="Recording timeline" onChange={seekTo} />
+      </div>
+      <div className="plyr-bar">
+        <div className="plyr-zone left">
+          <div className="plyr-group">
+            <PBtn icon="chevronLeft" label="Back" onClick={back} title="Back (Esc)" />
+          </div>
+          {props.event && (
+            <div className="plyr-group" role="group" aria-label="Event navigation">
+              <PBtn icon="chevronLeft" label="Newer" disabled={!prevEvent} onClick={() => prevEvent && app.go({ name: 'event', event: prevEvent, download: false })} title="Newer event ([)" />
+              <span className="plyr-divider" aria-hidden="true" />
+              <PBtn label="Older" disabled={!nextEvent} onClick={() => nextEvent && app.go({ name: 'event', event: nextEvent, download: false })} title="Older event (])"><Icon name="chevronRight" size={16} /></PBtn>
+            </div>
+          )}
+        </div>
+        <div className="plyr-zone center">
+          <div className="plyr-transport">
+            <PBtn icon="rewind" label="10s" disabled={!canSeek} onClick={() => seek(-10000)} title="Rewind 10 seconds (←)" />
+            <PBtn className="plyr-play" icon={ended ? 'refresh' : playing ? 'pause' : 'play'} disabled={!ready} onClick={toggle} title={ended ? 'Replay (Space)' : playing ? 'Pause (Space)' : 'Play (Space)'} />
+            <PBtn label="10s" disabled={!canSeek} onClick={() => seek(10000)} title="Forward 10 seconds (→)"><Icon name="rewind" size={16} style={FORWARD} /></PBtn>
+          </div>
+          <div className="plyr-group">
+            <PBtn icon={muted ? 'volumeOff' : 'volume'} on={!muted} disabled={!ready} onClick={() => { if (v) { v.muted = !muted; setMuted(!muted) } }} title={muted ? 'Turn audio on' : 'Mute audio'} />
+            <PBtn className="plyr-speed" label={`${speed}×`} on={speed > 1} disabled={!ready} title="Playback speed"
+              onClick={() => { const next = speed === 1 ? 2 : speed === 2 ? 4 : 1; if (v) v.playbackRate = next; setSpeed(next) }} />
+          </div>
+        </div>
+        <div className="plyr-zone right">
+          <div className="plyr-group">
+            <PBtn icon="snapshot" label="Snapshot" disabled={!ready} onClick={snapshot} title="Save snapshot (S)" />
+            {(props.event || props.localEventId) && <PBtn icon="download" label={saving ? 'Saving…' : 'Save clip'} disabled={saving} onClick={saveClip} title="Download this recording as MP4" />}
+            <PBtn icon="fullscreen" label={fullscreen ? 'Exit' : 'Full screen'} on={fullscreen} onClick={() => setFullscreen(f => !f)} title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen (F)'} />
+          </div>
+          <PBtn className="plyr-live" icon={props.event ? undefined : 'grid'} onClick={() => goLive(app, props.event)} title={props.event ? 'Watch this camera live' : 'Back to cameras'}>
+            {props.event && <span className="plyr-live-dot" aria-hidden="true" />}<span className="lbl">{props.event ? 'Go live' : 'Cameras'}</span>
+          </PBtn>
+        </div>
       </div>
     </div>
   )
 
   return (
     <div className={`page player-page${fullscreen ? ' fullscreen' : ''}`}>
-      {!fullscreen && <Heading title={props.title} status={problem && props.streaming ? problem : props.detail} back={{ label: 'Back', onClick: back }} />}
+      {!fullscreen && (
+        <header className="plyr-head">
+          <button type="button" className="plyr-head-back" onClick={back} title="Back (Esc)" aria-label="Back"><Icon name="chevronLeft" size={17} /></button>
+          <div className="plyr-head-title">
+            <h1>{props.title}</h1>
+            <span className={`plyr-head-sub${problem && props.streaming ? ' bad' : ''}`}>{sourceDetail}</span>
+          </div>
+          <span className="plyr-badge"><Icon name="history" size={13} /> Recorded</span>
+        </header>
+      )}
       <div ref={stage} className={`player stage${fullscreen ? ' fullscreen' : ''}${fullscreen && idle ? ' idle' : ''}`}
         onWheel={e => { zp.onWheel(e) }} onMouseDown={zp.onMouseDown}
         onDoubleClick={e => { if (zp.consumeDrag()) return; if ((e.target as HTMLElement).tagName === 'VIDEO') setFullscreen(f => !f) }}>
-        {fullscreen && <div className="caption" style={{ top: 18, transform: 'none', background: 'transparent', textShadow: '0 1px 3px #000', opacity: idle ? 0 : 1 }}>{props.title} · {props.detail}</div>}
+        {fullscreen && <div className="plyr-caption"><span className="plyr-caption-title">{props.title}</span><span className="plyr-caption-sub">{sourceDetail}</span></div>}
         <div className="zoom-layer" style={zp.style}>
           <video ref={video} playsInline />
         </div>
@@ -652,7 +992,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
             <Button className="small" onClick={zp.reset} title="Reset zoom (0)">Reset</Button>
           </div>
         )}
-        {fullscreen && <div className="controls" style={{ position: 'absolute', left: 12, right: 12, bottom: 12 }}>{controls}</div>}
+        {fullscreen && controls}
       </div>
       {!fullscreen && controls}
     </div>

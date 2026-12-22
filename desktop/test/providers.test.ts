@@ -8,12 +8,14 @@ import {
   OnvifProvider,
   buildWsseHeader,
   chooseHdAndSdProfiles,
+  inspectOnvifDevice,
   isLanHost,
   normalizeOnvifXaddr,
   parseMediaProfiles,
   parseMediaServiceUri,
   parseProbeMatch,
   parseStreamUri,
+  parseSystemDateAndTime,
   type OnvifResolvedDevice
 } from '../src/main/providers/onvif'
 import { RtspProvider } from '../src/main/providers/rtsp'
@@ -292,5 +294,215 @@ describe('ONVIF discovery, SOAP parsing, WS-Security & OnvifProvider', () => {
     expect(cams[0].streams[0].password).toBe('onvif-password')
     expect(cams[0].capabilities.localAiSupported).toBe(true)
     expect(cams[0].capabilities.audio).toBe(true)
+  })
+
+  it('removes a single camera from a multi-camera RTSP source without removing the rest', async () => {
+    const dir = makeTempDir()
+    const box = fakeBox()
+    const appLock = new AppLockVault(join(dir, 'lock.bin'), box)
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), box)
+    const sessionVault = new SessionVault(appLock, sourceVault)
+    await appLock.createPin('123456')
+
+    const sources = new SourceManager(sessionVault, {
+      onCamerasLoaded: vi.fn(),
+      onSourcesChanged: vi.fn(),
+      startAlerts: vi.fn(),
+      stopAlerts: vi.fn(),
+      alertsEnabled: () => false
+    })
+
+    const first = await sources.addRtspCamera({
+      name: 'Front Door',
+      hdUrl: 'rtsp://192.168.1.50:554/stream1',
+      username: 'u1',
+      password: 'p1'
+    })
+    const second = await sources.addRtspCamera({
+      name: 'Back Patio',
+      hdUrl: 'rtsp://192.168.1.51:554/stream1',
+      username: 'u2',
+      password: 'p2'
+    })
+    expect(second.source.instanceId).toBe(first.source.instanceId)
+    expect(second.cameras).toHaveLength(2)
+
+    const frontKey = second.cameras.find(c => c.name === 'Front Door')!.key
+    const backKey = second.cameras.find(c => c.name === 'Back Patio')!.key
+
+    // Remove only Front Door -> Back Patio and the source remain intact, Front Door secrets deleted
+    const afterOne = await sources.removeCamera(first.source.instanceId, frontKey)
+    expect(afterOne.sources).toHaveLength(1)
+    expect(afterOne.sources[0].cameraCount).toBe(1)
+    expect(afterOne.cameras.map(c => c.name)).toEqual(['Back Patio'])
+    const rec = sourceVault.get(first.source.instanceId)!
+    expect(Object.values(rec.secrets)).not.toContain('p1')
+    expect(Object.values(rec.secrets)).toContain('p2')
+
+    // Removing the last remaining camera removes the now-empty source cleanly
+    const afterLast = await sources.removeCamera(first.source.instanceId, backKey)
+    expect(afterLast.sources).toHaveLength(0)
+    expect(afterLast.cameras).toHaveLength(0)
+  })
+
+  it('edits an individual RTSP camera without leaking or clobbering saved passwords', async () => {
+    const dir = makeTempDir()
+    const box = fakeBox()
+    const appLock = new AppLockVault(join(dir, 'lock.bin'), box)
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), box)
+    const sessionVault = new SessionVault(appLock, sourceVault)
+    await appLock.createPin('123456')
+
+    const sources = new SourceManager(sessionVault, {
+      onCamerasLoaded: vi.fn(),
+      onSourcesChanged: vi.fn(),
+      startAlerts: vi.fn(),
+      stopAlerts: vi.fn(),
+      alertsEnabled: () => false
+    })
+
+    const added = await sources.addRtspCamera({
+      name: 'Garage',
+      hdUrl: 'rtsp://192.168.1.50:554/stream1',
+      username: 'camuser',
+      password: 'initial-secret',
+      audio: true
+    })
+    const camKey = added.cameras[0].key
+    const instanceId = added.source.instanceId
+
+    // getEditableCamera exposes metadata & hasPassword flag, never the plaintext password
+    const info = sources.getEditableCamera(instanceId, camKey)
+    expect(info).toEqual({
+      instanceId,
+      cameraKey: camKey,
+      providerId: 'rtsp',
+      name: 'Garage',
+      hdUrl: 'rtsp://192.168.1.50:554/stream1',
+      username: 'camuser',
+      hasPassword: true,
+      groupLabel: 'RTSP Cameras',
+      audio: true
+    })
+    expect(JSON.stringify(info)).not.toContain('initial-secret')
+
+    // Updating name, URL, SD stream & audio while leaving password blank preserves the stored password
+    const updated1 = await sources.updateCamera({
+      instanceId,
+      cameraKey: camKey,
+      name: 'Garage Door',
+      hdUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      sdUrl: 'rtsp://192.168.1.50:554/stream2',
+      username: 'camuser',
+      audio: false
+    })
+    expect(updated1.cameras[0].name).toBe('Garage Door')
+    expect(updated1.cameras[0].qualities).toEqual(['HD', 'SD'])
+    expect(updated1.cameras[0].capabilities.audio).toBe(false)
+    const raw1 = await sources.listAllCameras(true)
+    expect(raw1[0].streams[0].address).toBe('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8')
+    expect(raw1[0].streams[0].transport).toBe('hls')
+    expect(raw1[0].streams[1].transport).toBe('rtsp')
+    expect(raw1[0].streams[0].password).toBe('initial-secret')
+
+    // Rotating password updates it; clearing password removes it completely
+    await sources.updateCamera({
+      instanceId,
+      cameraKey: camKey,
+      name: 'Garage Door',
+      hdUrl: 'rtsp://192.168.1.55:554/hd',
+      username: 'newuser',
+      password: 'rotated-secret',
+      audio: true
+    })
+    const raw2 = await sources.listAllCameras(true)
+    expect(raw2[0].streams[0].username).toBe('newuser')
+    expect(raw2[0].streams[0].password).toBe('rotated-secret')
+
+    await sources.updateCamera({
+      instanceId,
+      cameraKey: camKey,
+      name: 'Garage Door',
+      hdUrl: 'rtsp://192.168.1.55:554/hd',
+      username: '',
+      clearPassword: true,
+      audio: true
+    })
+    const infoCleared = sources.getEditableCamera(instanceId, camKey)
+    expect(infoCleared.hasPassword).toBe(false)
+    expect(infoCleared.username).toBeUndefined()
+
+    // Duplicate stream URL in the same RTSP group is rejected cleanly instead of duplicating the tile
+    await expect(sources.addRtspCamera({
+      name: 'Garage Duplicate',
+      hdUrl: 'rtsp://192.168.1.55:554/hd'
+    })).rejects.toThrow('already in')
+  })
+
+  it('handles out-of-range numeric XML entities in ONVIF responses without throwing RangeError', () => {
+    const xml = `<ProbeMatch><XAddrs>http://192.168.1.90:8000/onvif/device_service</XAddrs><Scopes>onvif://www.onvif.org/name/Cam&#99999999;Test</Scopes></ProbeMatch>`
+    const parsed = parseProbeMatch(xml)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.host).toBe('192.168.1.90')
+  })
+
+  it('parses ONVIF GetSystemDateAndTime and authenticates with clock-skew sync and HTTP Digest retry', async () => {
+    const dtXml = `
+      <tds:GetSystemDateAndTimeResponse>
+        <tds:SystemDateAndTime>
+          <tt:UTCDateTime>
+            <tt:Time><tt:Hour>14</tt:Hour><tt:Minute>30</tt:Minute><tt:Second>05</tt:Second></tt:Time>
+            <tt:Date><tt:Year>2025</tt:Year><tt:Month>6</tt:Month><tt:Day>15</tt:Day></tt:Date>
+          </tt:UTCDateTime>
+        </tds:SystemDateAndTime>
+      </tds:GetSystemDateAndTimeResponse>`
+    expect(parseSystemDateAndTime(dtXml)).toBe(Date.UTC(2025, 5, 15, 14, 30, 5))
+
+    const { createServer } = await import('node:http')
+    let sawDigest = false
+    let sawAdjustedCreated = false
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', c => chunks.push(c))
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8')
+        if (body.includes('GetSystemDateAndTime')) {
+          res.writeHead(200, { 'Content-Type': 'application/soap+xml' })
+          res.end(dtXml)
+          return
+        }
+        const auth = String(req.headers.authorization ?? '')
+        if (!auth.startsWith('Digest ')) {
+          res.writeHead(401, { 'WWW-Authenticate': 'Digest realm="onvif", nonce="nonce123", qop="auth"' })
+          res.end()
+          return
+        }
+        sawDigest = true
+        if (body.includes('<Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">2025-06-15T14:30:')) {
+          sawAdjustedCreated = true
+        }
+        res.writeHead(200, { 'Content-Type': 'application/soap+xml' })
+        if (body.includes('GetDeviceInformation')) {
+          res.end('<tds:GetDeviceInformationResponse><tds:Manufacturer>TestCam</tds:Manufacturer><tds:Model>M1</tds:Model></tds:GetDeviceInformationResponse>')
+        } else if (body.includes('GetCapabilities')) {
+          res.end('<tds:GetCapabilitiesResponse/>')
+        } else if (body.includes('GetProfiles')) {
+          res.end(`<trt:GetProfilesResponse><trt:Profiles token="main"><tt:Name>Main</tt:Name><tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles></trt:GetProfilesResponse>`)
+        } else {
+          res.end('<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://127.0.0.1:554/stream1</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>')
+        }
+      })
+    })
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as { port: number }).port
+    try {
+      const inspected = await inspectOnvifDevice(`http://127.0.0.1:${port}/onvif/device_service`, 'admin', 'secret')
+      expect(sawDigest).toBe(true)
+      expect(sawAdjustedCreated).toBe(true)
+      expect(inspected.manufacturer).toBe('TestCam')
+      expect(inspected.hdUrl).toBe('rtsp://127.0.0.1:554/stream1')
+    } finally {
+      await new Promise<void>(r => server.close(() => r()))
+    }
   })
 })

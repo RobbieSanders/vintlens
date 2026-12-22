@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseCommunityCatalog } from '../src/main/plugins/catalog'
+import { extractPluginIntentFromArgv, parsePluginIntent } from '../src/main/plugins/deepLink'
 import { PluginHost, safeWorkerEnv } from '../src/main/plugins/host'
-import { PluginManager, extractZipSafely } from '../src/main/plugins/manager'
+import { PluginManager, extractZipSafely, isPrivateOrLoopbackHost } from '../src/main/plugins/manager'
 import { validateManifest } from '../src/main/plugins/protocol'
 import { SourceManager } from '../src/main/sources'
 import { AppLockVault, SessionVault, SourceVault, type SecretBox } from '../src/main/vault'
@@ -22,6 +25,7 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   while (activeHosts.length) activeHosts.pop()!.dispose()
   while (activeManagers.length) activeManagers.pop()!.disposeAll()
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true })
@@ -45,23 +49,24 @@ function fakeBox(): SecretBox {
 }
 
 /** Builds a minimal valid uncompressed/deflated .zip buffer in memory for testing. */
-function makeZip(entries: Array<{ name: string; content: string; deflate?: boolean }>): Buffer {
+function makeZip(entries: Array<{ name: string; content: string | Buffer; deflate?: boolean; spoofUncompressedSize?: number }>): Buffer {
   const localParts: Buffer[] = []
   const centralParts: Buffer[] = []
   let offset = 0
 
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8')
-    const raw = Buffer.from(entry.content, 'utf8')
+    const raw = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content, 'utf8')
     const data = entry.deflate ? deflateRawSync(raw) : raw
     const method = entry.deflate ? 8 : 0
+    const declaredSize = entry.spoofUncompressedSize ?? raw.length
 
     const local = Buffer.alloc(30 + nameBuf.length)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4)
     local.writeUInt16LE(method, 8)
     local.writeUInt32LE(data.length, 18)
-    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt32LE(declaredSize, 22)
     local.writeUInt16LE(nameBuf.length, 26)
     nameBuf.copy(local, 30)
 
@@ -71,7 +76,7 @@ function makeZip(entries: Array<{ name: string; content: string; deflate?: boole
     central.writeUInt16LE(20, 6)
     central.writeUInt16LE(method, 10)
     central.writeUInt32LE(data.length, 20)
-    central.writeUInt32LE(raw.length, 24)
+    central.writeUInt32LE(declaredSize, 24)
     central.writeUInt16LE(nameBuf.length, 28)
     central.writeUInt32LE(offset, 42)
     nameBuf.copy(central, 46)
@@ -185,6 +190,103 @@ describe('Phase 4 plugin manifest & safe ZIP extraction', () => {
     ])
     extractZipSafely(goodZip, dest)
     expect(() => extractZipSafely(makeZip([{ name: '../evil.txt', content: 'nope' }]), makeTempDir())).toThrow('path traversal')
+  })
+
+  it('enforces the 60 MB limit against actual inflated bytes even when ZIP header uncompressedSize is spoofed', () => {
+    // 61 MB of zeros compresses to ~60 KB with DEFLATE, while the header claims only 16 bytes.
+    const bomb = makeZip([
+      { name: 'bomb.bin', content: Buffer.alloc(61 * 1024 * 1024), deflate: true, spoofUncompressedSize: 16 }
+    ])
+    expect(() => extractZipSafely(bomb, makeTempDir())).toThrow('maximum allowed size')
+
+    // Multi-entry cumulative inflated bytes must also be tracked by actual data.length.
+    const twoSmallSpoofed = makeZip([
+      { name: 'a.bin', content: Buffer.alloc(400, 65), deflate: true, spoofUncompressedSize: 10 },
+      { name: 'b.bin', content: Buffer.alloc(400, 66), deflate: true, spoofUncompressedSize: 10 }
+    ])
+    expect(() => extractZipSafely(twoSmallSpoofed, makeTempDir(), 500)).toThrow('maximum allowed size')
+  })
+
+  it('classifies private, link-local, and loopback IPv4/IPv6 hostnames accurately', () => {
+    for (const host of [
+      'localhost', 'LOCALHOST.', 'sub.localhost', '0.0.0.0',
+      '127.0.0.1', '127.255.255.254', '10.0.0.1', '192.168.1.10',
+      '172.16.0.1', '172.31.255.254', '169.254.169.254',
+      '::1', '[::1]', '::', 'fc00::1', 'fd12:3456:789a::1',
+      'fe80::1', '[fe80::1%eth0]', 'febf::1',
+      '::ffff:127.0.0.1', '[::ffff:7f00:1]', '[::ffff:10.0.0.1]',
+      '[::ffff:169.254.169.254]', '[::ffff:192.168.1.5]', '[::ffff:172.20.0.1]'
+    ]) {
+      expect(isPrivateOrLoopbackHost(host), `expected private/loopback: ${host}`).toBe(true)
+    }
+
+    for (const host of [
+      'github.com', 'objects.githubusercontent.com',
+      '1.1.1.1', '8.8.8.8', '172.15.255.255', '172.32.0.1', '192.167.1.1',
+      '2606:4700:4700::1111', '[2606:4700:4700::1111]', '[::ffff:1.1.1.1]'
+    ]) {
+      expect(isPrivateOrLoopbackHost(host), `expected public: ${host}`).toBe(false)
+    }
+  })
+
+  it('parses argusview://install-plugin deep links and local .avplugin files while rejecting unsafe targets', () => {
+    const deep = parsePluginIntent('argusview://install-plugin?url=https%3A%2F%2Fgithub.com%2Forg%2Frepo%2Freleases%2Fdownload%2Fv1%2Fmy-cam.avplugin')
+    expect(deep).toEqual({
+      kind: 'url',
+      url: 'https://github.com/org/repo/releases/download/v1/my-cam.avplugin',
+      host: 'github.com',
+      filename: 'my-cam.avplugin'
+    })
+
+    const upper = parsePluginIntent('ARGUSVIEW://INSTALL-PLUGIN/?url=https://example.com/My%20Plugin.zip')
+    expect(upper).toEqual({
+      kind: 'url',
+      url: 'https://example.com/My%20Plugin.zip',
+      host: 'example.com',
+      filename: 'My Plugin.zip'
+    })
+
+    const localWin = parsePluginIntent('"C:\\Users\\demo\\Downloads\\connector.avplugin"')
+    expect(localWin).toEqual({
+      kind: 'file',
+      path: 'C:\\Users\\demo\\Downloads\\connector.avplugin',
+      filename: 'connector.avplugin'
+    })
+
+    const localPosix = parsePluginIntent('/tmp/community-cam.AVPLUGIN')
+    expect(localPosix).toEqual({
+      kind: 'file',
+      path: '/tmp/community-cam.AVPLUGIN',
+      filename: 'community-cam.AVPLUGIN'
+    })
+
+    // Unsafe or unrelated inputs must return null
+    expect(parsePluginIntent('argusview://other?url=https://github.com/a.zip')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=http://github.com/a.zip')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=file:///C:/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=https://127.0.0.1/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=https://localhost/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=https://169.254.169.254/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=https://[::1]/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=https://[fe80::1]/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('argusview://install-plugin?url=https://[fd00::1]/a.avplugin')).toBeNull()
+    expect(parsePluginIntent('http://example.com/plugin.avplugin')).toBeNull()
+    expect(parsePluginIntent('--flag=foo.avplugin')).toBeNull()
+    expect(parsePluginIntent('C:\\Users\\demo\\Downloads\\archive.zip')).toBeNull()
+    expect(parsePluginIntent('.avplugin')).toBeNull()
+
+    // argv scanning skips executable at index 0 and flags
+    expect(extractPluginIntentFromArgv([
+      'C:\\Program Files\\ArgusView\\ArgusView.exe',
+      '--allow-file-access',
+      'C:\\Users\\demo\\Downloads\\cam.avplugin'
+    ])).toEqual({
+      kind: 'file',
+      path: 'C:\\Users\\demo\\Downloads\\cam.avplugin',
+      filename: 'cam.avplugin'
+    })
+    expect(extractPluginIntentFromArgv(['C:\\ignored.avplugin', '--background'])).toBeNull()
   })
 })
 
@@ -346,9 +448,8 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
     expect(sourceVault.byProvider('sync-cloud')).toEqual([])
   })
 
-  it('installs a plugin cleanly from a .zip package', async () => {
+  it('installs a plugin cleanly from both .zip and .avplugin packages', async () => {
     const dir = makeTempDir()
-    const zipPath = join(dir, 'sample-plugin.zip')
     const zipBuf = makeZip([
       {
         name: 'zip-cam/manifest.json',
@@ -361,7 +462,12 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
         deflate: true
       }
     ])
+    const zipPath = join(dir, 'sample-plugin.zip')
+    const avpluginPath = join(dir, 'sample-plugin.avplugin')
+    const badPath = join(dir, 'sample-plugin.txt')
     writeFileSync(zipPath, zipBuf)
+    writeFileSync(avpluginPath, zipBuf)
+    writeFileSync(badPath, zipBuf)
 
     const sourceVault = new SourceVault(join(dir, 'sources.bin'), fakeBox())
     const manager = new PluginManager(join(dir, 'plugins'), sourceVault, {
@@ -370,10 +476,140 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
     }, { workerScript: WORKER_SCRIPT, useElectronUtility: false })
     activeManagers.push(manager)
 
-    const installed = await manager.installFromZip(zipPath)
-    expect(installed.id).toBe('zip-cam')
+    const installedZip = await manager.installFromZip(zipPath)
+    expect(installedZip.id).toBe('zip-cam')
+    expect(installedZip.status).toBe('running')
+    expect(installedZip.setupSchema).toHaveLength(1)
+
+    const installedAv = await manager.installFromZip(avpluginPath)
+    expect(installedAv.id).toBe('zip-cam')
+    expect(installedAv.status).toBe('running')
+
+    await expect(manager.installFromZip(badPath)).rejects.toThrow('.avplugin or .zip')
+  })
+
+  it('re-validates redirected URLs in installFromUrl against private/loopback IPv4 & IPv6 hosts', async () => {
+    const dir = makeTempDir()
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), fakeBox())
+    const manager = new PluginManager(join(dir, 'plugins'), sourceVault, {
+      onPluginLoaded: vi.fn(),
+      onPluginUnloaded: vi.fn()
+    }, { workerScript: WORKER_SCRIPT, useElectronUtility: false })
+    activeManagers.push(manager)
+
+    const pluginBytes = makeZip([
+      {
+        name: 'url-cam/manifest.json',
+        content: JSON.stringify({ id: 'url-cam', name: 'URL Cam', version: '1.0.0', apiVersion: 1, entry: 'index.cjs', capabilities: ['rtsp'] }),
+        deflate: true
+      },
+      {
+        name: 'url-cam/index.cjs',
+        content: 'module.exports = { setupSchema: () => [], connect: async () => ({ status: "connected" }), listCameras: async () => [] };',
+        deflate: true
+      }
+    ])
+
+    const makeMockResponse = (finalUrl: string, bodyBytes: Buffer = pluginBytes): Response => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(bodyBytes))
+          controller.close()
+        }
+      })
+      const resp = new Response(stream, { status: 200, headers: { 'content-length': String(bodyBytes.length) } })
+      Object.defineProperty(resp, 'url', { value: finalUrl })
+      return resp
+    }
+
+    const blockedRedirects = [
+      'https://localhost/evil.zip',
+      'https://127.0.0.1/evil.zip',
+      'https://10.0.0.5/evil.zip',
+      'https://192.168.1.20/evil.zip',
+      'https://172.16.4.2/evil.zip',
+      'https://169.254.169.254/latest/meta-data',
+      'https://[::1]/evil.zip',
+      'https://[fc00::1]/evil.zip',
+      'https://[fe80::1]/evil.zip',
+      'https://[::ffff:127.0.0.1]/evil.zip'
+    ]
+    for (const target of blockedRedirects) {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeMockResponse(target))
+      await expect(manager.installFromUrl('https://github.com/org/repo/releases/download/v1/cam.avplugin')).rejects.toThrow('private or local network')
+    }
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeMockResponse('http://cdn.example.com/cam.avplugin'))
+    await expect(manager.installFromUrl('https://github.com/org/repo/releases/download/v1/cam.avplugin')).rejects.toThrow('insecure URL')
+
+    // Public HTTPS redirect succeeds cleanly (and verifies SHA-256 when provided)
+    const validSha = createHash('sha256').update(pluginBytes).digest('hex')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeMockResponse('https://objects.githubusercontent.com/assets/url-cam.avplugin'))
+    await expect(manager.installFromUrl('https://github.com/org/repo/releases/download/v1/url-cam.avplugin', '0'.repeat(64))).rejects.toThrow('SHA-256 mismatch')
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeMockResponse('https://objects.githubusercontent.com/assets/url-cam.avplugin'))
+    const installed = await manager.installFromUrl('https://github.com/org/repo/releases/download/v1/url-cam.avplugin', validSha)
+    expect(installed.id).toBe('url-cam')
     expect(installed.status).toBe('running')
-    expect(installed.setupSchema).toHaveLength(1)
+  })
+
+  it('validates and normalizes community catalog entries while filtering unsafe URLs', () => {
+    const base = 'https://plugins.example.com'
+    const sha = 'a'.repeat(64)
+    const res = parseCommunityCatalog({
+      plugins: [
+        {
+          id: 'valid-cam',
+          name: 'Valid Cam',
+          brand: 'Valid',
+          version: '1.2.3',
+          author: '@dev',
+          summary: 'Works great',
+          tags: ['LAN', 'HD'],
+          downloadUrl: './downloads/valid.avplugin',
+          sha256: sha,
+          repoUrl: 'https://github.com/dev/valid-cam',
+          unofficial: true
+        },
+        {
+          id: 'valid-cam',
+          name: 'Duplicate ID',
+          version: '2.0.0',
+          summary: 'Should be skipped',
+          downloadUrl: 'https://example.com/dup.avplugin'
+        },
+        {
+          id: 'insecure-cam',
+          name: 'Insecure',
+          version: '1.0.0',
+          summary: 'HTTP should be rejected',
+          downloadUrl: 'http://example.com/insecure.avplugin'
+        },
+        {
+          id: 'private-cam',
+          name: 'Private',
+          version: '1.0.0',
+          summary: 'Private host should be rejected',
+          downloadUrl: 'https://192.168.1.5/evil.avplugin'
+        }
+      ]
+    }, base)
+
+    expect(res.sourceUrl).toBe(base)
+    expect(res.plugins).toHaveLength(1)
+    expect(res.plugins[0]).toEqual({
+      id: 'valid-cam',
+      name: 'Valid Cam',
+      brand: 'Valid',
+      version: '1.2.3',
+      author: '@dev',
+      summary: 'Works great',
+      tags: ['LAN', 'HD'],
+      downloadUrl: 'https://plugins.example.com/downloads/valid.avplugin',
+      sha256: sha,
+      repoUrl: 'https://github.com/dev/valid-cam',
+      unofficial: true
+    })
   })
 
   it('connects and verifies a declarative plugin end-to-end through SourceManager without orphan records on failure', async () => {
@@ -408,12 +644,12 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
     expect(mfa).toEqual({ status: 'mfa_required', prompt: 'Enter 6-digit SMS code' })
     expect(sourceVault.list()).toHaveLength(0)
 
-    // Wrong verification code fails cleanly with zero orphan source records
+    // Wrong verification code fails cleanly with zero orphan source records,
+    // and keeps the pending MFA session alive so the user can retry the code without re-logging in
     await expect(sources.verifyPluginSource('ring-community', '000000')).rejects.toThrow('Invalid code')
     expect(sourceVault.list()).toHaveLength(0)
 
-    // Full connect + MFA succeeds and returns namespaced CameraView
-    await sources.connectPluginSource('ring-community', { email: 'mfa@test', password: 'pw9' }, 'Home Ring')
+    // Retrying immediately with the right code succeeds without calling connectPluginSource again
     const done = await sources.verifyPluginSource('ring-community', '123456')
     expect(done.status).toBe('connected')
     if (done.status === 'connected') {
@@ -441,5 +677,64 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
         expect(second.cameras[0].key).not.toBe(second.cameras[1].key)
       }
     }
+  })
+
+  it('blocks path traversal in PluginManager.uninstall and manual-redirect SSRF in installFromUrl', async () => {
+    const dir = makeTempDir()
+    const pluginsDir = join(dir, 'plugins')
+    const outsideDir = join(dir, 'recordings')
+    mkdirSync(pluginsDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+    writeFileSync(join(outsideDir, 'keep.txt'), 'precious')
+
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), fakeBox())
+    const manager = new PluginManager(pluginsDir, sourceVault, {
+      onPluginLoaded: vi.fn(),
+      onPluginUnloaded: vi.fn()
+    }, { workerScript: WORKER_SCRIPT, useElectronUtility: false })
+    activeManagers.push(manager)
+
+    expect(await manager.uninstall('../recordings')).toBe(false)
+    expect(await manager.uninstall('..')).toBe(false)
+    expect(await manager.uninstall('bad/id')).toBe(false)
+    expect(join(outsideDir, 'keep.txt')).toBeTruthy()
+    const { existsSync } = await import('node:fs')
+    expect(existsSync(join(outsideDir, 'keep.txt'))).toBe(true)
+
+    // 302 redirect to loopback must be blocked BEFORE following the redirect
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:8080/evil.zip' } })
+    )
+    await expect(manager.installFromUrl('https://github.com/org/repo/releases/download/v1/cam.avplugin')).rejects.toThrow('insecure URL')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('cleans up brand-new plugins that crash on initial install without leaving orphan folders or hosts', async () => {
+    const dir = makeTempDir()
+    const pluginsDir = join(dir, 'plugins')
+    const brokenStaging = join(dir, 'broken-plugin')
+    mkdirSync(brokenStaging, { recursive: true })
+    writeFileSync(join(brokenStaging, 'manifest.json'), JSON.stringify({
+      id: 'broken-cam',
+      name: 'Broken Cam',
+      version: '1.0.0',
+      apiVersion: 1,
+      entry: 'index.cjs',
+      capabilities: ['rtsp']
+    }))
+    writeFileSync(join(brokenStaging, 'index.cjs'), 'throw new Error("boom on load")')
+
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), fakeBox())
+    const manager = new PluginManager(pluginsDir, sourceVault, {
+      onPluginLoaded: vi.fn(),
+      onPluginUnloaded: vi.fn()
+    }, { workerScript: WORKER_SCRIPT, useElectronUtility: false })
+    activeManagers.push(manager)
+
+    await expect(manager.installFromFolder(brokenStaging)).rejects.toThrow(/boom on load|failed to initialize/i)
+    expect(manager.get('broken-cam')).toBeUndefined()
+    expect(manager.list()).toHaveLength(0)
+    const { existsSync } = await import('node:fs')
+    expect(existsSync(join(pluginsDir, 'broken-cam'))).toBe(false)
   })
 })

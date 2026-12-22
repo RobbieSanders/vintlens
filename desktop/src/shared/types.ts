@@ -35,6 +35,7 @@ export interface HistoryView {
   cameraKey?: string
   sourceId?: string
   sourceName?: string
+  providerId?: string
   time: number
   panel: string
   device: string
@@ -100,6 +101,31 @@ export interface RtspCameraInput {
   audio?: boolean
 }
 
+export interface EditableCameraInfo {
+  instanceId: string
+  cameraKey: string
+  providerId: 'rtsp' | 'onvif'
+  name: string
+  hdUrl: string
+  sdUrl?: string
+  username?: string
+  hasPassword: boolean
+  groupLabel: string
+  audio: boolean
+}
+
+export interface CameraUpdateInput {
+  instanceId: string
+  cameraKey: string
+  name: string
+  hdUrl: string
+  sdUrl?: string
+  username?: string
+  password?: string
+  clearPassword?: boolean
+  audio?: boolean
+}
+
 export interface OnvifDiscoveredDevice {
   xaddr: string
   host: string
@@ -160,6 +186,29 @@ export interface InstalledPluginInfo {
   error?: string
 }
 
+export type PendingPluginInstall =
+  | { kind: 'url'; url: string; host: string; filename: string; sha256?: string }
+  | { kind: 'file'; path: string; filename: string }
+
+export interface CommunityPluginEntry {
+  id: string
+  name: string
+  brand?: string
+  version: string
+  author: string
+  summary: string
+  tags: string[]
+  downloadUrl: string
+  sha256?: string
+  repoUrl?: string
+  unofficial: boolean
+}
+
+export interface CommunityCatalogResult {
+  sourceUrl: string
+  plugins: CommunityPluginEntry[]
+}
+
 export type BridgeKind = 'go2rtc' | 'frigate' | 'homeassistant'
 
 export interface BridgeInspectResult {
@@ -175,6 +224,30 @@ export interface BridgeAddInput {
   label?: string
   username?: string
   password?: string
+  token?: string
+  rtspPort?: number
+  preferWebRtc?: boolean
+}
+
+export interface EditableBridgeInfo {
+  instanceId: string
+  kind: BridgeKind
+  baseUrl: string
+  label: string
+  username?: string
+  hasPassword: boolean
+  hasToken: boolean
+  rtspPort: number
+  preferWebRtc: boolean
+}
+
+export interface BridgeUpdateInput {
+  instanceId: string
+  baseUrl: string
+  label?: string
+  username?: string
+  password?: string
+  clearPassword?: boolean
   token?: string
   rtspPort?: number
   preferWebRtc?: boolean
@@ -327,6 +400,8 @@ export interface LocalAiEvent {
   time: number
   camera: string
   cameraKey: string
+  sourceName?: string
+  providerId?: string
   kind: string
   confidence: number
   arm: string

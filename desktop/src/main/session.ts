@@ -41,7 +41,7 @@ export class AppSession {
 
   static eventCameraKey(event: History): string {
     if (event.cameraKey) return event.cameraKey
-    if (event.sourceId) return makeCameraKey('plugin', event.sourceId, `${event.panel}:${event.device}`)
+    if (event.sourceId) return makeCameraKey(event.providerId || 'plugin', event.sourceId, `${event.panel}:${event.device}`)
     return `${event.panel}:${event.device}`
   }
 
@@ -67,6 +67,7 @@ export class AppSession {
         cameraKey: target?.key ?? camKey,
         sourceId: event.sourceId ?? target?.sourceId,
         sourceName: event.sourceName ?? target?.sourceName,
+        providerId: event.providerId ?? target?.providerId,
         time: event.time,
         panel: event.panel,
         device: event.device,

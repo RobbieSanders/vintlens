@@ -34,9 +34,23 @@ export function validWebhookUrl(raw: string): URL | null {
   }
 }
 
+/** Sanitizes an HTTP header value to printable Latin-1 without CRLF so Undici fetch never throws ByteString TypeError. */
+function safeHeaderValue(value: string): string {
+  return value
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u00b7/g, '-')
+    .replace(/[^\x20-\x7e]/g, '')
+    .trim()
+    .slice(0, 512)
+}
+
 export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent): { headers: Record<string, string>; body: string | Uint8Array } {
-  const headers: Record<string, string> = { 'User-Agent': 'VintLens-Desktop' }
-  if (config.secret.trim()) headers['X-VintLens-Secret'] = config.secret.trim()
+  const headers: Record<string, string> = { 'User-Agent': 'ArgusView-Desktop' }
+  const secret = safeHeaderValue(config.secret)
+  if (secret) headers['X-ArgusView-Secret'] = secret
   const iso = new Date(event.time).toISOString()
 
   if (config.format === 'discord') {
@@ -55,14 +69,14 @@ export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent):
     return {
       headers,
       body: JSON.stringify({
-        username: 'VintLens',
+        username: 'ArgusView',
         embeds: [{ title: event.kind, color, timestamp: iso, fields }]
       })
     }
   }
 
   if (config.format === 'ntfy') {
-    headers['Title'] = `VintLens: ${event.kind}`
+    headers['Title'] = safeHeaderValue(`ArgusView: ${event.kind}`)
     headers['Priority'] = event.kind === 'Doorbell pressed' || event.kind === 'Person lingering' ? 'high' : 'default'
     headers['Tags'] = event.kind === 'Doorbell pressed' ? 'bell' : event.kind.includes('Person') ? 'bust_in_silhouette' : event.kind.includes('Vehicle') ? 'car' : 'camera'
     const extra = event.confidence && event.confidence > 0 ? ` (${event.confidence}%)` : ''
@@ -70,8 +84,8 @@ export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent):
     const jpegMatch = config.includeSnapshot && event.snapshotDataUrl ? /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(event.snapshotDataUrl) : null
     if (jpegMatch) {
       headers['Content-Type'] = 'image/jpeg'
-      headers['Filename'] = 'vintlens-detection.jpg'
-      headers['Message'] = summary
+      headers['Filename'] = 'argusview-detection.jpg'
+      headers['Message'] = safeHeaderValue(summary)
       return { headers, body: new Uint8Array(Buffer.from(jpegMatch[1], 'base64')) }
     }
     headers['Content-Type'] = 'text/plain; charset=utf-8'
@@ -80,7 +94,7 @@ export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent):
 
   headers['Content-Type'] = 'application/json'
   const payload: Record<string, unknown> = {
-    app: 'VintLens',
+    app: 'ArgusView',
     event: event.kind,
     camera: event.camera,
     cameraKey: event.cameraKey,

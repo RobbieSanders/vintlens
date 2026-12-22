@@ -1,9 +1,9 @@
 import type {
-  AccessState, AiHardwareProfile, BridgeAddInput, BridgeInspectResult, CameraAiStatus, CameraSnapshotResponse, CameraView, ClipResult, DiagnosticsSnapshot, DvrStatus, EntryResult, ImportedRecording, InstalledPluginInfo, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
-  PopupPayload, PrefScope, PrefValue, PrefsSnapshot, RtspCameraInput, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamProbeResult, StreamRequest, WebRtcOfferResponse
+  AccessState, AiHardwareProfile, BridgeAddInput, BridgeInspectResult, BridgeUpdateInput, CameraAiStatus, CameraSnapshotResponse, CameraUpdateInput, CameraView, ClipResult, CommunityCatalogResult, DiagnosticsSnapshot, DvrStatus, EditableBridgeInfo, EditableCameraInfo, EntryResult, ImportedRecording, InstalledPluginInfo, LocalAiEvent, MotionSample, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OverviewView,
+  PendingPluginInstall, PopupPayload, PrefScope, PrefValue, PrefsSnapshot, RtspCameraInput, SnoozeState, SourceAuthResult, SourceSummary, StreamHandle, StreamProbeResult, StreamRequest, WebRtcOfferResponse
 } from '../../shared/types'
 
-const bridge = window.vintlens
+const bridge = window.argusview
 const call = <T>(channel: string, ...args: unknown[]): Promise<T> => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
@@ -25,7 +25,11 @@ export const api = {
   sources: () => call<SourceSummary[]>('sources:list'),
   cancelSourceAuth: () => call<void>('sources:cancel-auth'),
   removeSource: (instanceId: string) => call<{ sources: SourceSummary[]; cameras: CameraView[] }>('sources:remove', instanceId),
-  testRtspStream: (input: RtspCameraInput) => call<StreamProbeResult>('sources:rtsp-test', input),
+  removeSourceCamera: (instanceId: string, cameraKey: string) => call<{ sources: SourceSummary[]; cameras: CameraView[] }>('sources:remove-camera', instanceId, cameraKey),
+  getEditableCamera: (instanceId: string, cameraKey: string) => call<EditableCameraInfo>('sources:camera-get', instanceId, cameraKey),
+  updateSourceCamera: (input: CameraUpdateInput) => call<{ sources: SourceSummary[]; cameras: CameraView[] }>('sources:camera-update', input),
+  testRtspStream: (input: RtspCameraInput, existing?: { instanceId: string; cameraKey: string; clearPassword?: boolean }) =>
+    call<StreamProbeResult>('sources:rtsp-test', input, existing),
   addRtspCamera: (input: RtspCameraInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:rtsp-add', input),
   discoverOnvif: () => call<OnvifDiscoveredDevice[]>('sources:onvif-discover'),
   inspectOnvif: (xaddr: string, username = '', password = '') => call<OnvifInspectResult>('sources:onvif-inspect', xaddr, username, password),
@@ -34,13 +38,20 @@ export const api = {
   verifyPluginSource: (pluginId: string, code: string) => call<SourceAuthResult>('sources:plugin-verify', pluginId, code),
   renewPluginSource: (instanceId: string, config: Record<string, string>) => call<SourceAuthResult>('sources:plugin-renew', instanceId, config),
   renewVerifyPluginSource: (instanceId: string, code: string) => call<SourceAuthResult>('sources:plugin-renew-verify', instanceId, code),
-  inspectBridge: (input: BridgeAddInput) => call<BridgeInspectResult>('sources:bridge-inspect', input),
+  inspectBridge: (input: BridgeAddInput, existing?: { instanceId: string; clearPassword?: boolean }) => call<BridgeInspectResult>('sources:bridge-inspect', input, existing),
   addBridge: (input: BridgeAddInput) => call<{ source: SourceSummary; cameras: CameraView[] }>('sources:bridge-add', input),
+  getEditableBridge: (instanceId: string) => call<EditableBridgeInfo>('sources:bridge-get', instanceId),
+  updateBridge: (input: BridgeUpdateInput) => call<{ sources: SourceSummary[]; cameras: CameraView[] }>('sources:bridge-update', input),
   plugins: () => call<InstalledPluginInfo[]>('plugins:list'),
-  installPluginZip: () => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-zip'),
+  pendingPluginInstall: () => call<PendingPluginInstall | null>('plugins:pending-install'),
+  clearPendingPluginInstall: () => call<void>('plugins:clear-pending-install'),
+  browseCommunityPlugins: () => call<void>('plugins:browse-community'),
+  communityCatalog: () => call<CommunityCatalogResult>('plugins:catalog'),
+  installPluginZip: (filePath?: string) => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-zip', filePath),
   installPluginFolder: () => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] } | null>('plugins:install-folder'),
-  installPluginUrl: (url: string) => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] }>('plugins:install-url', url),
+  installPluginUrl: (url: string, sha256?: string) => call<{ installed: InstalledPluginInfo; plugins: InstalledPluginInfo[] }>('plugins:install-url', url, sha256),
   uninstallPlugin: (pluginId: string) => call<{ plugins: InstalledPluginInfo[]; sources: SourceSummary[]; cameras: CameraView[] }>('plugins:uninstall', pluginId),
+  getFilePath: (file: File) => (typeof bridge.getFilePath === 'function' ? bridge.getFilePath(file) : ''),
 
   refreshCameras: () => call<CameraView[]>('cameras:refresh'),
   openStream: (request: StreamRequest) => call<StreamHandle>('stream:open', request),

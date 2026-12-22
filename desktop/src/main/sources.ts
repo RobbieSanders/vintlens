@@ -2,24 +2,27 @@
 // Owns the CameraProvider registry (built-in RTSP, ONVIF, Stream Bridge + external plugins),
 // aggregates cameras/history/alerts across all active sources, and coordinates generic
 // declarative connect, 2FA verify, per-source renewal, and removal flows.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { SafeError } from './core/errors'
 import { Mutex } from './core/mutex'
-import type {
-  AlertBatch,
-  Camera,
-  CameraProvider,
-  History,
-  Overview,
-  PushEventCallbacks,
-  SecretStore
+import {
+  parseCameraKey,
+  type AlertBatch,
+  type Camera,
+  type CameraProvider,
+  type History,
+  type Overview,
+  type PushEventCallbacks,
+  type SecretStore
 } from './core/provider'
 import { cameraView } from './access'
+import { PluginHost } from './plugins/host'
 import { BridgeProvider, inspectBridge, parseStoredBridgeCameras } from './providers/bridge'
 import {
   OnvifProvider,
   discoverOnvifDevices,
   inspectOnvifDevice,
+  normalizeOnvifXaddr,
   parseStoredOnvifCameras,
   type OnvifResolvedDevice
 } from './providers/onvif'
@@ -29,7 +32,11 @@ import type {
   BridgeAddInput,
   BridgeInspectResult,
   BridgeKind,
+  BridgeUpdateInput,
+  CameraUpdateInput,
   CameraView,
+  EditableBridgeInfo,
+  EditableCameraInfo,
   OnvifAddInput,
   OnvifDiscoveredDevice,
   OnvifInspectResult,
@@ -193,16 +200,22 @@ export class SourceManager {
 
   /** Active enabled sources whose provider supports cloud history/alert polling. */
   activeHistorySources(): SourceRecord[] {
-    return this.vault.sources.list().filter(r =>
-      r.enabled && !this.isRecordExpired(r) && !!this.providers.get(r.providerId)?.fetchOverview
-    )
+    return this.vault.sources.list().filter(r => {
+      if (!r.enabled || this.isRecordExpired(r)) return false
+      const p = this.providers.get(r.providerId)
+      if (!p?.fetchOverview) return false
+      return !(p instanceof PluginHost) || p.hasCapability('history')
+    })
   }
 
   /** Active enabled sources whose provider supports real-time push alerts. */
   activePushSources(): SourceRecord[] {
-    return this.vault.sources.list().filter(r =>
-      r.enabled && !this.isRecordExpired(r) && !!this.providers.get(r.providerId)?.subscribePush
-    )
+    return this.vault.sources.list().filter(r => {
+      if (!r.enabled || this.isRecordExpired(r)) return false
+      const p = this.providers.get(r.providerId)
+      if (!p?.subscribePush) return false
+      return !(p instanceof PluginHost) || p.hasCapability('pushEvents')
+    })
   }
 
   // ---- Multi-provider camera aggregation ----
@@ -262,36 +275,47 @@ export class SourceManager {
 
       const combined: Camera[] = []
       const seenKeys = new Set<string>()
-      for (const rec of records) {
+      let hadErrors = false
+
+      const tasks = records.map(async rec => {
         if (this.isRecordExpired(rec)) {
           if (Object.keys(rec.secrets).length || rec.metadata.status !== 'expired') {
             await this.vault.markSourceExpired(rec.instanceId, rec.metadata.error || 'Sign-in expired. Renew to reconnect.')
           }
-          continue
+          return [] as Camera[]
         }
         const provider = this.providers.get(rec.providerId)
-        if (!provider) continue
+        if (!provider) return [] as Camera[]
         try {
           const cams = await provider.listCameras(rec.instanceId, this.vault.sources.secretStore(rec.instanceId), rec.label)
-          for (const c of cams) {
-            if (seenKeys.has(c.key)) continue
-            seenKeys.add(c.key)
-            combined.push(c)
-          }
           if (rec.metadata.status !== 'connected' || rec.metadata.error) {
             await this.vault.sources.update(rec.instanceId, r => { r.metadata.status = 'connected'; r.metadata.error = '' })
             this.hooks.onSourcesChanged(this.listSummaries())
           }
+          return cams
         } catch (e) {
+          hadErrors = true
           await this.handleProviderError(rec, e)
+          return [] as Camera[]
+        }
+      })
+
+      const settled = await Promise.allSettled(tasks)
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') { hadErrors = true; continue }
+        for (const c of res.value) {
+          if (seenKeys.has(c.key)) continue
+          seenKeys.add(c.key)
+          combined.push(c)
         }
       }
 
       if (marker !== this.vault.sessionMarker()) throw new SafeError('Session changed. Try again.')
+      // Shorten cache TTL to 15s when any enabled source failed so transient outages recover promptly.
       this.inventory = {
         session: marker,
         version: this.versionStamp(),
-        until: this.now() + CAMERA_CACHE_MS,
+        until: this.now() + (hadErrors ? 15000 : CAMERA_CACHE_MS),
         cameras: [...combined]
       }
       return combined
@@ -331,7 +355,8 @@ export class SourceManager {
         merged.events.push({
           ...e,
           sourceId: e.sourceId ?? rec.instanceId,
-          sourceName: e.sourceName ?? rec.label
+          sourceName: e.sourceName ?? rec.label,
+          providerId: e.providerId ?? rec.providerId
         })
       }
     }
@@ -344,9 +369,12 @@ export class SourceManager {
   }
 
   async pollAllAlerts(localTime: boolean): Promise<AlertBatch> {
-    const active = this.vault.sources.list().filter(r =>
-      r.enabled && !this.isRecordExpired(r) && !!this.providers.get(r.providerId)?.pollAlerts
-    )
+    const active = this.vault.sources.list().filter(r => {
+      if (!r.enabled || this.isRecordExpired(r)) return false
+      const p = this.providers.get(r.providerId)
+      if (!p?.pollAlerts) return false
+      return !(p instanceof PluginHost) || p.hasCapability('history')
+    })
     const combined: AlertBatch = { cameraArms: new Map(), events: [], historyResponses: 0, historyFailures: 0, report: '' }
     if (!active.length) return combined
 
@@ -381,20 +409,36 @@ export class SourceManager {
     return combined
   }
 
+  private isFatalVerifyError(message: string): boolean {
+    return /start .*again|expired|rate limit|session or challenge rejected/i.test(message)
+  }
+
   async resolveClipUrl(event: History): Promise<string> {
     const rec = event.sourceId ? this.vault.sources.get(event.sourceId) : this.activeHistorySources()[0] ?? null
-    if (!rec) throw new SafeError('Camera source unavailable.')
+    if (!rec || !rec.enabled || this.isRecordExpired(rec)) throw new SafeError('Camera source unavailable.')
     const provider = this.providers.get(rec.providerId)
     if (!provider?.resolveClipUrl) throw new SafeError('Recorded clip playback is not supported for this source.')
-    return provider.resolveClipUrl(rec.instanceId, event, this.vault.sources.secretStore(rec.instanceId))
+    try {
+      return await provider.resolveClipUrl(rec.instanceId, event, this.vault.sources.secretStore(rec.instanceId))
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : ''
+      if (msg.startsWith('SESSION_EXPIRED:')) await this.handleProviderError(rec, e)
+      throw e
+    }
   }
 
   async fetchEventThumbnail(event: History): Promise<string | null> {
     const rec = event.sourceId ? this.vault.sources.get(event.sourceId) : this.activeHistorySources()[0] ?? null
-    if (!rec) return null
+    if (!rec || !rec.enabled || this.isRecordExpired(rec)) return null
     const provider = this.providers.get(rec.providerId)
     if (!provider?.fetchThumbnail) return null
-    return provider.fetchThumbnail(rec.instanceId, event, this.vault.sources.secretStore(rec.instanceId))
+    try {
+      return await provider.fetchThumbnail(rec.instanceId, event, this.vault.sources.secretStore(rec.instanceId))
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : ''
+      if (msg.startsWith('SESSION_EXPIRED:')) await this.handleProviderError(rec, e)
+      return null
+    }
   }
 
   async subscribePushForSource(instanceId: string, callbacks: PushEventCallbacks): Promise<() => void> {
@@ -402,13 +446,23 @@ export class SourceManager {
     if (!rec || !rec.enabled || this.isRecordExpired(rec)) return () => {}
     const provider = this.providers.get(rec.providerId)
     if (!provider?.subscribePush) return () => {}
-    return provider.subscribePush(rec.instanceId, this.vault.sources.secretStore(rec.instanceId), callbacks, rec.label)
+    try {
+      return await provider.subscribePush(rec.instanceId, this.vault.sources.secretStore(rec.instanceId), callbacks, rec.label)
+    } catch (e) {
+      await this.handleProviderError(rec, e)
+      throw e
+    }
   }
 
   // ---- Generic declarative plugin connect / 2FA verify / per-source renew ----
 
   cancelAuth(): void {
+    const pending = this.pendingPlugin
     this.pendingPlugin = null
+    if (pending) {
+      const provider = this.providers.get(pending.pluginId)
+      if (provider) void provider.disconnect(pending.instanceId).catch(() => {})
+    }
   }
 
   private stagingSecretStore(bag: Record<string, string>): SecretStore {
@@ -502,8 +556,9 @@ export class SourceManager {
     if (!provider || !provider.verify) throw new SafeError('This plugin does not support two-step verification.')
     const res = await provider.verify(pending.instanceId, code.trim(), this.stagingSecretStore(pending.secrets))
     if (res.status === 'error') {
-      this.pendingPlugin = null
-      throw new SafeError(res.message || 'Verification failed.')
+      const msg = res.message || 'Verification failed.'
+      if (this.isFatalVerifyError(msg)) this.pendingPlugin = null
+      throw new SafeError(msg)
     }
     if (res.status === 'mfa_required') {
       return { status: 'mfa_required', prompt: res.prompt || 'Enter the next verification code.' }
@@ -534,8 +589,9 @@ export class SourceManager {
     if (!provider || !provider.verify) throw new SafeError('This plugin does not support two-step verification.')
     const res = await provider.verify(instanceId, code.trim(), this.stagingSecretStore(pending.secrets))
     if (res.status === 'error') {
-      this.pendingPlugin = null
-      throw new SafeError(res.message || 'Verification failed.')
+      const msg = res.message || 'Verification failed.'
+      if (this.isFatalVerifyError(msg)) this.pendingPlugin = null
+      throw new SafeError(msg)
     }
     if (res.status === 'mfa_required') {
       return { status: 'mfa_required', prompt: res.prompt || 'Enter the next verification code.' }
@@ -545,8 +601,54 @@ export class SourceManager {
 
   // ---- Built-in Manual RTSP / Stream URL provider ----
 
-  testRtspStream(input: RtspCameraInput): Promise<StreamProbeResult> {
+  testRtspStream(
+    input: RtspCameraInput,
+    existing?: { instanceId: string; cameraKey: string; clearPassword?: boolean }
+  ): Promise<StreamProbeResult> {
+    if (existing && !input.password && !existing.clearPassword) {
+      const rec = this.vault.sources.get(existing.instanceId)
+      const parsed = parseCameraKey(existing.cameraKey)
+      if (!rec || (parsed && (parsed.providerId !== rec.providerId || parsed.instanceId !== existing.instanceId))) {
+        throw new SafeError('Camera does not belong to this source.')
+      }
+      const camId = parsed ? parsed.cameraId : existing.cameraKey
+      const savedPass = rec.secrets[`cam:${camId}:pass`]
+      if (savedPass) return this.rtsp.testConnection({ ...input, password: savedPass })
+    }
     return this.rtsp.testConnection(input)
+  }
+
+  getEditableCamera(instanceId: string, cameraKey: string): EditableCameraInfo {
+    const rec = this.vault.sources.get(instanceId)
+    if (!rec) throw new SafeError('Camera source not found.')
+    const parsed = parseCameraKey(cameraKey)
+    if (parsed && (parsed.providerId !== rec.providerId || parsed.instanceId !== instanceId)) {
+      throw new SafeError('Camera does not belong to this source.')
+    }
+    const cameraId = parsed ? parsed.cameraId : cameraKey
+    if (rec.providerId === 'rtsp') return this.rtsp.getCameraConfig(instanceId, cameraId)
+    if (rec.providerId === 'onvif') return this.onvif.getCameraConfig(instanceId, cameraId)
+    throw new SafeError('This camera cannot be edited directly.')
+  }
+
+  async updateCamera(input: CameraUpdateInput): Promise<{ sources: SourceSummary[]; cameras: CameraView[] }> {
+    const rec = this.vault.sources.get(input.instanceId)
+    if (!rec) throw new SafeError('Camera source not found.')
+    const parsed = parseCameraKey(input.cameraKey)
+    if (parsed && (parsed.providerId !== rec.providerId || parsed.instanceId !== input.instanceId)) {
+      throw new SafeError('Camera does not belong to this source.')
+    }
+    const cameraId = parsed ? parsed.cameraId : input.cameraKey
+    const { instanceId: _i, cameraKey: _k, ...fields } = input
+    if (rec.providerId === 'rtsp') await this.rtsp.updateCamera(input.instanceId, cameraId, fields)
+    else if (rec.providerId === 'onvif') await this.onvif.updateCamera(input.instanceId, cameraId, fields)
+    else throw new SafeError('This camera cannot be edited directly.')
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    const sources = this.listSummaries()
+    this.hooks.onSourcesChanged(sources)
+    return { sources, cameras: cameras.map(cameraView) }
   }
 
   async addRtspCamera(input: RtspCameraInput): Promise<{ source: SourceSummary; cameras: CameraView[] }> {
@@ -565,9 +667,15 @@ export class SourceManager {
     return discoverOnvifDevices(timeoutMs)
   }
 
+  private readonly onvifCacheSalt = randomBytes(16).toString('hex')
+  private onvifCacheKey(xaddr: string, username: string, password: string): string {
+    const passHash = createHash('sha256').update(this.onvifCacheSalt + ':' + password).digest('hex').slice(0, 24)
+    return `${xaddr}|${username.trim()}|${passHash}`
+  }
+
   async inspectOnvif(xaddr: string, username = '', password = ''): Promise<OnvifInspectResult> {
     const resolved = await inspectOnvifDevice(xaddr, username, password)
-    const cacheKey = `${resolved.xaddr}|${username.trim()}`
+    const cacheKey = this.onvifCacheKey(resolved.xaddr, username, password)
     this.onvifInspectCache.set(cacheKey, { resolved, at: this.now() })
     const { hdUrl: _hd, sdUrl: _sd, ...safeSummary } = resolved
     return safeSummary
@@ -575,9 +683,12 @@ export class SourceManager {
 
   async addOnvifCamera(input: OnvifAddInput): Promise<{ source: SourceSummary; cameras: CameraView[] }> {
     let cached: OnvifResolvedDevice | undefined
+    let normalizedXaddr = input.xaddr.trim()
+    try { normalizedXaddr = normalizeOnvifXaddr(input.xaddr) } catch { /* validated by inspectOnvifDevice */ }
+    const wantedKey = this.onvifCacheKey(normalizedXaddr, input.username ?? '', input.password ?? '')
     for (const [k, v] of this.onvifInspectCache) {
       if (this.now() - v.at > 120000) { this.onvifInspectCache.delete(k); continue }
-      if (k === `${input.xaddr.trim()}|${(input.username ?? '').trim()}`) cached = v.resolved
+      if (k === wantedKey) cached = v.resolved
     }
     const saved = await this.onvif.addCamera(input, cached)
     this.invalidateInventory()
@@ -593,9 +704,35 @@ export class SourceManager {
   inspectBridge(
     kind: BridgeKind,
     baseUrl: string,
-    credentials: { username?: string; password?: string; token?: string; rtspPort?: number } = {}
+    credentials: { username?: string; password?: string; token?: string; rtspPort?: number } = {},
+    existing?: { instanceId: string; clearPassword?: boolean }
   ): Promise<BridgeInspectResult> {
+    if (existing) {
+      const rec = this.vault.sources.get(existing.instanceId)
+      if (!rec || rec.providerId !== 'bridge') throw new SafeError('Stream bridge not found.')
+      const merged = {
+        ...credentials,
+        password: existing.clearPassword ? '' : (credentials.password || rec.secrets.password || ''),
+        token: credentials.token?.trim() || rec.secrets.token || ''
+      }
+      return inspectBridge(kind, baseUrl, merged)
+    }
     return inspectBridge(kind, baseUrl, credentials)
+  }
+
+  getEditableBridge(instanceId: string): EditableBridgeInfo {
+    return this.bridge.getBridgeConfig(instanceId)
+  }
+
+  async updateBridge(input: BridgeUpdateInput): Promise<{ sources: SourceSummary[]; cameras: CameraView[] }> {
+    const { instanceId, ...fields } = input
+    await this.bridge.updateBridge(instanceId, fields)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    const sources = this.listSummaries()
+    this.hooks.onSourcesChanged(sources)
+    return { sources, cameras: cameras.map(cameraView) }
   }
 
   async addBridge(input: BridgeAddInput): Promise<{ source: SourceSummary; cameras: CameraView[] }> {
@@ -634,6 +771,28 @@ export class SourceManager {
     this.hooks.onCamerasLoaded(cameras)
     if (!this.hasAnyEnabledSource()) this.hooks.stopAlerts()
     const sources = this.listSummaries()
+    return { sources, cameras: cameras.map(cameraView) }
+  }
+
+  /** Removes a single camera from a multi-camera RTSP or ONVIF source (removing the source if it was the last camera). */
+  async removeCamera(instanceId: string, cameraKey: string): Promise<{ sources: SourceSummary[]; cameras: CameraView[] }> {
+    const rec = this.vault.sources.get(instanceId)
+    if (!rec) throw new SafeError('Camera source not found.')
+    const parsed = parseCameraKey(cameraKey)
+    if (parsed && (parsed.providerId !== rec.providerId || parsed.instanceId !== instanceId)) {
+      throw new SafeError('Camera does not belong to this source.')
+    }
+    const cameraId = parsed ? parsed.cameraId : cameraKey
+    let outcome: 'updated' | 'empty'
+    if (rec.providerId === 'rtsp') outcome = await this.rtsp.removeCamera(instanceId, cameraId)
+    else if (rec.providerId === 'onvif') outcome = await this.onvif.removeCamera(instanceId, cameraId)
+    else throw new SafeError('Individual cameras cannot be removed from this source.')
+    if (outcome === 'empty') return this.remove(instanceId)
+    this.invalidateInventory()
+    const cameras = await this.listAllCameras(true)
+    this.hooks.onCamerasLoaded(cameras)
+    const sources = this.listSummaries()
+    this.hooks.onSourcesChanged(sources)
     return { sources, cameras: cameras.map(cameraView) }
   }
 

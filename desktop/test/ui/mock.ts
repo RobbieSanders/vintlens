@@ -1,6 +1,6 @@
 // Development-only mock of the preload bridge so the real renderer can be screenshotted
 // without real cameras or accounts. Data is fake.
-import type { BridgeAddInput, CameraCapabilities, CameraView, HistoryView, InstalledPluginInfo, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
+import type { BridgeAddInput, BridgeUpdateInput, CameraCapabilities, EditableBridgeInfo, CameraView, HistoryView, InstalledPluginInfo, OnvifAddInput, PrefValue, RtspCameraInput, SourceSummary } from '../../src/shared/types'
 
 const NVR_CAPS: CameraCapabilities = { continuousStream: true, localAiSupported: true, dvrSupported: true, audio: true, cloudHistory: true, pushEvents: true }
 const BATTERY_CAPS: CameraCapabilities = { continuousStream: false, localAiSupported: false, dvrSupported: false, audio: true, cloudHistory: true, pushEvents: true }
@@ -29,6 +29,10 @@ const sources: SourceSummary[] = [
   { instanceId: 'cloud-home', providerId: 'community-cloud', label: 'Community Cloud', enabled: true, status: 'expiring', expiresAt: now + 2 * 86400000, daysRemaining: 2, cameraCount: 2 },
   { instanceId: 'garage-go2rtc', providerId: 'bridge', label: 'Garage go2rtc', enabled: true, status: 'connected', cameraCount: 2 }
 ]
+// Saved home-hub settings for the in-place Edit dialog (secrets are only ever reported as has*/booleans).
+const bridgeConfigs = new Map<string, EditableBridgeInfo>([
+  ['garage-go2rtc', { instanceId: 'garage-go2rtc', kind: 'go2rtc', baseUrl: 'http://192.168.1.20:1984', label: 'Garage go2rtc', username: 'admin', hasPassword: true, hasToken: false, rtspPort: 8554, preferWebRtc: false }]
+])
 const listeners = new Map<string, Set<(p: unknown) => void>>()
 const emit = (channel: string, payload: unknown): void => { listeners.get(channel)?.forEach(l => l(payload)) }
 const delay = (ms: number): Promise<void> => new Promise(r => window.setTimeout(r, ms))
@@ -61,6 +65,25 @@ const pluginResult = (installed: InstalledPluginInfo): { installed: InstalledPlu
 const pendingPlugin: { id: string; label: string } = { id: '', label: '' }
 const responses: Record<string, (...args: unknown[]) => unknown> = {
   'plugins:list': () => [...plugins],
+  'plugins:pending-install': () => null,
+  'plugins:clear-pending-install': () => undefined,
+  'plugins:browse-community': () => undefined,
+  'plugins:catalog': async () => ({
+    sourceUrl: 'https://robbiesanders.github.io/argusview-plugins',
+    plugins: [
+      {
+        id: 'acme-cloud',
+        name: 'Acme Cloud Connector',
+        brand: 'Acme',
+        version: '1.2.0',
+        author: 'Community',
+        summary: 'Connect your Acme cameras for live viewing and alerts.',
+        tags: ['Cloud', 'Live HD/SD'],
+        downloadUrl: 'https://robbiesanders.github.io/argusview-plugins/downloads/acme.avplugin',
+        unofficial: true
+      }
+    ]
+  }),
   'plugins:install-zip': async () => {
     await delay(900)
     return pluginResult({
@@ -195,6 +218,44 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
     }
     return { sources: [...sources], cameras: [...cameras] }
   },
+  'sources:camera-get': (id, cameraKey) => {
+    const cam = cameras.find(c => c.key === cameraKey)
+    const src = sources.find(s => s.instanceId === id)
+    return {
+      instanceId: String(id),
+      cameraKey: String(cameraKey),
+      providerId: src?.providerId === 'onvif' ? 'onvif' : 'rtsp',
+      name: cam?.name ?? 'Camera',
+      hdUrl: 'rtsp://192.168.1.50:554/stream1',
+      sdUrl: cam?.qualities.includes('SD') ? 'rtsp://192.168.1.50:554/stream2' : undefined,
+      username: 'admin',
+      hasPassword: true,
+      groupLabel: src?.label ?? 'RTSP Cameras',
+      audio: cam?.capabilities.audio ?? true
+    }
+  },
+  'sources:camera-update': raw => {
+    const input = raw as { cameraKey: string; name: string; sdUrl?: string; audio?: boolean }
+    const cam = cameras.find(c => c.key === input.cameraKey)
+    if (cam) {
+      cam.name = input.name.trim() || cam.name
+      cam.qualities = input.sdUrl ? ['SD', 'HD'] : ['HD']
+      if (typeof input.audio === 'boolean') cam.capabilities.audio = input.audio
+    }
+    return { sources: [...sources], cameras: [...cameras] }
+  },
+  'sources:remove-camera': (id, cameraKey) => {
+    const camIdx = cameras.findIndex(c => c.key === cameraKey)
+    if (camIdx >= 0) cameras.splice(camIdx, 1)
+    const srcIdx = sources.findIndex(s => s.instanceId === id)
+    if (srcIdx >= 0) {
+      const s = sources[srcIdx]
+      const left = cameras.filter(c => c.sourceId === s.instanceId || c.sourceId === `${s.providerId}:${s.instanceId}`).length
+      if (left === 0) sources.splice(srcIdx, 1)
+      else s.cameraCount = left
+    }
+    return { sources: [...sources], cameras: [...cameras] }
+  },
   'prefs:get': () => prefs,
   'prefs:set': (scope, key, value) => { prefs[scope as string][key as string] = value as PrefValue; return prefs },
   'prefs:set-many': (scope, values) => { Object.assign(prefs[scope as string], values as Record<string, PrefValue>); return prefs },
@@ -238,11 +299,12 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
   },
   'stream:webrtc-offer': async () => { await delay(400); throw new Error('WebRTC is not available in the UI preview.') },
   'stream:webrtc-close': () => undefined,
-  'sources:bridge-inspect': async input => {
+  'sources:bridge-inspect': async (input, existing) => {
     await delay(900)
     const i = input as BridgeAddInput
+    const saved = existing && typeof existing === 'object' ? bridgeConfigs.get((existing as { instanceId: string }).instanceId) : undefined
     if (/fail|bad/i.test(i.baseUrl)) throw new Error(`Couldn’t reach ${i.baseUrl} — check the address and that the server is running.`)
-    if (i.kind === 'homeassistant' && !i.token) throw new Error('Home Assistant rejected the access token.')
+    if (i.kind === 'homeassistant' && !i.token && !saved?.hasToken) throw new Error('Home Assistant rejected the access token.')
     const names = i.kind === 'homeassistant' ? ['Front Doorbell', 'Back Patio', 'Nursery'] : i.kind === 'frigate' ? ['driveway', 'front_yard', 'garage', 'side_gate'] : ['porch', 'garage_cam']
     return {
       kind: i.kind, baseUrl: i.baseUrl, serverName: i.kind === 'homeassistant' ? 'Home Assistant 2026.12' : i.kind === 'frigate' ? 'Frigate 0.16' : 'go2rtc 1.9.9',
@@ -260,17 +322,46 @@ const responses: Record<string, (...args: unknown[]) => unknown> = {
     cameras.push({ name: ha ? 'Back Patio' : 'Garage Cam', key: `${src.sourceId}:b`, qualities: ['SD', 'HD'], ...src, capabilities: ha ? BATTERY_CAPS : RTSP_CAPS })
     const source: SourceSummary = { instanceId: id, providerId: 'bridge', label, enabled: true, status: 'connected', cameraCount: 2 }
     sources.push(source)
+    bridgeConfigs.set(id, {
+      instanceId: id, kind: i.kind, baseUrl: i.baseUrl, label, username: i.username, hasPassword: !!i.password, hasToken: !!i.token,
+      rtspPort: i.rtspPort ?? 8554, preferWebRtc: !!i.preferWebRtc
+    })
     return { source, cameras: [...cameras] }
+  },
+  'sources:bridge-get': async instanceId => {
+    await delay(150)
+    const info = bridgeConfigs.get(String(instanceId))
+    if (!info) throw new Error('Stream bridge not found.')
+    return { ...info }
+  },
+  'sources:bridge-update': async input => {
+    await delay(900)
+    const i = input as BridgeUpdateInput
+    const prev = bridgeConfigs.get(i.instanceId)
+    if (!prev) throw new Error('Stream bridge not found.')
+    if (/fail|bad/i.test(i.baseUrl)) throw new Error(`Couldn’t reach ${i.baseUrl} — check the address and that the server is running.`)
+    const label = i.label?.trim() || prev.label
+    bridgeConfigs.set(i.instanceId, {
+      ...prev, baseUrl: i.baseUrl, label, username: i.username,
+      hasPassword: i.password ? true : i.clearPassword ? false : prev.hasPassword,
+      hasToken: prev.hasToken || !!i.token,
+      rtspPort: i.rtspPort ?? prev.rtspPort, preferWebRtc: i.preferWebRtc ?? prev.preferWebRtc
+    })
+    const src = sources.find(s => s.instanceId === i.instanceId)
+    if (src) src.label = label
+    for (const c of cameras) if (c.sourceId === `bridge:${i.instanceId}`) c.sourceName = label
+    return { sources: [...sources], cameras: [...cameras] }
   },
   'app:version': () => '0.56.0',
   'update:status': () => ({ state: 'not-configured', version: '', detail: 'Automatic updates are not configured for this build.' })
 }
-window.vintlens = {
+window.argusview = {
   invoke: async (channel: string, ...args: unknown[]) => (responses[channel] ? responses[channel](...args) : undefined),
   send: () => {},
   on: (channel: string, listener: (p: unknown) => void) => {
     if (!listeners.has(channel)) listeners.set(channel, new Set())
     listeners.get(channel)!.add(listener)
     return () => listeners.get(channel)!.delete(listener)
-  }
+  },
+  getFilePath: (file: File) => file.name
 }

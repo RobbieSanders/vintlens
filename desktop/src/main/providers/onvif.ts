@@ -4,6 +4,7 @@
 // Tapo, Dahua, Axis, virtual ONVIF bridges) and pull HD/SD RTSP stream URIs automatically.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createSocket } from 'node:dgram'
+import { networkInterfaces } from 'node:os'
 import { SafeError } from '../core/errors'
 import {
   defaultCapabilities,
@@ -16,8 +17,9 @@ import {
   type Stream
 } from '../core/provider'
 import { validateStreamUrl } from '../core/streamProbe'
+import { authorization as buildHttpAuth } from '../media/rtspRelay'
 import type { SourceRecord, SourceVault } from '../vault'
-import type { OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary } from '../../shared/types'
+import type { CameraUpdateInput, EditableCameraInfo, OnvifAddInput, OnvifDiscoveredDevice, OnvifInspectResult, OnvifProfileSummary } from '../../shared/types'
 
 const WSD_MULTICAST = '239.255.255.250'
 const WSD_PORT = 3702
@@ -81,13 +83,20 @@ export function normalizeOnvifXaddr(raw: string): string {
 
 // ---- XML / SOAP helpers (namespace-prefix tolerant) ----
 
+function safeCodePoint(num: number, raw: string): string {
+  if (!Number.isFinite(num) || num < 0 || num > 0x10ffff) return raw
+  try { return String.fromCodePoint(num) } catch { return raw }
+}
+
 function decodeXml(text: string): string {
   return text
-    .replace(/&amp;/g, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (m, hex: string) => safeCodePoint(parseInt(hex, 16), m))
+    .replace(/&#([0-9]+);/g, (m, dec: string) => safeCodePoint(parseInt(dec, 10), m))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
     .trim()
 }
 
@@ -100,16 +109,16 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;')
 }
 
-/** Extracts text inside the first matching XML tag regardless of namespace prefix. */
+/** Extracts text inside the first matching XML tag regardless of namespace prefix (skips self-closing tags). */
 function tagText(xml: string, localName: string): string {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${localName}\\b[^>]*>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_-]+:)?${localName}>`, 'i')
+  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${localName}\\b(?:[^>"']|"[^"]*"|'[^']*')*(?<!\\/)>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_-]+:)?${localName}>`, 'i')
   const m = re.exec(xml)
   return m ? decodeXml(m[1]) : ''
 }
 
-/** Extracts all matching XML element blocks (open tag + inner content + close tag). */
+/** Extracts all matching XML element blocks (open tag + inner content + close tag, skipping self-closing tags). */
 function tagBlocks(xml: string, localName: string): Array<{ open: string; inner: string }> {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${localName}\\b([^>]*)>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_-]+:)?${localName}>`, 'gi')
+  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${localName}\\b((?:[^>"']|"[^"]*"|'[^']*')*)(?<!\\/)>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_-]+:)?${localName}>`, 'gi')
   const out: Array<{ open: string; inner: string }> = []
   let m: RegExpExecArray | null
   while ((m = re.exec(xml)) !== null) out.push({ open: m[1], inner: m[2] })
@@ -138,11 +147,30 @@ export function buildWsseHeader(username: string, password: string, createdIso?:
     + `</UsernameToken></Security></s:Header>`
 }
 
-function soapEnvelope(bodyXml: string, username: string, password: string): string {
-  const header = buildWsseHeader(username, password)
+function soapEnvelope(bodyXml: string, username: string, password: string, clockOffsetMs = 0): string {
+  const created = clockOffsetMs !== 0 ? new Date(Date.now() + clockOffsetMs).toISOString() : undefined
+  const header = buildWsseHeader(username, password, created)
   return `<?xml version="1.0" encoding="UTF-8"?>`
     + `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">`
     + `${header}<s:Body>${bodyXml}</s:Body></s:Envelope>`
+}
+
+/** Parses UTCDateTime from an ONVIF GetSystemDateAndTime XML response into epoch ms (or null). */
+export function parseSystemDateAndTime(xml: string): number | null {
+  const utc = tagBlocks(xml, 'UTCDateTime')[0]?.inner
+  if (!utc) return null
+  const dateBlock = tagBlocks(utc, 'Date')[0]?.inner ?? ''
+  const timeBlock = tagBlocks(utc, 'Time')[0]?.inner ?? ''
+  const year = Number.parseInt(tagText(dateBlock, 'Year'), 10)
+  const month = Number.parseInt(tagText(dateBlock, 'Month'), 10)
+  const day = Number.parseInt(tagText(dateBlock, 'Day'), 10)
+  const hour = Number.parseInt(tagText(timeBlock, 'Hour'), 10)
+  const minute = Number.parseInt(tagText(timeBlock, 'Minute'), 10)
+  const second = Number.parseInt(tagText(timeBlock, 'Second'), 10)
+  if (![year, month, day, hour, minute, second].every(Number.isFinite)) return null
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second)
+  return Number.isFinite(ms) ? ms : null
 }
 
 /** Parses a WS-Discovery ProbeMatch UDP response into an OnvifDiscoveredDevice (or null if invalid/non-LAN). */
@@ -231,7 +259,7 @@ export function chooseHdAndSdProfiles(profiles: OnvifProfileSummary[]): { hd: On
   if (!profiles.length) return { hd: null, sd: null }
   const hd = profiles[0]
   const hdPixels = hd.width * hd.height
-  const smaller = profiles.slice(1).filter(p => (p.width * p.height) < hdPixels || p.token !== hd.token)
+  const smaller = profiles.slice(1).filter(p => hdPixels > 0 ? (p.width * p.height) < hdPixels : p.token !== hd.token)
   // Prefer a sub-stream around 640-1280px wide with H.264, then H.265, avoiding MJPEG when possible.
   const sd = smaller.find(p => p.width > 0 && p.width <= 1280 && /h\.?264/i.test(p.encoding))
     ?? smaller.find(p => p.width > 0 && p.width <= 1280 && /h\.?265|hevc/i.test(p.encoding))
@@ -284,8 +312,26 @@ export function discoverOnvifDevices(timeoutMs = 3000): Promise<OnvifDiscoveredD
         socket.setMulticastTTL(2)
         const probe1 = buildProbePacket('dn:NetworkVideoTransmitter')
         const probe2 = buildProbePacket('tds:Device')
-        socket.send(probe1, WSD_PORT, WSD_MULTICAST)
-        socket.send(probe2, WSD_PORT, WSD_MULTICAST)
+        // On Windows PCs with Hyper-V/WSL2/VPN virtual adapters, send probes over every local IPv4 interface.
+        const ifaces = networkInterfaces()
+        const lanIps = new Set<string>()
+        for (const list of Object.values(ifaces)) {
+          for (const info of list ?? []) {
+            if (info.family === 'IPv4' && !info.internal && info.address) lanIps.add(info.address)
+          }
+        }
+        if (lanIps.size > 0) {
+          for (const ip of lanIps) {
+            try {
+              socket.setMulticastInterface(ip)
+              socket.send(probe1, WSD_PORT, WSD_MULTICAST)
+              socket.send(probe2, WSD_PORT, WSD_MULTICAST)
+            } catch { /* skip non-multicast adapter */ }
+          }
+        } else {
+          socket.send(probe1, WSD_PORT, WSD_MULTICAST)
+          socket.send(probe2, WSD_PORT, WSD_MULTICAST)
+        }
       } catch {
         finish()
       }
@@ -293,23 +339,92 @@ export function discoverOnvifDevices(timeoutMs = 3000): Promise<OnvifDiscoveredD
   })
 }
 
-async function soapPost(url: string, bodyXml: string, username: string, password: string, action?: string): Promise<string> {
-  const envelope = soapEnvelope(bodyXml, username, password)
+const MAX_SOAP_BYTES = 2 * 1024 * 1024
+
+async function readTextLimited(response: Response, maxBytes = MAX_SOAP_BYTES): Promise<string> {
+  if (!response.body) return ''
+  const len = Number(response.headers.get('content-length') ?? '0')
+  if (len > maxBytes) {
+    await response.body.cancel().catch(() => {})
+    throw new SafeError('ONVIF camera returned an unexpectedly large response.')
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const reader = response.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.length
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw new SafeError('ONVIF camera returned an unexpectedly large response.')
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
+async function fetchCameraClockOffsetMs(xaddr: string): Promise<number> {
+  try {
+    const body = soapEnvelope('<tds:GetSystemDateAndTime/>', '', '')
+    const res = await fetch(xaddr, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.onvif.org/ver10/device/wsdl/GetSystemDateAndTime"' },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(4000)
+    })
+    const xml = await readTextLimited(res, 256 * 1024)
+    if (!res.ok) return 0
+    const camMs = parseSystemDateAndTime(xml)
+    if (camMs === null) return 0
+    const offset = camMs - Date.now()
+    // Apply offset when camera clock differs by more than 2 seconds (prevents WS-Security replay rejection).
+    return Math.abs(offset) > 2000 ? offset : 0
+  } catch {
+    return 0
+  }
+}
+
+async function soapPost(
+  url: string,
+  bodyXml: string,
+  username: string,
+  password: string,
+  action?: string,
+  clockOffsetMs = 0
+): Promise<string> {
+  const envelope = soapEnvelope(bodyXml, username, password, clockOffsetMs)
   const contentType = action
     ? `application/soap+xml; charset=utf-8; action="${action}"`
     : 'application/soap+xml; charset=utf-8'
-  const headers: Record<string, string> = { 'Content-Type': contentType }
-  if (username) {
-    headers.Authorization = 'Basic ' + Buffer.from(`${username}:${password}`, 'utf8').toString('base64')
+  const send = (authHeader?: string): Promise<Response> => {
+    const headers: Record<string, string> = { 'Content-Type': contentType }
+    if (authHeader) headers.Authorization = authHeader
+    return fetch(url, {
+      method: 'POST',
+      headers,
+      body: envelope,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000)
+    })
   }
-  const response = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: envelope,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(8000)
-  })
-  const text = await response.text()
+
+  const basicHeader = username
+    ? 'Basic ' + Buffer.from(`${username}:${password}`, 'utf8').toString('base64')
+    : undefined
+  let response = await send(basicHeader)
+  if (response.status === 401 && username) {
+    const challenge = response.headers.get('www-authenticate') ?? ''
+    if (/^digest\s/i.test(challenge.trim())) {
+      await response.body?.cancel().catch(() => {})
+      const parsed = new URL(url)
+      const uri = `${parsed.pathname}${parsed.search}`
+      const digestHeader = buildHttpAuth(challenge, 'POST', uri, username, password, 1)
+      if (digestHeader) response = await send(digestHeader)
+    }
+  }
+  const text = await readTextLimited(response)
   if (response.status === 401 || response.status === 403 || /NotAuthorized|FailedAuthentication/i.test(text)) {
     throw new SafeError('ONVIF authentication failed. Check the camera username and password.')
   }
@@ -323,12 +438,14 @@ async function soapPost(url: string, bodyXml: string, username: string, password
 export async function inspectOnvifDevice(rawXaddr: string, username = '', password = ''): Promise<OnvifResolvedDevice> {
   const xaddr = normalizeOnvifXaddr(rawXaddr)
   const user = username.trim()
+  // Sync with camera UTC clock when credentials are supplied so drifted camera clocks accept WS-Security digests.
+  const clockOffsetMs = user ? await fetchCameraClockOffsetMs(xaddr) : 0
 
   // 1. Optional device info (manufacturer / model)
   let manufacturer = ''
   let model = ''
   try {
-    const infoXml = await soapPost(xaddr, '<tds:GetDeviceInformation/>', user, password, 'http://www.onvif.org/ver10/device/wsdl/GetDeviceInformation')
+    const infoXml = await soapPost(xaddr, '<tds:GetDeviceInformation/>', user, password, 'http://www.onvif.org/ver10/device/wsdl/GetDeviceInformation', clockOffsetMs)
     manufacturer = tagText(infoXml, 'Manufacturer')
     model = tagText(infoXml, 'Model')
   } catch (e) {
@@ -341,7 +458,7 @@ export async function inspectOnvifDevice(rawXaddr: string, username = '', passwo
     const capXml = await soapPost(
       xaddr,
       '<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>',
-      user, password, 'http://www.onvif.org/ver10/device/wsdl/GetCapabilities'
+      user, password, 'http://www.onvif.org/ver10/device/wsdl/GetCapabilities', clockOffsetMs
     )
     const candidate = parseMediaServiceUri(capXml, xaddr)
     try {
@@ -353,7 +470,7 @@ export async function inspectOnvifDevice(rawXaddr: string, username = '', passwo
   }
 
   // 3. List media profiles
-  const profilesXml = await soapPost(mediaUrl, '<trt:GetProfiles/>', user, password, 'http://www.onvif.org/ver10/media/wsdl/GetProfiles')
+  const profilesXml = await soapPost(mediaUrl, '<trt:GetProfiles/>', user, password, 'http://www.onvif.org/ver10/media/wsdl/GetProfiles', clockOffsetMs)
   const profiles = parseMediaProfiles(profilesXml)
   if (!profiles.length) throw new SafeError('No compatible video profiles reported by this ONVIF camera.')
 
@@ -364,11 +481,19 @@ export async function inspectOnvifDevice(rawXaddr: string, username = '', passwo
     const xml = await soapPost(
       mediaUrl,
       `<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup><trt:ProfileToken>${escapeXml(token)}</trt:ProfileToken></trt:GetStreamUri>`,
-      user, password, 'http://www.onvif.org/ver10/media/wsdl/GetStreamUri'
+      user, password, 'http://www.onvif.org/ver10/media/wsdl/GetStreamUri', clockOffsetMs
     )
     const rawUri = parseStreamUri(xml)
     if (!rawUri) throw new SafeError('ONVIF camera did not return an RTSP stream URI.')
-    return validateStreamUrl(rawUri).address
+    const validated = validateStreamUrl(rawUri)
+    try {
+      const u = new URL(validated.address)
+      if (!isLanHost(u.hostname)) throw new SafeError('ONVIF camera returned a non-LAN stream address.')
+    } catch (e) {
+      if (e instanceof SafeError) throw e
+      throw new SafeError('ONVIF camera returned an invalid stream URI.')
+    }
+    return validated.address
   }
 
   const hdUrl = await fetchUri(hd.token)
@@ -481,6 +606,9 @@ export class OnvifProvider implements CameraProvider {
 
     if (existing) {
       const list = parseStoredOnvifCameras(existing)
+      if (list.some(c => c.xaddr.toLowerCase() === resolved.xaddr.toLowerCase() || c.hdUrl.toLowerCase() === resolved.hdUrl.toLowerCase())) {
+        throw new SafeError(`This ONVIF camera is already in ${existing.label}. Edit it in Settings → Camera sources instead.`)
+      }
       list.push(newEntry)
       const updated = await this.sourceVault.update(existing.instanceId, rec => {
         rec.metadata.cameras = JSON.stringify(list)
@@ -512,6 +640,86 @@ export class OnvifProvider implements CameraProvider {
       },
       secrets
     })
+  }
+
+  getCameraConfig(instanceId: string, cameraId: string): EditableCameraInfo {
+    const existing = this.sourceVault.get(instanceId)
+    if (!existing) throw new SafeError('Camera source not found.')
+    const cam = parseStoredOnvifCameras(existing).find(c => c.id === cameraId)
+    if (!cam) throw new SafeError('Camera not found.')
+    const username = existing.secrets[`cam:${cam.id}:user`] ?? ''
+    const hasPassword = Boolean(existing.secrets[`cam:${cam.id}:pass`])
+    return {
+      instanceId,
+      cameraKey: makeCameraKey('onvif', instanceId, cam.id),
+      providerId: 'onvif',
+      name: cam.name,
+      hdUrl: cam.hdUrl,
+      ...(cam.sdUrl ? { sdUrl: cam.sdUrl } : {}),
+      ...(username ? { username } : {}),
+      hasPassword,
+      groupLabel: existing.label,
+      audio: cam.hasAudio
+    }
+  }
+
+  async updateCamera(instanceId: string, cameraId: string, input: Omit<CameraUpdateInput, 'instanceId' | 'cameraKey'>): Promise<SourceRecord> {
+    const existing = this.sourceVault.get(instanceId)
+    if (!existing) throw new SafeError('Camera source not found.')
+    const list = parseStoredOnvifCameras(existing)
+    const idx = list.findIndex(c => c.id === cameraId)
+    if (idx < 0) throw new SafeError('Camera not found.')
+
+    const name = input.name.trim()
+    if (!name) throw new SafeError('Enter a camera name.')
+    const hd = validateStreamUrl(input.hdUrl)
+    const sd = input.sdUrl?.trim() ? validateStreamUrl(input.sdUrl) : null
+
+    const username = (input.username?.trim() || hd.embeddedUser || sd?.embeddedUser || '').slice(0, 256)
+    const newPassword = (input.password || hd.embeddedPass || sd?.embeddedPass || '').slice(0, 512)
+    const hasAudio = input.audio !== undefined ? input.audio : list[idx].hasAudio
+
+    const prev = list[idx]
+    const updatedEntry: StoredOnvifCamera = {
+      ...prev,
+      id: cameraId,
+      name: name.slice(0, 80),
+      hdUrl: hd.address,
+      hasAudio
+    }
+    if (sd) updatedEntry.sdUrl = sd.address
+    else delete updatedEntry.sdUrl
+
+    const next = [...list]
+    next[idx] = updatedEntry
+
+    const updated = await this.sourceVault.update(instanceId, rec => {
+      rec.metadata.cameras = JSON.stringify(next)
+      rec.metadata.status = 'connected'
+      rec.metadata.error = ''
+      if (username) rec.secrets[`cam:${cameraId}:user`] = username
+      else delete rec.secrets[`cam:${cameraId}:user`]
+      if (input.clearPassword) delete rec.secrets[`cam:${cameraId}:pass`]
+      else if (newPassword) rec.secrets[`cam:${cameraId}:pass`] = newPassword
+    })
+    if (!updated) throw new SafeError('Could not update camera.')
+    return updated
+  }
+
+  async removeCamera(instanceId: string, cameraId: string): Promise<'updated' | 'empty'> {
+    const existing = this.sourceVault.get(instanceId)
+    if (!existing) throw new SafeError('Camera source not found.')
+    const list = parseStoredOnvifCameras(existing)
+    const next = list.filter(c => c.id !== cameraId)
+    if (next.length === list.length) throw new SafeError('Camera not found.')
+    if (next.length === 0) return 'empty'
+    const updated = await this.sourceVault.update(instanceId, rec => {
+      rec.metadata.cameras = JSON.stringify(next)
+      delete rec.secrets[`cam:${cameraId}:user`]
+      delete rec.secrets[`cam:${cameraId}:pass`]
+    })
+    if (!updated) throw new SafeError('Could not update ONVIF source.')
+    return 'updated'
   }
 
   async disconnect(): Promise<void> {

@@ -43,6 +43,17 @@ export class RawPlayer {
     return out
   }
 
+  /** Drops the first n buffered bytes without copying them. */
+  private skip(n: number): void {
+    let remaining = n
+    while (remaining > 0 && this.chunks.length) {
+      const chunk = this.chunks[0]
+      if (chunk.length <= remaining) { remaining -= chunk.length; this.chunks.shift() }
+      else { this.chunks[0] = chunk.subarray(remaining); remaining = 0 }
+    }
+    this.total -= (n - remaining)
+  }
+
   /** Length of the first line including "\n" (searches at most 256 bytes), or -1. */
   private lineLength(): number {
     let seen = 0
@@ -84,18 +95,30 @@ export class RawPlayer {
           this.canvas.width = this.width; this.canvas.height = this.height
           this.events.ready()
         }
-        // Only the newest complete picture is drawn; older ones in the same read are skipped.
+        // Only the newest complete picture is drawn; older ones in the same read are skipped without copying.
         let latest: Uint8Array | null = null
         for (;;) {
           const length = this.lineLength()
-          if (length < 0 || this.total < length + this.frameBytes) break
-          this.take(length)
+          if (length < 0) {
+            if (this.total > 256) throw new Error('Invalid stream')
+            break
+          }
+          if (this.total < length + this.frameBytes) break
+          this.skip(length)
+          // If another complete frame follows right behind, skip this one zero-copy.
+          if (this.total >= this.frameBytes * 2 + 6) {
+            this.skip(this.frameBytes)
+            continue
+          }
           latest = this.take(this.frameBytes)
         }
         if (latest && context) {
           const frame = new VideoFrame(latest, { format: 'I420', codedWidth: this.width, codedHeight: this.height, timestamp: this.count * 66666 })
-          context.drawImage(frame, 0, 0)
-          frame.close()
+          try {
+            context.drawImage(frame, 0, 0)
+          } finally {
+            frame.close()
+          }
           this.count++
           this.events.frame()
         }

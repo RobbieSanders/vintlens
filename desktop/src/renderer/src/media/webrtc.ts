@@ -13,6 +13,8 @@ export class WebRtcPlayer {
   private sessionId: string | null = null
   private stopped = false
   private audioTrack = false
+  private iceTimer: number | null = null
+  private disconnectTimer: number | null = null
 
   constructor(
     private readonly video: HTMLVideoElement,
@@ -47,9 +49,22 @@ export class WebRtcPlayer {
 
       pc.onconnectionstatechange = () => {
         if (this.stopped) return
-        if (pc.connectionState === 'connected') this.cb.ready?.()
-        else if (pc.connectionState === 'failed') this.cb.failed('WebRTC peer connection failed')
-        else if (pc.connectionState === 'disconnected' || pc.connectionState === 'closed') this.cb.ended()
+        if (pc.connectionState === 'connected') {
+          if (this.disconnectTimer !== null) { window.clearTimeout(this.disconnectTimer); this.disconnectTimer = null }
+          this.cb.ready?.()
+        } else if (pc.connectionState === 'failed') {
+          this.cb.failed('WebRTC peer connection failed')
+        } else if (pc.connectionState === 'disconnected') {
+          // Allow brief Wi-Fi hiccups to recover before tearing down the stream.
+          if (this.disconnectTimer === null) {
+            this.disconnectTimer = window.setTimeout(() => {
+              this.disconnectTimer = null
+              if (!this.stopped && pc.connectionState === 'disconnected') this.cb.ended()
+            }, 4000)
+          }
+        } else if (pc.connectionState === 'closed') {
+          this.cb.ended()
+        }
       }
 
       const offer = await pc.createOffer()
@@ -57,11 +72,11 @@ export class WebRtcPlayer {
 
       // Wait briefly for ICE candidates to gather so non-trickle WHEP servers (go2rtc/MediaMTX) connect immediately.
       await new Promise<void>(resolve => {
-        if (pc.iceGatheringState === 'complete') { resolve(); return }
-        const timer = window.setTimeout(() => { pc.onicegatheringstatechange = null; resolve() }, 1500)
+        if (this.stopped || pc.iceGatheringState === 'complete') { resolve(); return }
+        this.iceTimer = window.setTimeout(() => { this.iceTimer = null; pc.onicegatheringstatechange = null; resolve() }, 1500)
         pc.onicegatheringstatechange = () => {
-          if (pc.iceGatheringState === 'complete') {
-            window.clearTimeout(timer)
+          if (this.stopped || pc.iceGatheringState === 'complete') {
+            if (this.iceTimer !== null) { window.clearTimeout(this.iceTimer); this.iceTimer = null }
             pc.onicegatheringstatechange = null
             resolve()
           }
@@ -87,6 +102,8 @@ export class WebRtcPlayer {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    if (this.iceTimer !== null) { window.clearTimeout(this.iceTimer); this.iceTimer = null }
+    if (this.disconnectTimer !== null) { window.clearTimeout(this.disconnectTimer); this.disconnectTimer = null }
     const sid = this.sessionId
     this.sessionId = null
     if (sid) void api.webrtcClose(sid).catch(() => {})

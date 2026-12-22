@@ -1,5 +1,6 @@
 // Small JSON key/value stores replacing Android SharedPreferences. Writes are debounced
 // and atomic (temp file + rename); commit() writes synchronously.
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { PrefValue } from '../shared/types'
@@ -10,6 +11,7 @@ type Listener = (key: string) => void
 export class Store {
   private data: Record<string, PrefValue> = {}
   private timer: NodeJS.Timeout | null = null
+  private commitRetries = 0
   private listeners = new Set<Listener>()
 
   constructor(private readonly file: string, private readonly delayMs = 250) {
@@ -67,13 +69,22 @@ export class Store {
 
   commit(): boolean {
     if (this.timer) { clearTimeout(this.timer); this.timer = null }
+    let temp = ''
     try {
       mkdirSync(dirname(this.file), { recursive: true })
-      const temp = this.file + '.tmp'
+      temp = `${this.file}.${randomUUID().slice(0, 8)}.tmp`
       writeFileSync(temp, JSON.stringify(this.data))
       renameSync(temp, this.file)
+      this.commitRetries = 0
       return true
     } catch {
+      if (temp) { try { rmSync(temp, { force: true }) } catch { /* ignore */ } }
+      // On Windows, brief antivirus/file-indexer locks can fail renameSync — retry with bounded backoff.
+      if (this.commitRetries < 5 && !this.timer) {
+        const delay = 200 * (1 << this.commitRetries)
+        this.commitRetries++
+        this.timer = setTimeout(() => { this.timer = null; this.commit() }, delay)
+      }
       return false
     }
   }

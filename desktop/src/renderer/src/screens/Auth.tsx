@@ -4,9 +4,9 @@ import { Button, ConfirmDialog, Heading, Keypad, Progress } from '../components/
 import { markIcon } from '../icons'
 import { useApp } from '../state'
 
-function AuthShell(props: { stage: string; title: string; status: string; busy: boolean; children: ReactNode; onSubmit?: () => void }): React.JSX.Element {
+function AuthShell(props: { stage: string; title: string; status: string; busy: boolean; children: ReactNode }): React.JSX.Element {
   return (
-    <div className="auth-shell" onKeyDown={e => { if (e.key === 'Enter' && props.onSubmit) props.onSubmit() }}>
+    <div className="auth-shell">
       <div className="auth-brand">
         <img className="mark glass" src={markIcon} alt="" />
         <h2>ArgusView</h2>
@@ -25,18 +25,18 @@ function AuthShell(props: { stage: string; title: string; status: string; busy: 
   )
 }
 
-function PinStep(props: { stage?: string; title: string; detail: string; action: string; busy: boolean; onSubmit: (pin: string) => void; back: ReactNode; extra?: ReactNode }): React.JSX.Element {
+function PinStep(props: { stage?: string; title: string; detail: string; action: string; busy: boolean; keypadDisabled?: boolean; onSubmit: (pin: string) => void; back: ReactNode; extra?: ReactNode }): React.JSX.Element {
   const [pin, setPin] = useState('')
-  const valid = /^[0-9]{6}$/.test(pin) && !props.busy
+  const valid = /^[0-9]{6}$/.test(pin) && !props.busy && !props.keypadDisabled
   const submit = (): void => { if (!valid) return; const value = pin; setPin(''); props.onSubmit(value) }
   return (
-    <div className="page" onKeyDown={e => { if (e.key === 'Enter') submit() }}>
+    <div className="page">
       <Heading title={props.title} status={props.stage ?? 'Protected access'} />
       <div style={{ display: 'flex', justifyContent: 'center', overflowY: 'auto' }}>
         <div className="auth-card glass">
           <div className="status" role="status">{props.detail}</div>
           {props.busy && <Progress />}
-          {!props.busy && <Keypad value={pin} max={6} onChange={setPin} label="Security PIN" />}
+          {!props.busy && <Keypad value={pin} max={6} onChange={setPin} onSubmit={submit} disabled={props.keypadDisabled} label="Security PIN" />}
           <Button primary onClick={submit} disabled={!valid}>{props.busy ? props.detail : props.action}</Button>
           {props.back}
           {props.extra}
@@ -65,8 +65,8 @@ export function SetupPin(props: { first: string | null; message: string }): Reac
   const status = busy ? 'Saving your PIN…'
     : props.message || (confirming ? 'Step 2 of 2 · Enter the same six digits again to confirm.' : 'Step 1 of 2 · Choose a six-digit PIN.')
   return (
-    <AuthShell stage={confirming ? 'Confirm your PIN' : 'Welcome to ArgusView'} title={confirming ? 'Confirm your PIN.' : 'Create your PIN.'} status={status} busy={busy} onSubmit={submit}>
-      {!busy && <Keypad value={pin} max={6} onChange={setPin} label={confirming ? 'Confirm PIN' : 'New PIN'} />}
+    <AuthShell stage={confirming ? 'Confirm your PIN' : 'Welcome to ArgusView'} title={confirming ? 'Confirm your PIN.' : 'Create your PIN.'} status={status} busy={busy}>
+      {!busy && <Keypad value={pin} max={6} onChange={setPin} onSubmit={submit} label={confirming ? 'Confirm PIN' : 'New PIN'} />}
       <Button primary onClick={submit} disabled={!valid}>{confirming ? 'Save PIN & continue  ›' : 'Continue  ›'}</Button>
       {confirming
         ? <Button disabled={busy} onClick={() => app.go({ name: 'setupPin', first: null, message: '' })}>Back</Button>
@@ -85,7 +85,7 @@ export function PinScreen(props: { message: string }): React.JSX.Element {
   const [confirm, setConfirm] = useState(false)
   return (
     <>
-      <PinStep stage="Protected access" title="Welcome back." detail={detail} action="Unlock cameras  ›" busy={busy}
+      <PinStep stage="Protected access" title="Welcome back." detail={detail} action="Unlock cameras  ›" busy={busy} keypadDisabled={confirm}
         onSubmit={pin => {
           setBusy(true); setDetail('Checking PIN…')
           api.unlock(pin).then(result => {
@@ -126,22 +126,24 @@ export function ChangePin(props: { old: string | null; next: string | null; mess
   const app = useApp()
   const [busy, setBusy] = useState(false)
   if (props.old === null) {
-    return <PinStep stage="Change PIN" title="Current PIN" detail={props.message || 'Step 1 of 3 · Enter your current PIN.'} action="Continue" busy={false}
+    return <PinStep key="old" stage="Change PIN" title="Current PIN" detail={props.message || 'Step 1 of 3 · Enter your current PIN.'} action="Continue" busy={false}
       onSubmit={old => app.go({ name: 'changePin', old, next: null, message: '' })} back={<Button onClick={() => app.go({ name: 'settings' })}>Back</Button>} />
   }
   if (props.next === null) {
-    return <PinStep stage="Change PIN" title="New PIN" detail="Step 2 of 3 · Choose a new six-digit PIN." action="Continue" busy={false}
+    return <PinStep key="next" stage="Change PIN" title="New PIN" detail="Step 2 of 3 · Choose a new six-digit PIN." action="Continue" busy={false}
       onSubmit={next => app.go({ name: 'changePin', old: props.old, next, message: '' })} back={<Button onClick={() => app.go({ name: 'changePin', old: null, next: null, message: '' })}>Back</Button>} />
   }
-  return <PinStep stage="Change PIN" title="Confirm new PIN" detail={busy ? 'Updating PIN…' : props.message || 'Step 3 of 3 · Re-enter your new PIN.'} action="Save new PIN" busy={busy}
+  return <PinStep key="confirm" stage="Change PIN" title="Confirm new PIN" detail={busy ? 'Updating PIN…' : props.message || 'Step 3 of 3 · Re-enter your new PIN.'} action="Save new PIN" busy={busy}
     onSubmit={again => {
       if (again !== props.next) { app.go({ name: 'changePin', old: props.old, next: props.next, message: 'PINs do not match. Try again.' }); return }
       setBusy(true)
       api.changePin(props.old!, props.next!).then(() => {
+        setBusy(false)
         app.setSettingsCategory('Security')
         app.go({ name: 'settings' })
         window.setTimeout(() => app.setStatus('PIN changed. Use your new PIN next time you unlock ArgusView. Camera sources are unaffected.'), 0)
       }, e => {
+        setBusy(false)
         const text = message(e)
         if (text.includes('Locked for five minutes') || text.includes('PIN locked')) app.entry(text)
         else app.go({ name: 'changePin', old: null, next: null, message: text })
