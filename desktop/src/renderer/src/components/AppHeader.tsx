@@ -136,13 +136,71 @@ export function AppHeader(): React.JSX.Element {
   const snoozed = snoozeUntil > Date.now()
   const dnd = bool(app.prefs.alerts, 'dnd', false)
   const feedOpen = bool(app.prefs.layout, 'alertFeedOpen', false)
-  const layoutMode = num(app.prefs.layout, 'layout', 0)
+  const layoutMode = num(app.prefs.layout, 'layout', 5)
   const patrolSec = num(app.prefs.layout, 'patrolSeconds', 0)
   const isSpotlight = layoutMode === 5 && cameras.length >= 2 && !bool(app.prefs.alerts, 'lowMemory', false)
   const pages = Math.max(1, Math.ceil(cameras.length / app.capacity()))
   const page = Math.max(0, Math.min(app.gridPage, pages - 1))
   const localAiOn = bool(app.prefs.alerts, 'enabled', false) && bool(app.prefs.alerts, 'localDetectionEnabled', true)
   const localOnDash = bool(app.prefs.alerts, 'localRunOnDashboard', false)
+
+  // Determine the exact reason Smart detection is paused (or active) and link straight to that control.
+  const aiChip = ((): { label: string; accent: boolean; category: string; tab?: string; title: string } | null => {
+    if (!localAiOn || dnd || snoozed) return null
+    if (bool(app.prefs.alerts, 'localQuietEnabled', false)) {
+      const nowMin = new Date().getHours() * 60 + new Date().getMinutes()
+      const start = num(app.prefs.alerts, 'localQuietStart', 22 * 60)
+      const end = num(app.prefs.alerts, 'localQuietEnd', 7 * 60)
+      const inQuiet = start === end ? true : start < end ? nowMin >= start && nowMin < end : nowMin >= start || nowMin < end
+      if (inQuiet) {
+        return {
+          label: 'AI paused · Schedule',
+          accent: false,
+          category: 'AI camera settings',
+          tab: 'clips',
+          title: 'Smart detection is paused by your schedule — click to adjust'
+        }
+      }
+    }
+    const aiCams = app.allCameras.filter(c => c.capabilities.localAiSupported)
+    const hasPanelLess = aiCams.some(c => c.providerId === 'rtsp' || c.providerId === 'onvif' || c.providerId === 'bridge')
+    const globalAlways = bool(app.prefs.alerts, 'localAlwaysAlert', false)
+    const anyAlways = globalAlways || aiCams.some(c => bool(app.prefs.alerts, 'localAlwaysAlert:' + c.key, false))
+    const reportedArm = overview?.sourceArms?.length === 1 ? overview.sourceArms[0].arm : (overview?.arm && overview.arm !== 'Unknown' && !overview.arm.includes('/') ? overview.arm : '')
+    if (!hasPanelLess && !anyAlways && reportedArm) {
+      const armAllowed = reportedArm === 'Armed Stay'
+        ? bool(app.prefs.alerts, 'stay', true)
+        : reportedArm === 'Armed Away'
+          ? bool(app.prefs.alerts, 'away', true)
+          : reportedArm === 'Disarmed'
+            ? bool(app.prefs.alerts, 'disarmed', false)
+            : true
+      if (!armAllowed) {
+        return {
+          label: `AI paused · ${reportedArm}`,
+          accent: false,
+          category: 'Notifications',
+          title: `Alerts while ${reportedArm} are turned off — click to open Notifications`
+        }
+      }
+    }
+    if (onGrid && !localOnDash) {
+      return {
+        label: 'AI paused · Viewing',
+        accent: false,
+        category: 'AI camera settings',
+        tab: 'speed',
+        title: 'Smart detection pauses while watching the dashboard — click to change'
+      }
+    }
+    return {
+      label: 'AI active',
+      accent: true,
+      category: 'AI camera settings',
+      tab: 'cameras',
+      title: 'Smart detection is active — click to open settings'
+    }
+  })()
   const { rows, unattributedArm } = sourceRows({ sources: app.sources, allCameras: app.allCameras, overview })
   const ranked = [...rows].sort((a, b) => rank(a) - rank(b) || b.cameras - a.cameras)
   const segments = rows.length <= 2 ? ranked.map(segmentText) : [segmentText(ranked[0]), `+${rows.length - 1} sources`]
@@ -174,11 +232,11 @@ export function AppHeader(): React.JSX.Element {
   const toGrid = (): void => { if (!onGrid) nav({ name: 'grid' }) }
   // The feed is a global drawer: toggling it never leaves the current screen.
   const toggleFeed = (): void => { void app.setPref('layout', 'alertFeedOpen', !feedOpen) }
-  const settingsAt = (category?: string): void => {
-    if (name === 'settings' && (!category || category === app.settingsCategory)) { setSourcesOpen(false); return }
+  const settingsAt = (category?: string, tab?: string): void => {
+    if (name === 'settings' && (!category || (category === app.settingsCategory && !tab))) { setSourcesOpen(false); return }
     if (name === 'renew') void api.cancelSourceAuth().catch(() => {})
     setQuickOpen(false); setSourcesOpen(false)
-    app.openSettings(category)
+    app.openSettings(category, tab)
   }
   const toSettings = (): void => settingsAt()
   const onCameras = name === 'grid' || name === 'single' || name === 'list'
@@ -271,10 +329,10 @@ export function AppHeader(): React.JSX.Element {
           {onGrid && pages > 1 && !isSpotlight && <span className="dash-chip">Page {page + 1}/{pages}</span>}
           {dnd && <span className="dash-chip warn"><Icon name="moon" size={12} />DND</span>}
           {snoozed && <span className="dash-chip warn"><Icon name="bellOff" size={12} />Snoozed</span>}
-          {localAiOn && (
-            <button type="button" className={`dash-chip clickable${localOnDash ? ' accent' : ''}`} onClick={() => settingsAt('AI camera settings')}
-              title={`Open Smart detection settings${localOnDash ? '' : ' — detection pauses while you watch the dashboard'}`}>
-              <Icon name="sparkles" size={12} />{localOnDash ? 'Detection active' : 'Detection paused'}
+          {aiChip && (
+            <button type="button" className={`dash-chip clickable${aiChip.accent ? ' accent' : ''}`} onClick={() => settingsAt(aiChip.category, aiChip.tab)}
+              title={aiChip.title}>
+              <Icon name="sparkles" size={12} />{aiChip.label}
             </button>
           )}
           {onGrid && app.status && <span className="dash-note" role="status">{app.status}</span>}
@@ -320,7 +378,7 @@ export function AppHeader(): React.JSX.Element {
           )}
           <div className="quick-group">
             <span className="quick-label">Layout</span>
-            {([['Auto', 0], ['Spotlight', 5], ['1', 1], ['4', 4], ['6', 6], ['9', 9]] as const).map(([label, val]) => (
+            {([['Spotlight', 5], ['Auto', 0], ['1', 1], ['4', 4], ['6', 6], ['9', 9]] as const).map(([label, val]) => (
               <Button key={val} className={`small${layoutMode === val ? ' primary' : ''}`} onClick={() => quickLayout(val)}>{label}</Button>
             ))}
           </div>

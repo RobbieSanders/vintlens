@@ -38,7 +38,7 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
   const primary = screen.getPrimaryDisplay()
   const cpu = cpus()
   const trimmed = !ffmpegPath().includes('ffmpeg-static')
-  const layoutNum = stores.layout.num('layout', 0)
+  const layoutNum = stores.layout.num('layout', 5)
   const localCams = options.effectiveLocalCameras(d.vault.sessionMarker(), d.session.cameras)
   const lines = [
     'VintLens safe diagnostic report',
@@ -58,7 +58,7 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
     '== SESSION & SETTINGS ==',
     `App PIN configured: ${d.vault.appLock.exists() ? 'Yes' : 'No'} · camera sources: ${d.vault.sources.list().length} · cloud sign-in ${sessionEnd > 0 ? `expires in ${Math.max(0, Math.ceil((sessionEnd - Date.now()) / 86400000))} day(s)` : 'not active'}`,
     `PIN mode: ${stores.security.str('mode', 'balanced')} · idle lock ${yes(a('idleLock', false))} · lock after sleep ${yes(stores.security.bool('sleep', false))}`,
-    `Cameras discovered: ${d.session.cameras.length} · dashboard layout ${layoutNum === 0 ? 'Auto' : layoutNum} · keep a camera connected ${stores.app.str('keepConnected', '') ? 'On' : 'Off'}`,
+    `Cameras discovered: ${d.session.cameras.length} · dashboard layout ${layoutNum === 0 ? 'Auto' : layoutNum === 5 ? 'Spotlight' : layoutNum} · keep a camera connected ${stores.app.str('keepConnected', '') ? 'On' : 'Off'}`,
     `Notifications: ${yes(options.enabled())} · monitoring ${snapshot.monitoring ? 'running' : 'stopped'} · instant alerts ${yes(options.realtime())} · do not disturb ${yes(a('dnd', false))} · snoozed ${yes(options.snoozedNow())}`,
     `Alert events: doorbell ${yes(a('doorbell', true))}, people ${yes(a('person', a('motion', false)))}, lingering ${yes(a('linger', true))}, motion ${yes(a('motion', false))} · preset ${options.profile()}`,
     `Alarm modes: home ${yes(a('stay', true))}, away ${yes(a('away', true))}, disarmed ${yes(a('disarmed', false))} · quiet hours ${yes(a('quietEnabled', false))}`,

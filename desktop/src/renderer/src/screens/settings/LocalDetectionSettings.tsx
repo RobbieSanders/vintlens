@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, ConfirmDialog, Hint, SourceTag, Toggle } from '../../components/ui'
 import { Icon } from '../../components/Icon'
-import { bool, hasMultipleSources, minuteLabel, num, orderCameras, str, useApp } from '../../state'
+import { bool, minuteLabel, num, orderCameras, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
 import type { AiHardwareProfile, CameraAiStatus, PrefValue } from '../../../../shared/types'
 import { MoreOptions, SegmentRow, SettingRow, SettingsCard, SettingsTabs, Subhead, previewLabel, previewMode, type Kit } from './kit'
@@ -34,7 +34,13 @@ type SdTab = 'cameras' | 'speed' | 'clips'
 export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const a = kit.a
-  const [tab, setTab] = useState<SdTab>('cameras')
+  const [tab, setTab] = useState<SdTab>(() => (app.settingsTab === 'speed' || app.settingsTab === 'clips' ? app.settingsTab : 'cameras'))
+  useEffect(() => {
+    if (app.settingsTab === 'cameras' || app.settingsTab === 'speed' || app.settingsTab === 'clips') {
+      setTab(app.settingsTab)
+      app.setSettingsTab('')
+    }
+  }, [app.settingsTab]) // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [activeKey, setActiveKey] = useState('')
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
@@ -66,7 +72,6 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const allOrdered = orderCameras(app.allCameras, app.prefs.layout)
   const ordered = allOrdered.filter(c => c.capabilities.localAiSupported)
   const unsupported = allOrdered.filter(c => !c.capabilities.localAiSupported)
-  const multiSource = hasMultipleSources(app)
   const selectedCameras = ordered.filter(c => selectedKeys.includes(c.key))
   const currentCam = ordered.find(c => c.key === activeKey) ?? selectedCameras[0] ?? ordered[0] ?? null
   const enabled = bool(a, 'localDetectionEnabled', true)
@@ -245,10 +250,10 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
                 <div className="manage-info">
                   <div className="manage-name">
                     {cam.name}
+                    {cam.sourceName && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}
                     {badge && <span className={`ai-status-pill ${badge.tone}`} title={badge.detail || undefined}>{badge.text}</span>}
                   </div>
                   <div className="manage-meta" title={active ? cameraSummary(cam.key) : undefined}>
-                    {multiSource && <SourceTag name={cam.sourceName} providerId={cam.providerId} />}
                     {active ? cameraSummary(cam.key) : 'Not watched · you’ll still get its source’s own alerts'}
                   </div>
                 </div>
@@ -274,7 +279,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
         </SettingsCard>
 
         {currentCam ? (
-          <SettingsCard icon="sliders" title={`${currentCam.name} settings`} description="Every camera can have its own settings."
+          <SettingsCard icon="sliders" title={`${currentCam.name} settings`}
+            description={currentCam.sourceName ? `${currentCam.sourceName} · Every camera can have its own settings.` : 'Every camera can have its own settings.'}
             actions={<Button className="small" primary onClick={() => setMotionTest(true)} title={`Test ${currentCam.name} live`}><Icon name="play" size={13} /> Test live</Button>}>
             {!camActive && (
               <div className="settings-note">

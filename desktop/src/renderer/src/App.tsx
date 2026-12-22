@@ -42,6 +42,7 @@ export function App(): React.JSX.Element {
   const [gridPage, setGridPage] = useState(0)
   const [selected, setSelected] = useState('')
   const [settingsCategory, setSettingsCategory] = useState('Cameras')
+  const [settingsTab, setSettingsTab] = useState('')
   const [sources, setSources] = useState<SourceSummary[]>([])
   const sourcesRef = useRef<SourceSummary[]>([])
   sourcesRef.current = sources
@@ -76,7 +77,7 @@ export function App(): React.JSX.Element {
 
   const cameras = useMemo(() => orderCameras(allCameras, prefs.layout).filter(c => !bool(prefs.layout, 'hidden:' + c.key, false)), [allCameras, prefs.layout])
   const capacity = useCallback(() => {
-    const layout = num(prefs.layout, 'layout', 0)
+    const layout = num(prefs.layout, 'layout', 5)
     if (bool(prefs.alerts, 'lowMemory', false) || layout === 1) return 1
     if (layout === 5) return 4 // Spotlight: 1 big + up to 3 side strip
     if (layout === 4 || layout === 6 || layout === 9) return layout
@@ -239,10 +240,11 @@ export function App(): React.JSX.Element {
   const context: AppContext = {
     screen, go, entry, apply: applyEntry, lock, allCameras, cameras, setAllCameras, prefs, setPrefs, setPref, setPrefsMany, windowVisible, recentAlert, prewarmDashboard, notificationOnly, overview, overviewAt, loadOverview,
     toast: showToast,
-    status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, capacity,
-    openSettings: category => {
+    status, setStatus, gridPage, setGridPage, selected, setSelected, settingsCategory, setSettingsCategory, settingsTab, setSettingsTab, capacity,
+    openSettings: (category, tab) => {
       if (notificationOnly) { void api.hide(); return }
       if (category) setSettingsCategory(category)
+      setSettingsTab(tab ?? '')
       void api.accessState().then(state => go(state.settingsUntil > Date.now() ? { name: 'settings' } : { name: 'settingsPin', then: 'settings' }))
     },
     // HD only when chosen for this camera and the camera's HD works (SD otherwise).

@@ -49,9 +49,11 @@ export interface AppContext {
   setGridPage(page: number): void
   selected: string
   setSelected(key: string): void
-  openSettings(category?: string): void
+  openSettings(category?: string, tab?: string): void
   settingsCategory: string
   setSettingsCategory(category: string): void
+  settingsTab: string
+  setSettingsTab(tab: string): void
   capacity(): number
   preferredHd(camera: CameraView): boolean
   rememberQuality(camera: CameraView, hd: boolean): void

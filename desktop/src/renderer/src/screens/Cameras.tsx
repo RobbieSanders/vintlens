@@ -234,7 +234,7 @@ export function UpdateBanner(props: { global?: boolean } = {}): React.JSX.Elemen
 export function Grid(): React.JSX.Element {
   const app = useApp()
   const { cameras } = app
-  const layoutMode = num(app.prefs.layout, 'layout', 0)
+  const layoutMode = num(app.prefs.layout, 'layout', 5)
   const isSpotlight = layoutMode === 5 && cameras.length >= 2 && !bool(app.prefs.alerts, 'lowMemory', false)
   const capacity = app.capacity()
   const pages = Math.max(1, Math.ceil(cameras.length / capacity))
@@ -512,7 +512,7 @@ export function Manage(props: { from?: 'settings' }): React.JSX.Element {
   const layout = app.prefs.layout
   const ordered = orderCameras(app.allCameras, layout)
   const shownCount = app.cameras.length
-  const current = num(layout, 'layout', 0)
+  const current = num(layout, 'layout', 5)
   const [dragKey, setDragKey] = useState<string | null>(null)
   const done = (): void => app.go(props.from === 'settings' ? { name: 'settings' } : { name: 'grid' })
   const isFav = (c: CameraView): boolean => bool(layout, 'favorite:' + c.key, false)
