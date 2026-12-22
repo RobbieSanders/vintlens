@@ -62,7 +62,19 @@ export class PersonDetector {
 
   isAlive(): boolean { return !this.dead && !this.closed && !!this.child }
 
-  detect(pixels: Uint8Array, width: number, height: number, threshold: number, night: boolean, zone: string, framing: string, classes: DetectionLabel[] = ['person'], gpu = false, tier: AiModelTier = 'fast'): Promise<DetectionResult> {
+  detect(
+    pixels: Uint8Array,
+    width: number,
+    height: number,
+    threshold: number,
+    night: boolean,
+    zone: string,
+    framing: string,
+    classes: DetectionLabel[] = ['person'],
+    gpu = false,
+    tier: AiModelTier = 'fast',
+    roi: { left: number; top: number; right: number; bottom: number } | null = null
+  ): Promise<DetectionResult> {
     return this.mutex.run(() => {
       if (this.dead || this.closed || !this.child) return Promise.reject(new Error('AI process disconnected'))
       const effectiveTier: AiModelTier = tier === 'accurate' && existsSync(modelPath('accurate')) ? 'accurate' : 'fast'
@@ -71,7 +83,7 @@ export class PersonDetector {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('AI inference timed out')) }, 20000)
         this.pending.set(id, { resolve, reject, timer })
-        this.child!.postMessage({ id, modelPath: this.sentModelPath === target ? undefined : target, pixels, width, height, threshold, night, zone, framing, classes, gpu })
+        this.child!.postMessage({ id, modelPath: this.sentModelPath === target ? undefined : target, pixels, width, height, threshold, night, zone, framing, classes, gpu, roi })
         this.sentModelPath = target
       })
     })

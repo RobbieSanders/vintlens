@@ -198,3 +198,9 @@ export function selectStream<T extends { label: string }>(streams: T[], hd: bool
     ?? streams[0]
     ?? null
 }
+
+/** Picks the best FFmpeg-compatible stream (excludes WebRTC signaling endpoints). */
+export function selectFfmpegStream<T extends { label: string; transport?: StreamTransport }>(streams: T[], hd: boolean): T | null {
+  const compatible = streams.filter(s => s.transport !== 'webrtc')
+  return selectStream(compatible, hd)
+}

@@ -301,6 +301,9 @@ export function Grid(): React.JSX.Element {
 
   // ── Drag-and-drop reordering, straight on the live dashboard ──
   const canDrag = !app.notificationOnly && cameras.length > 1
+  const isFavKey = (key: string): boolean => bool(app.prefs.layout, 'favorite:' + key, false)
+  const sameOrderGroup = (a: string, b: string): boolean =>
+    (isSpotlight && (a === spotlightKey || b === spotlightKey)) || isFavKey(a) === isFavKey(b)
   /** Persist a full camera order (hidden cameras included) and optionally a new Spotlight camera in one write. */
   const persistOrder = (next: CameraView[], spotlight?: string): void => {
     const updates: Record<string, string | number> = {}
@@ -321,13 +324,17 @@ export function Grid(): React.JSX.Element {
       app.toast(`${full[fromKey === spotlightKey ? to : from].name} is now in Spotlight.`)
       return
     }
+    if (isFavKey(fromKey) !== isFavKey(toKey)) {
+      app.toast('Favorites stay pinned first. Change favorites in Settings › Cameras.')
+      return
+    }
     const [moved] = next.splice(from, 1)
     next.splice(to, 0, moved)
     persistOrder(next)
   }
   const tileDrag = (camera: CameraView, isMain: boolean): TileDrag | undefined => canDrag ? {
     dragging: dragKey === camera.key,
-    dropLabel: dragKey && overKey === camera.key && dragKey !== camera.key
+    dropLabel: dragKey && overKey === camera.key && dragKey !== camera.key && sameOrderGroup(dragKey, camera.key)
       ? (isSpotlight && isMain ? 'Drop to spotlight' : isSpotlight && dragKey === spotlightKey ? 'Drop to swap with Spotlight' : 'Drop to move here')
       : '',
     recentlyDragged: () => !!dragKey || performance.now() - dragEndedAt.current < 350,

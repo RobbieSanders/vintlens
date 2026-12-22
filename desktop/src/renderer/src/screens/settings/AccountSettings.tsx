@@ -40,7 +40,7 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {update.state === 'ready' && <Button className="update-btn" onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
       </div>}
     </SettingsCard>
-    <SettingsCard icon="ℹ️" title="About ArgusView">
+    <SettingsCard icon="info" title="About ArgusView">
       <About version={version} onLicenses={() => { void api.licenses().then(body => kit.showText('License notices', body)) }} />
     </SettingsCard>
     {confirm && <ConfirmDialog title="Reset ArgusView on this PC?" confirm="Reset app"

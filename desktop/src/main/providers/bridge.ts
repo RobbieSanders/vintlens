@@ -220,8 +220,10 @@ export class BridgeProvider implements CameraProvider {
       }
 
       // go2rtc & Frigate expose both RTSP (port 8554) and WebRTC (WHEP) restreams.
+      // Keep the preferred transport first under the same HD quality tier so SD callers
+      // (grid tiles, Local AI, DVR, popups) never accidentally flip to the non-preferred transport.
       const rtspStream: Stream = {
-        label: 'HD',
+        label: preferWebRtc ? 'HD (RTSP)' : 'HD',
         transport: 'rtsp',
         address: `rtsp://${host}:${rtspPort}/${encodeURIComponent(cam.id)}`,
         username,
@@ -231,14 +233,14 @@ export class BridgeProvider implements CameraProvider {
         ? `${baseUrl}/api/go2rtc/api/webrtc?src=${encodeURIComponent(cam.id)}`
         : `${baseUrl}/api/webrtc?src=${encodeURIComponent(cam.id)}`
       const webrtcStream: Stream = {
-        label: preferWebRtc ? 'HD' : 'SD (WebRTC)',
+        label: preferWebRtc ? 'HD' : 'HD (WebRTC)',
         transport: 'webrtc',
         address: whepPath,
         username,
         password
       }
       const streams: Stream[] = preferWebRtc
-        ? [webrtcStream, { ...rtspStream, label: 'SD' }]
+        ? [webrtcStream, rtspStream]
         : [rtspStream, webrtcStream]
 
       return {
@@ -269,12 +271,16 @@ export class BridgeProvider implements CameraProvider {
     if (!camId) return null
 
     let url = ''
-    const headers: Record<string, string> = { Accept: 'image/jpeg, image/png, image/webp' }
+    const username = secrets.get('username') ?? ''
+    const password = secrets.get('password') ?? ''
+    const token = secrets.get('token') ?? ''
+    const headers: Record<string, string> = {
+      ...authHeaders(kind, username, password, token),
+      Accept: 'image/jpeg, image/png, image/webp'
+    }
     if (kind === 'homeassistant') {
       const entityId = camId.startsWith('camera.') ? camId : `camera.${camId}`
       url = `${baseUrl}/api/camera_proxy/${encodeURIComponent(entityId)}`
-      const token = secrets.get('token')
-      if (token) headers.Authorization = `Bearer ${token}`
     } else if (kind === 'frigate') {
       url = `${baseUrl}/api/${encodeURIComponent(camId)}/latest.jpg`
     } else {

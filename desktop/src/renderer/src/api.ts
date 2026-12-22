@@ -86,6 +86,8 @@ export const api = {
   snoozeAlerts: (minutes: number) => call<SnoozeState>('alerts:snooze', minutes),
   snoozeCamera: (cameraKey: string, minutes: number) => call<PrefsSnapshot>('alerts:snooze-camera', cameraKey, minutes),
   setDnd: (on: boolean) => call<PrefsSnapshot>('alerts:dnd', on),
+  ignoreDetectionSpot: (cameraKey: string, box: { left: number; top: number; right: number; bottom: number }) =>
+    call<{ added: boolean; reason?: string; prefs: PrefsSnapshot }>('alerts:ignore-spot', cameraKey, box),
   testWebhook: () => call<string>('alerts:test-webhook'),
   motionTest: (open: boolean, cameraKey?: string) => call<void>('motion:test', open, cameraKey),
   motionSample: () => call<MotionSample | null>('motion:sample'),
@@ -121,6 +123,7 @@ export const api = {
   savedPopoutCount: () => call<number>('popout:saved-count'),
   popoutOnTop: (on: boolean) => call<boolean>('popout:on-top', on),
   popoutCamera: () => call<{ camera: CameraView; hd: boolean } | null>('popout:camera'),
+  popoutSetHd: (hd: boolean) => call<void>('popout:set-hd', hd),
   safeReport: (renderer: Record<string, unknown>) => call<string>('diag:safe-report', renderer),
   updateStatus: () => call<UpdateStatus>('update:status'),
   checkUpdates: () => call<UpdateStatus>('update:check'),

@@ -124,6 +124,7 @@ export interface WorkerResponseMessage {
 export interface WorkerSecretRequestMessage {
   kind: 'secret-req'
   id: number
+  callId?: number
   instanceId: string
   op: 'set' | 'setMany' | 'delete' | 'clear'
   key?: string
@@ -135,6 +136,12 @@ export interface HostSecretResponseMessage {
   kind: 'secret-res'
   id: number
   error?: string
+}
+
+export interface HostSecretsSyncMessage {
+  kind: 'secrets-sync'
+  instanceId: string
+  secrets: Record<string, string>
 }
 
 export interface WorkerPushAlertMessage {
@@ -156,7 +163,7 @@ export interface WorkerPushStatusMessage {
   status: string
 }
 
-export type HostToWorkerMessage = HostRequestMessage | HostSecretResponseMessage
+export type HostToWorkerMessage = HostRequestMessage | HostSecretResponseMessage | HostSecretsSyncMessage
 export type WorkerToHostMessage =
   | WorkerResponseMessage
   | WorkerSecretRequestMessage

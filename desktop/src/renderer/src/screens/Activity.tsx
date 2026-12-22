@@ -6,9 +6,8 @@ import { Icon } from '../components/Icon'
 import { saveSnapshot } from '../components/snapshot'
 import { useZoomPan } from '../components/useZoomPan'
 import { cameraIcon, systemIcon } from '../icons'
-import { bool, cameraForEvent, display, eventTime, hasMultipleSources, hourMinute, playbackClock, str, useApp, wallClock } from '../state'
+import { bool, cameraForEvent, display, eventTime, hasMultipleSources, hourMinute, playbackClock, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
-import { addMaskedBox } from '../../../shared/zones'
 
 const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud' as 'cloud' | 'local' }
 const TYPES = ['All events', 'Doorbell pressed', 'Person lingering', 'Person seen', 'Vehicle seen', 'Animal seen', 'Motion detected', 'System events']
@@ -378,12 +377,10 @@ export function Activity(): React.JSX.Element {
             const it = inspectLocal.item
             const top = it.boxes.slice().sort((x, y) => y.confidence - x.confidence)[0]
             if (!top) return
-            const rawZone = str(app.prefs.alerts, 'aiZone:' + it.cameraKey, '') || str(app.prefs.alerts, 'aiZone', 'Full frame')
-            const res = addMaskedBox(rawZone, { left: top.left / 640, top: top.top / 360, right: top.right / 640, bottom: top.bottom / 360 })
             setInspectLocal(null)
-            if (!res.added) { app.setStatus(res.reason ?? 'Could not mask this spot.'); return }
-            void api.setPref('alerts', 'aiZone:' + it.cameraKey, res.serialized).then(p => {
-              app.setPrefs(p)
+            void api.ignoreDetectionSpot(it.cameraKey, { left: top.left / 640, top: top.top / 360, right: top.right / 640, bottom: top.bottom / 360 }).then(res => {
+              app.setPrefs(res.prefs)
+              if (!res.added) { app.setStatus(res.reason ?? 'Could not mask this spot.'); return }
               app.setStatus(`Got it — ArgusView will ignore that spot on ${it.camera}.`)
             }, e => app.setStatus(message(e)))
           } : undefined}
@@ -513,10 +510,12 @@ export function Recorded(props: { title: string; detail: string; url: string; to
         setProblem('Playback interrupted. Go back and retry.')
       } else setProblem('Unable to play this recording on this computer. Return and retry.')
     }
+    const onEnded = (): void => setEnded(true)
+    const onPlay = (): void => setEnded(false)
     v.addEventListener('timeupdate', onFrame)
     v.addEventListener('error', onError)
-    v.addEventListener('ended', () => setEnded(true))
-    v.addEventListener('play', () => setEnded(false))
+    v.addEventListener('ended', onEnded)
+    v.addEventListener('play', onPlay)
     v.muted = true
     v.src = props.url
     void v.play().catch(() => {})
@@ -524,6 +523,8 @@ export function Recorded(props: { title: string; detail: string; url: string; to
       window.clearInterval(timer)
       v.removeEventListener('timeupdate', onFrame)
       v.removeEventListener('error', onError)
+      v.removeEventListener('ended', onEnded)
+      v.removeEventListener('play', onPlay)
       v.removeAttribute('src'); v.load()
       const token = props.token
       pendingClipReleases.set(token, window.setTimeout(() => {

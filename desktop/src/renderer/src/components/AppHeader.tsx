@@ -147,6 +147,16 @@ export function AppHeader(): React.JSX.Element {
   // Determine the exact reason Smart detection is paused (or active) and link straight to that control.
   const aiChip = ((): { label: string; accent: boolean; category: string; tab?: string; title: string } | null => {
     if (!localAiOn || dnd || snoozed) return null
+    const aiCams = app.allCameras.filter(c => c.capabilities.localAiSupported)
+    if (!aiCams.length) return null
+    if (bool(app.prefs.alerts, 'lowMemory', false)) {
+      return {
+        label: 'AI paused · Low memory',
+        accent: false,
+        category: 'Playback',
+        title: 'Smart detection is paused while Save memory mode is on — click to open Video & playback'
+      }
+    }
     if (bool(app.prefs.alerts, 'localQuietEnabled', false)) {
       const nowMin = new Date().getHours() * 60 + new Date().getMinutes()
       const start = num(app.prefs.alerts, 'localQuietStart', 22 * 60)
@@ -162,7 +172,6 @@ export function AppHeader(): React.JSX.Element {
         }
       }
     }
-    const aiCams = app.allCameras.filter(c => c.capabilities.localAiSupported)
     const hasPanelLess = aiCams.some(c => c.providerId === 'rtsp' || c.providerId === 'onvif' || c.providerId === 'bridge')
     const globalAlways = bool(app.prefs.alerts, 'localAlwaysAlert', false)
     const anyAlways = globalAlways || aiCams.some(c => bool(app.prefs.alerts, 'localAlwaysAlert:' + c.key, false))
@@ -184,13 +193,16 @@ export function AppHeader(): React.JSX.Element {
         }
       }
     }
-    if (onGrid && !localOnDash) {
+    const foregroundAllowed = name === 'settings' || (onGrid && localOnDash)
+    if (!foregroundAllowed) {
       return {
         label: 'AI paused · Viewing',
         accent: false,
         category: 'AI camera settings',
         tab: 'speed',
-        title: 'Smart detection pauses while watching the dashboard — click to change'
+        title: onGrid
+          ? 'Smart detection pauses while watching the dashboard — click to change'
+          : 'Smart detection pauses while viewing a camera or other screens — resumes when ArgusView is minimized'
       }
     }
     return {

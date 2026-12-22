@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { selectFfmpegStream, selectStream } from '../src/main/core/provider'
 import { validateStreamUrl } from '../src/main/core/streamProbe'
 import { SnapshotService } from '../src/main/media/snapshot'
 import { WebRtcSessionHub, resolveWhepUrl } from '../src/main/media/webrtcSignaling'
@@ -244,6 +245,42 @@ describe('Phase 6: Stream Bridge provider (go2rtc, Frigate, Home Assistant)', ()
     expect(rawCams[0].streams[0].address).toContain('/api/webrtc?src=backyard_cam')
     expect(rawCams[0].streams[1].transport).toBe('rtsp')
     expect(rawCams[0].streams[1].address).toBe('rtsp://127.0.0.1:8554/backyard_cam')
+    // When preferWebRtc is true, viewer SD/HD uses WebRTC while FFmpeg pipelines still get RTSP
+    expect(selectStream(rawCams[0].streams, false)?.transport).toBe('webrtc')
+    expect(selectFfmpegStream(rawCams[0].streams, false)?.transport).toBe('rtsp')
+  })
+
+  it('uses RTSP for both viewer SD and FFmpeg pipelines when preferWebRtc is false and sends Basic auth on snapshots', async () => {
+    const expectedAuth = 'Basic ' + Buffer.from('admin:secret').toString('base64')
+    const baseUrl = await startHttpServer((req, res) => {
+      if (req.headers.authorization !== expectedAuth) {
+        res.writeHead(401); res.end('Unauthorized'); return
+      }
+      if (req.url === '/api/streams') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ front_door: { producers: [] } }))
+        return
+      }
+      if (req.url === '/api/frame.jpeg?src=front_door') {
+        res.writeHead(200, { 'Content-Type': 'image/jpeg' })
+        res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+        return
+      }
+      res.writeHead(404); res.end()
+    })
+
+    const dir = makeTempDir()
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), fakeBox())
+    const provider = new BridgeProvider(sourceVault)
+    const rec = await provider.addBridge({ kind: 'go2rtc', baseUrl, username: 'admin', password: 'secret', preferWebRtc: false })
+    const cams = await provider.listCameras(rec.instanceId, sourceVault.secretStore(rec.instanceId), rec.label)
+    expect(cams).toHaveLength(1)
+    expect(selectStream(cams[0].streams, false)?.transport).toBe('rtsp')
+    expect(selectStream(cams[0].streams, true)?.transport).toBe('rtsp')
+    expect(selectFfmpegStream(cams[0].streams, false)?.transport).toBe('rtsp')
+
+    const snap = await provider.fetchSnapshot(rec.instanceId, cams[0].key, sourceVault.secretStore(rec.instanceId))
+    expect(snap).toMatch(/^data:image\/jpeg;base64,/)
   })
 
   it('discovers Frigate NVR cameras and fetches latest.jpg snapshots', async () => {

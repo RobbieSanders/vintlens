@@ -139,7 +139,7 @@ export class TimeShiftRecorder {
         '-hls_segment_filename', 'segment-%08d.m4s', 'buffer.m3u8')
     }
     if (this.liveMode) {
-      args.push('-map', '0:v:0', '-an', '-vf', `fps=5,scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:flags=bilinear`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1')
+      args.push('-map', '0:v:0', '-an', '-vf', `fps=5,scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:flags=bicubic`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1')
     }
     if (!this.recordEnabled && !this.liveMode) { deleteTree(this.dir); throw new Error('Recorder has no output') }
     try {

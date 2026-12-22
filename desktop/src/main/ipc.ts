@@ -11,7 +11,7 @@ import type { AlertExtras, AlertPreferences } from './alertPrefs'
 import type { AlertService } from './alertService'
 import { cameraKey, panel } from './core/alertLogic'
 import { SafeError, safe } from './core/errors'
-import { selectStream } from './core/provider'
+import { selectFfmpegStream, selectStream } from './core/provider'
 import type { LiveStreamHub } from './media/liveStreams'
 import { clearStreamFixes, hdStatus, markConversion, needsConversion, setHdStatus } from './media/ffmpeg'
 import { checkHdStream, type HdCheck } from './media/hdCheck'
@@ -28,6 +28,7 @@ import type { SourceManager } from './sources'
 import type { Stores } from './store'
 import type { AppLockVault, SessionVault } from './vault'
 import type { AiHardwareProfile, DiagnosticsSnapshot, DvrStatus, ImportedRecording, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest } from '../shared/types'
+import { addMaskedBox } from '../shared/zones'
 
 export interface IpcDeps {
   access: AccessController
@@ -61,13 +62,14 @@ export interface IpcDeps {
   restorePopouts: () => number
   savedPopoutCount: () => number
   popoutCamera: (webContentsId: number) => { key: string; hd: boolean } | null
+  setPopoutHd: (webContentsId: number, hd: boolean) => void
   updates: Updates
   installUpdate: () => void
   getAiHardware: () => Promise<AiHardwareProfile>
 }
 
-const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds|alertFeedOpen|order:[A-Za-z0-9._:-]+)$/
-const VIEW_APP_KEYS = /^(singleHD:[A-Za-z0-9._:-]+|transcodeVideo)$/
+const VIEW_LAYOUT_KEYS = /^(lastCamera|layout|spotlightCamera|patrolSeconds|alertFeedOpen|order:[^\x00-\x1f]{1,120})$/
+const VIEW_APP_KEYS = /^(singleHD:[^\x00-\x1f]{1,120}|transcodeVideo)$/
 
 export { selectStream }
 
@@ -287,8 +289,11 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('plugins:uninstall', async (_e, pluginId: unknown) => {
     access.requireSettings()
     const id = str(pluginId, 64).trim().toLowerCase()
+    if (id === 'rtsp' || id === 'onvif' || id === 'bridge') throw new SafeError('Plugin not found.')
+    if (plugins.get(id)) await sources.removeByProvider(id)
     const removed = await plugins.uninstall(id)
     if (!removed) throw new SafeError('Plugin not found.')
+    await sources.removeByProvider(id)
     const cameras = await sources.listAllCameras(true)
     session.setCameras(cameras)
     return { plugins: plugins.list(), sources: sources.listSummaries(), cameras: cameras.map(cameraView) }
@@ -361,7 +366,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     // "Keep connected" only applies while the main window is on screen.
     if (keep && (!fromMain(event) || !access.visible())) return
     const camera = session.camera(str(cameraKey, 128))
-    const stream = camera && camera.capabilities.continuousStream ? selectStream(camera.streams, !!hd) : null
+    const stream = camera && camera.capabilities.continuousStream ? selectFfmpegStream(camera.streams, !!hd) : null
     const decoded = !!stream && needsConversion(stream)
     if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !decoded && !!transcode, decode: decoded, lowLatency: true, hardware: true }, event.sender.id, camera!.key, !!keep)
   }, 'viewer')
@@ -459,6 +464,10 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const camera = info && session.camera(info.key)
     return camera ? { camera: cameraView(camera), hd: info!.hd } : null
   }, 'viewer')
+  handle('popout:set-hd', (event, hd: unknown) => {
+    access.requireView()
+    deps.setPopoutHd(event.sender.id, !!hd)
+  }, 'viewer')
 
   // ---- Safe report and updates ----
   handle('diag:safe-report', async (_e, renderer: unknown) => {
@@ -520,7 +529,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     const camera = session.camera(str(cameraKey, 128))
     if (!camera) throw new SafeError('No compatible camera stream')
     if (!camera.capabilities.dvrSupported) throw new SafeError('Local DVR is not supported for this camera.')
-    const stream = selectStream(camera.streams, !!hd)
+    const stream = selectFfmpegStream(camera.streams, !!hd)
     if (!stream) throw new SafeError('No compatible camera stream')
     for (const [id, entry] of recorders) if (entry.owner === event.sender.id) { entry.recorder.close(); media.unregisterDir(entry.token); recorders.delete(id) }
     let recorder: TimeShiftRecorder
@@ -797,6 +806,19 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     stores.alerts.set('dnd', !!on)
     return snapshot()
   })
+  handle('alerts:ignore-spot', (_e, cameraKey: unknown, rawBox: unknown) => {
+    access.requireView()
+    if (access.notificationOnly) throw new SafeError('Unlock to update detection areas.')
+    const key = str(cameraKey, 128)
+    if (!key || !rawBox || typeof rawBox !== 'object') throw new SafeError('Invalid detection spot.')
+    const b = rawBox as Record<string, unknown>
+    const left = Number(b.left), top = Number(b.top), right = Number(b.right), bottom = Number(b.bottom)
+    if (![left, top, right, bottom].every(Number.isFinite)) throw new SafeError('Invalid detection spot.')
+    const res = addMaskedBox(options.cameraZone(key), { left, top, right, bottom })
+    if (!res.added) return { added: false, reason: res.reason ?? 'Could not mask this spot.', prefs: snapshot() }
+    options.setText('aiZone:' + key, res.serialized)
+    return { added: true, prefs: snapshot() }
+  })
   handle('alerts:test-webhook', () => {
     access.requireSettings()
     const cam = session.cameras[0]
@@ -888,7 +910,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
   handle('motion:grab-frame', async (_e, cameraKey: unknown) => {
     access.requireSettings()
     const camera = session.camera(str(cameraKey, 128))
-    const stream = camera && selectStream(camera.streams, false)
+    const stream = camera && selectFfmpegStream(camera.streams, false)
     if (!camera || !stream) throw new SafeError('Camera unavailable.')
     // Release any lingering/warm connection so single-session IP cameras accept the frame grab.
     await live.releaseCamera(camera.key, -1)

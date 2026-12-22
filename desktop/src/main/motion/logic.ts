@@ -120,6 +120,48 @@ export class SceneBackground {
     return false
   }
 
+  /**
+   * Computes a normalized bounding box around localized active motion/foreground (<0.15 ms)
+   * for hardware-adaptive Motion-ROI zoomed inference. Returns null when still or full-frame change.
+   */
+  motionRegion(rgb: Uint8Array, width: number, height: number): { left: number; top: number; right: number; bottom: number } | null {
+    if (width <= 0 || height <= 0 || rgb.length < width * height * 3) return null
+    const gw = Math.min(width, 160)
+    const gh = Math.min(height, 90)
+    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return null
+    const curr = downsampleLuma(rgb, width, height, gw, gh)
+    const bg = this.bg
+    const prev = this.prev
+    const bgShift = medianShift(curr, bg)
+    const prevShift = medianShift(curr, prev)
+    let minX = gw, minY = gh, maxX = -1, maxY = -1, count = 0
+    for (let y = 0; y < gh; y++) {
+      const row = y * gw
+      for (let x = 0; x < gw; x++) {
+        const i = row + x
+        if (Math.abs(curr[i] - prev[i] - prevShift) >= 16 || Math.abs(curr[i] - bg[i] - bgShift) >= 22) {
+          count++
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+          if (y < minY) minY = y
+          if (y > maxY) maxY = y
+        }
+      }
+    }
+    // Ignore tiny noise (< 6 cells) or full-frame light/IR flips (> 55% of frame).
+    const total = gw * gh
+    if (count < 6 || count > total * 0.55 || maxX < minX || maxY < minY) return null
+    const boxW = (maxX - minX + 1) / gw
+    const boxH = (maxY - minY + 1) / gh
+    if (boxW > 0.78 && boxH > 0.78) return null
+    return {
+      left: minX / gw,
+      top: minY / gh,
+      right: (maxX + 1) / gw,
+      bottom: (maxY + 1) / gh
+    }
+  }
+
   evaluate(
     rgb: Uint8Array,
     width: number,
@@ -393,6 +435,87 @@ export function enhance(rgb: Uint8Array, w: number, h: number, enabled: boolean)
     out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = value
   }
   return { pixels: out, applied: true }
+}
+
+/** Pixel rectangle inside a decoded RGB frame. */
+export interface ContentBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Auto-detects solid black pillarbox/letterbox borders (common on 4:3 / 1:1 indoor cameras
+ * embedded in 16:9 streams) in <0.05 ms so AI models don't waste pixels on black bars.
+ */
+export function detectContentBounds(rgb: Uint8Array, width: number, height: number): ContentBounds {
+  const full: ContentBounds = { x: 0, y: 0, width, height }
+  if (width < 64 || height < 64 || rgb.length < width * height * 3) return full
+  const BLACK = 14
+  const maxTrimX = Math.floor(width * 0.35)
+  const maxTrimY = Math.floor(height * 0.25)
+  const rowStep = Math.max(1, Math.floor(height / 16))
+  const colStep = Math.max(1, Math.floor(width / 20))
+
+  const colDark = (x: number): boolean => {
+    for (let y = rowStep; y < height - rowStep; y += rowStep) {
+      const i = (y * width + x) * 3
+      if (rgb[i] > BLACK || rgb[i + 1] > BLACK || rgb[i + 2] > BLACK) return false
+    }
+    return true
+  }
+  const rowDark = (y: number): boolean => {
+    for (let x = colStep; x < width - colStep; x += colStep) {
+      const i = (y * width + x) * 3
+      if (rgb[i] > BLACK || rgb[i + 1] > BLACK || rgb[i + 2] > BLACK) return false
+    }
+    return true
+  }
+
+  let left = 0
+  while (left < maxTrimX && colDark(left)) left += 4
+  let right = width
+  while (width - right < maxTrimX && colDark(right - 1)) right -= 4
+  let top = 0
+  while (top < maxTrimY && rowDark(top)) top += 4
+  let bottom = height
+  while (height - bottom < maxTrimY && rowDark(bottom - 1)) bottom -= 4
+
+  // If the entire scene is pitch black (e.g. night with IR off), don't trim at all.
+  const cw = right - left, ch = bottom - top
+  if (cw < width * 0.4 || ch < height * 0.5) return full
+  if (left < 16 && width - right < 16 && top < 16 && height - bottom < 16) return full
+  return { x: left, y: top, width: cw, height: ch }
+}
+
+/**
+ * Expands a normalized motion ROI into a padded square pixel crop clamped inside content bounds
+ * so a zoomed second AI pass preserves full-body & room context for distant people.
+ */
+export function computeRoiCrop(
+  content: ContentBounds,
+  roi: { left: number; top: number; right: number; bottom: number },
+  frameW: number,
+  frameH: number
+): ContentBounds | null {
+  const rx0 = Math.max(content.x, roi.left * frameW)
+  const ry0 = Math.max(content.y, roi.top * frameH)
+  const rx1 = Math.min(content.x + content.width, roi.right * frameW)
+  const ry1 = Math.min(content.y + content.height, roi.bottom * frameH)
+  if (rx1 <= rx0 || ry1 <= ry0) return null
+
+  const cx = (rx0 + rx1) / 2
+  const cy = (ry0 + ry1) / 2
+  const rawSide = Math.max(rx1 - rx0, ry1 - ry0) * 1.9
+  const minSide = Math.min(content.width, content.height) * 0.42
+  const maxSide = Math.min(content.width, content.height) * 0.85
+  const side = Math.round(Math.max(minSide, Math.min(maxSide, rawSide)))
+  if (side >= content.width * 0.88 && side >= content.height * 0.88) return null
+
+  const x = Math.round(Math.max(content.x, Math.min(content.x + content.width - side, cx - side / 2)))
+  const y = Math.round(Math.max(content.y, Math.min(content.y + content.height - side, cy - side / 2)))
+  return { x, y, width: side, height: side }
 }
 
 /** Synchronizes the motion worker's delivery with the popup preview lifecycle. */

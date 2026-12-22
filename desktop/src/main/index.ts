@@ -293,6 +293,7 @@ app.whenReady().then(async () => {
     restorePopouts,
     savedPopoutCount: () => loadSavedPopouts().length,
     popoutCamera: id => { const p = popouts.get(id); return p ? { key: p.key, hd: p.hd } : null },
+    setPopoutHd: (id, hd) => { const p = popouts.get(id); if (p) { p.hd = hd; persistPopouts() } },
     updates,
     installUpdate: () => { quitting = true; updates.install() },
     getAiHardware: () => loadAiHardware()

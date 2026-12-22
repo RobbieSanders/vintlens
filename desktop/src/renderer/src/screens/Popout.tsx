@@ -43,7 +43,16 @@ export function Popout(): React.JSX.Element {
   }
 
   const hdAvailable = !!camera?.qualities.includes('HD')
+  const audioSupported = !!camera?.capabilities.audio
   const activeHd = hd && hdAvailable
+  const toggleHd = (): void => {
+    if (!hdAvailable) return
+    setHd(v => {
+      const next = !v
+      void api.popoutSetHd(next).catch(() => {})
+      return next
+    })
+  }
 
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
@@ -57,8 +66,8 @@ export function Popout(): React.JSX.Element {
       if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
       if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
       if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
-      if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey) { e.preventDefault(); setAudio(v => !v); return }
-      if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); setHd(v => !v); return }
+      if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey && audioSupported) { e.preventDefault(); setAudio(v => !v); return }
+      if ((e.key === 'h' || e.key === 'H') && hdAvailable) { e.preventDefault(); toggleHd(); return }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -70,9 +79,9 @@ export function Popout(): React.JSX.Element {
       <div className="stage" ref={stage} style={{ flex: 1 }} onWheel={zp.onWheel} onMouseDown={zp.onMouseDown}
         onDoubleClick={() => { if (!zp.consumeDrag()) toggleFullscreen() }}>
         <div className="zoom-layer" style={zp.style}>
-          <LiveVideo key={`${activeHd}:${audio}:${epoch}`} camera={camera} hd={activeHd} audio={audio} mode="single" transcode={transcode}
+          <LiveVideo key={`${activeHd}:${audio && audioSupported}:${epoch}`} camera={camera} hd={activeHd} audio={audio && audioSupported} mode="single" transcode={transcode}
             onLabel={text => setLabel(text)}
-            onHdUnavailable={view => { setCamera(view); setHd(false); setLabel("HD isn't available on this camera. Showing SD.") }} />
+            onHdUnavailable={view => { setCamera(view); setHd(false); void api.popoutSetHd(false).catch(() => {}); setLabel("HD isn't available on this camera. Showing SD.") }} />
         </div>
         {!label.startsWith('Live') && <div className="caption">{label}</div>}
         {zp.zoom > 1 && (
@@ -86,8 +95,8 @@ export function Popout(): React.JSX.Element {
         <div className="popout-bar">
           <span className="name">{camera.name}</span>
           <Button onClick={() => { void api.popoutOnTop(!onTop).then(setOnTop) }} title="Keep on top">{onTop ? <><Icon name="pin" size={14} /> On top</> : 'Pin on top'}</Button>
-          {hdAvailable && <Button onClick={() => setHd(v => !v)} title="Toggle HD / SD (H)">{activeHd ? 'HD' : 'SD'}</Button>}
-          <Button onClick={() => setAudio(v => !v)} title="Toggle audio (M)">{audio ? 'Mute' : 'Audio'}</Button>
+          {hdAvailable && <Button onClick={toggleHd} title="Toggle HD / SD (H)">{activeHd ? 'HD' : 'SD'}</Button>}
+          {audioSupported && <Button onClick={() => setAudio(v => !v)} title="Toggle audio (M)">{audio ? 'Mute' : 'Audio'}</Button>}
           <Button onClick={snapshot} title="Save snapshot (S)"><Icon name="snapshot" size={15} /></Button>
           <Button onClick={() => setEpoch(e => e + 1)} title="Reconnect"><Icon name="refresh" size={15} /></Button>
           <Button onClick={() => window.close()} title="Close (Esc)"><Icon name="x" size={15} /></Button>

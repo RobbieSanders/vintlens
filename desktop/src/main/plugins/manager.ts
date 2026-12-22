@@ -277,9 +277,10 @@ export class PluginManager {
     }
   }
 
-  /** Stops and removes an installed plugin package. */
+  /** Stops and removes an installed plugin package along with any saved sources belonging to it. */
   async uninstall(pluginId: string): Promise<boolean> {
     const clean = pluginId.trim().toLowerCase()
+    if (clean === 'rtsp' || clean === 'onvif' || clean === 'bridge') return false
     const host = this.hosts.get(clean)
     if (host) {
       host.dispose()
@@ -288,7 +289,12 @@ export class PluginManager {
     }
     const dir = join(this.pluginsDir, clean)
     const existed = !!host || existsSync(dir)
-    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    if (existed) {
+      for (const rec of this.sourceVault.byProvider(clean)) {
+        await this.sourceVault.remove(rec.instanceId)
+      }
+      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    }
     return existed
   }
 

@@ -465,6 +465,8 @@ export class SourceManager {
       secrets: { ...secrets }
     })
     this.pendingPlugin = null
+    const provider = this.providers.get(pluginId) as (CameraProvider & { syncInstanceSecrets?: (id: string, secrets: Record<string, string>) => void }) | undefined
+    provider?.syncInstanceSecrets?.(instanceId, secrets)
     this.invalidateInventory()
     const cameras = await this.listAllCameras(true)
     this.hooks.onCamerasLoaded(cameras)
@@ -633,6 +635,22 @@ export class SourceManager {
     if (!this.hasAnyEnabledSource()) this.hooks.stopAlerts()
     const sources = this.listSummaries()
     return { sources, cameras: cameras.map(cameraView) }
+  }
+
+  /** Disconnects and removes every saved source belonging to a provider (e.g. when uninstalling a plugin). */
+  async removeByProvider(providerId: string): Promise<number> {
+    const clean = providerId.trim().toLowerCase()
+    if (this.pendingPlugin?.pluginId === clean) this.cancelAuth()
+    const records = this.vault.sources.byProvider(clean)
+    if (!records.length) return 0
+    const provider = this.providers.get(clean)
+    for (const rec of records) {
+      if (provider) await provider.disconnect(rec.instanceId).catch(() => {})
+      await this.vault.removeSource(rec.instanceId)
+    }
+    this.invalidateInventory()
+    if (!this.hasAnyEnabledSource()) this.hooks.stopAlerts()
+    return records.length
   }
 }
 

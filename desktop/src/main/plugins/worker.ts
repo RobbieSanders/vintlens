@@ -27,11 +27,24 @@ function post(msg: WorkerToHostMessage): void {
 let plugin: PluginModuleExport | null = null
 let nextSecretReq = 1
 const pendingSecrets = new Map<number, { resolve: () => void; reject: (err: Error) => void }>()
+/** Live per-instance secret bags for persisted RPCs so long-lived push subscribers always see fresh rotated tokens. */
+const instanceSecrets = new Map<string, Record<string, string>>()
+
+function syncInstanceBag(instanceId: string, snapshot: Record<string, string>): Record<string, string> {
+  let bag = instanceSecrets.get(instanceId)
+  if (!bag) {
+    bag = {}
+    instanceSecrets.set(instanceId, bag)
+  }
+  for (const k of Object.keys(bag)) delete bag[k]
+  Object.assign(bag, snapshot)
+  return bag
+}
 
 function secretRpc(
   instanceId: string,
   op: 'set' | 'setMany' | 'delete' | 'clear',
-  payload: { key?: string; value?: string; values?: Record<string, string> } = {}
+  payload: { callId?: number; key?: string; value?: string; values?: Record<string, string> } = {}
 ): Promise<void> {
   const id = nextSecretReq++
   return new Promise((resolve, reject) => {
@@ -47,25 +60,26 @@ function secretRpc(
   })
 }
 
-function makeScopedSecrets(instanceId: string, snapshot: Record<string, string>): SecretStore {
-  const local: Record<string, string> = { ...snapshot }
+function makeScopedSecrets(instanceId: string, snapshot: Record<string, string>, options: { callId?: number; shared?: boolean } = {}): SecretStore {
+  const local: Record<string, string> = options.shared ? syncInstanceBag(instanceId, snapshot) : { ...snapshot }
+  const callId = options.callId
   return {
     get: key => local[key],
     getAll: () => ({ ...local }),
     set: async (key, value) => {
-      await secretRpc(instanceId, 'set', { key, value })
+      await secretRpc(instanceId, 'set', { callId, key, value })
       local[key] = value
     },
     setMany: async values => {
-      await secretRpc(instanceId, 'setMany', { values })
+      await secretRpc(instanceId, 'setMany', { callId, values })
       Object.assign(local, values)
     },
     delete: async key => {
-      await secretRpc(instanceId, 'delete', { key })
+      await secretRpc(instanceId, 'delete', { callId, key })
       delete local[key]
     },
     clear: async () => {
-      await secretRpc(instanceId, 'clear')
+      await secretRpc(instanceId, 'clear', { callId })
       for (const k of Object.keys(local)) delete local[k]
     }
   }
@@ -108,7 +122,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin) throw new Error('Plugin not initialized.')
         const instanceId = String(p.instanceId ?? '')
         const config = (p.config && typeof p.config === 'object' ? p.config : {}) as Record<string, string>
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: false })
         result = await plugin.connect(instanceId, config, secrets)
         break
       }
@@ -117,7 +131,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin.verify) throw new Error('This plugin does not support two-step verification.')
         const instanceId = String(p.instanceId ?? '')
         const code = String(p.code ?? '')
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: false })
         result = await plugin.verify(instanceId, code, secrets)
         break
       }
@@ -125,7 +139,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin) throw new Error('Plugin not initialized.')
         const instanceId = String(p.instanceId ?? '')
         const label = typeof p.label === 'string' ? p.label : undefined
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.listCameras(instanceId, secrets, label)
         break
       }
@@ -135,7 +149,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         const instanceId = String(p.instanceId ?? '')
         const cameraKey = String(p.cameraKey ?? '')
         const sdpOffer = String(p.sdpOffer ?? '')
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.offerWebRtc(instanceId, cameraKey, sdpOffer, secrets)
         break
       }
@@ -144,7 +158,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin.fetchSnapshot) { result = null; break }
         const instanceId = String(p.instanceId ?? '')
         const cameraKey = String(p.cameraKey ?? '')
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.fetchSnapshot(instanceId, cameraKey, secrets)
         break
       }
@@ -154,7 +168,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         const instanceId = String(p.instanceId ?? '')
         const localTime = !!p.localTime
         const label = typeof p.label === 'string' ? p.label : undefined
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.fetchOverview(instanceId, localTime, secrets, label)
         break
       }
@@ -164,7 +178,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         const instanceId = String(p.instanceId ?? '')
         const localTime = !!p.localTime
         const label = typeof p.label === 'string' ? p.label : undefined
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.pollAlerts(instanceId, localTime, secrets, label)
         break
       }
@@ -173,7 +187,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin.resolveClipUrl) throw new Error('This plugin does not support recorded clip playback.')
         const instanceId = String(p.instanceId ?? '')
         const event = p.event as History
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.resolveClipUrl(instanceId, event, secrets)
         break
       }
@@ -182,7 +196,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin.fetchThumbnail) { result = null; break }
         const instanceId = String(p.instanceId ?? '')
         const event = p.event as History
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { callId: req.id, shared: true })
         result = await plugin.fetchThumbnail(instanceId, event, secrets)
         break
       }
@@ -191,7 +205,7 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         if (!plugin.subscribeEvents) { result = { ok: false }; break }
         const instanceId = String(p.instanceId ?? '')
         const label = typeof p.label === 'string' ? p.label : undefined
-        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>)
+        const secrets = makeScopedSecrets(instanceId, (p.secrets ?? {}) as Record<string, string>, { shared: true })
         await plugin.subscribeEvents(instanceId, secrets, {
           onAlert: alert => post({ kind: 'push-alert', instanceId, alert: alert as Alert }),
           onCameraHint: (cameraKey, time) => post({ kind: 'push-hint', instanceId, cameraKey, time }),
@@ -206,7 +220,9 @@ async function handleRequest(req: HostRequestMessage): Promise<void> {
         break
       }
       case 'disconnect': {
-        if (plugin?.disconnect) await plugin.disconnect(String(p.instanceId ?? ''))
+        const instanceId = String(p.instanceId ?? '')
+        instanceSecrets.delete(instanceId)
+        if (plugin?.disconnect) await plugin.disconnect(instanceId)
         result = { ok: true }
         break
       }
@@ -232,6 +248,10 @@ function handleMessage(raw: unknown): void {
     pendingSecrets.delete(res.id)
     if (res.error) waiter.reject(new Error(res.error))
     else waiter.resolve()
+  } else if (msg.kind === 'secrets-sync') {
+    if (typeof msg.instanceId === 'string' && msg.secrets && typeof msg.secrets === 'object') {
+      syncInstanceBag(msg.instanceId, msg.secrets)
+    }
   }
 }
 

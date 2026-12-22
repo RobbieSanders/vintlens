@@ -5,7 +5,7 @@ import { cpus, freemem, totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { AlertPreferences } from '../alertPrefs'
 import * as AlertLogic from '../core/alertLogic'
-import { selectStream, type Alert, type Camera, type Stream } from '../core/provider'
+import { selectFfmpegStream, type Alert, type Camera, type Stream } from '../core/provider'
 import * as SecurityPolicy from '../core/securityPolicy'
 import type { AiHardwareProfile, CameraAiStatus } from '../../shared/types'
 import { FfmpegProcess, hdStatus, needsConversion, rtspInput, setHdStatus } from '../media/ffmpeg'
@@ -237,13 +237,13 @@ export class LocalMotionMonitor {
 
   private selectStream(camera: Camera, quality: string): Stream | null {
     if (quality === 'HD') {
-      const hd = selectStream(camera.streams, true)
-      const hasSd = camera.streams.some(s => !s.label.startsWith('HD'))
-      const hdBlocked = !hd || !hd.label.startsWith('HD') || (hasSd && (hdStatus(hd) === 'unavailable' || camera.streams.some(s => s.label.startsWith('HD') && hdStatus(s) === 'unavailable')))
+      const hd = selectFfmpegStream(camera.streams, true)
+      const hasSd = camera.streams.some(s => s.transport !== 'webrtc' && !s.label.startsWith('HD'))
+      const hdBlocked = !hd || !hd.label.startsWith('HD') || (hasSd && (hdStatus(hd) === 'unavailable' || camera.streams.some(s => s.transport !== 'webrtc' && s.label.startsWith('HD') && hdStatus(s) === 'unavailable')))
       if (!hdBlocked) return hd
-      return selectStream(camera.streams, false)
+      return selectFfmpegStream(camera.streams, false)
     }
-    return selectStream(camera.streams, false)
+    return selectFfmpegStream(camera.streams, false)
   }
 
   async tick(blocked: string, test: boolean, arms: Map<string, string>, armsAt: number, targetKey?: string): Promise<Alert | null> {
@@ -431,7 +431,11 @@ export class LocalMotionMonitor {
       this.decodeFails = 0
     }
     if (!this.current(marker, key)) { this.pause('Session or camera changed during decoding'); return null }
-    const threshold = personMode ? (sensitivity === 'Very high' ? 35 : sensitivity === 'High' ? 50 : sensitivity === 'Low' ? 72 : 60)
+    // D-FINE-M uses focal-loss sigmoid outputs (sweet spot ~44% normal) vs YOLOX-s (~60% normal).
+    const threshold = personMode
+      ? (aiTier === 'accurate'
+          ? (sensitivity === 'Very high' ? 26 : sensitivity === 'High' ? 34 : sensitivity === 'Low' ? 58 : 44)
+          : (sensitivity === 'Very high' ? 35 : sensitivity === 'High' ? 50 : sensitivity === 'Low' ? 72 : 60))
       : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
     const prefix = personMode ? 'ai51' : 'basic51'
     let triggerFrame: Uint8Array | null = null, triggerResult: DetectionResult | null = null
@@ -456,7 +460,8 @@ export class LocalMotionMonitor {
           this.lastInferenceAt = inferenceStart
           const ai = this.ai
           if (!ai) return null
-          const rawResult = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, useGpu, aiTier)
+          const roi = this.scene.motionRegion(frame, WIDTH, HEIGHT)
+          const rawResult = await ai.detect(frame, WIDTH, HEIGHT, threshold / 100, night, zone, framing, classes, useGpu, aiTier, roi)
           if (!this.recorder) return null
           if (modelMode === 'Auto' && aiTier === 'accurate') {
             if (rawResult.elapsedMs > 1100) {

@@ -2,7 +2,7 @@
 // TimeShiftPlaylist tests.
 import { describe, expect, it } from 'vitest'
 import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
-import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, SceneBackground, Tracker, enhance, reject, type Box } from '../src/main/motion/logic'
+import { Framing, LocalClipHandoff, LocalMotionDetector, PersonPresence, SceneBackground, Tracker, computeRoiCrop, detectContentBounds, enhance, reject, type Box } from '../src/main/motion/logic'
 import { categoryForCocoClass, decodeDfine, decodeYolox, nms } from '../src/main/motion/yolox'
 import { addMaskedBox, boxAllowedByZone, parseZone, serializeZone, zoneSummary } from '../src/shared/zones'
 
@@ -284,6 +284,60 @@ describe('YOLOX-s decoder and multi-class NMS', () => {
     const wide = { left: 0.2, top: 0.4, right: 0.6, bottom: 0.65, confidence: 80 }
     expect(reject({ ...wide, label: 'person' }, 'Full frame')).not.toBeNull()
     expect(reject({ ...wide, label: 'vehicle' }, 'Full frame')).toBeNull()
+  })
+})
+
+describe('AI content bounds & Motion-ROI zoom helpers', () => {
+  it('trims solid black pillarboxes while leaving normal and pitch-black frames untouched', () => {
+    const w = 640, h = 360
+    const pillarboxed = new Uint8Array(w * h * 3)
+    for (let y = 0; y < h; y++) {
+      for (let x = 140; x < 500; x++) {
+        const i = (y * w + x) * 3
+        pillarboxed[i] = 120; pillarboxed[i + 1] = 125; pillarboxed[i + 2] = 130
+      }
+    }
+    const bounds = detectContentBounds(pillarboxed, w, h)
+    expect(bounds.x).toBeGreaterThanOrEqual(136)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(504)
+    expect(bounds.y).toBe(0)
+    expect(bounds.height).toBe(h)
+
+    // Pitch-black frame must not be trimmed
+    const pitchBlack = new Uint8Array(w * h * 3)
+    expect(detectContentBounds(pitchBlack, w, h)).toEqual({ x: 0, y: 0, width: w, height: h })
+
+    // Normal full-frame scene stays untouched
+    const lit = new Uint8Array(w * h * 3).fill(100)
+    expect(detectContentBounds(lit, w, h)).toEqual({ x: 0, y: 0, width: w, height: h })
+  })
+
+  it('locates a focused moving region and expands it into a padded square ROI crop', () => {
+    const w = 160, h = 90
+    const bg = new SceneBackground()
+    const base = new Uint8Array(w * h * 3).fill(80)
+    bg.evaluate(base, w, h, [], false)
+    // Still frame -> no ROI
+    expect(bg.motionRegion(base, w, h)).toBeNull()
+
+    // Person moving in right-center kitchen area
+    const moved = base.slice()
+    for (let y = 30; y < 55; y++) {
+      for (let x = 90; x < 108; x++) {
+        const i = (y * w + x) * 3
+        moved[i] = 210; moved[i + 1] = 190; moved[i + 2] = 180
+      }
+    }
+    const roi = bg.motionRegion(moved, w, h)
+    expect(roi).not.toBeNull()
+    expect(roi!.left).toBeGreaterThan(0.5)
+    expect(roi!.right).toBeLessThan(0.75)
+
+    const crop = computeRoiCrop({ x: 0, y: 0, width: 640, height: 360 }, roi!, 640, 360)
+    expect(crop).not.toBeNull()
+    expect(crop!.width).toBe(crop!.height)
+    expect(crop!.x).toBeGreaterThan(100)
+    expect(crop!.x + crop!.width).toBeLessThanOrEqual(640)
   })
 })
 

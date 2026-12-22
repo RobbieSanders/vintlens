@@ -87,7 +87,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
         <Toggle icon="doorbell" label="Doorbell rings" checked={bool(a, 'doorbell', true)} onChange={v => kit.set('alerts', 'doorbell', v)} />
         <Toggle icon="person" label="People spotted" checked={bool(a, 'person', bool(a, 'motion', false))} onChange={v => kit.set('alerts', 'person', v)} />
         <Toggle icon="clock" label="Someone hanging around" checked={bool(a, 'linger', true)} onChange={v => kit.set('alerts', 'linger', v)} />
-        <Toggle icon="〰️" label="Other movement" checked={bool(a, 'motion', false)} onChange={v => kit.set('alerts', 'motion', v)} description="Cars, animals, and anything else your camera source reports as motion." />
+        <Toggle icon="activity" label="Other movement" checked={bool(a, 'motion', false)} onChange={v => kit.set('alerts', 'motion', v)} description="Cars, animals, and anything else your camera source reports as motion." />
       </SettingsCard>
       <SettingsCard icon="shield" title="When to alert me" description="Based on your connected security system’s alarm mode.">
         {kit.toggle('Armed – Stay (you’re home)', 'stay', true)}

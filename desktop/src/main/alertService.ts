@@ -8,7 +8,7 @@ import * as AlertLogic from './core/alertLogic'
 import { AlertWindow } from './core/alertLogic'
 import { SafeError } from './core/errors'
 import * as EventTimestamp from './core/eventTimestamp'
-import { selectStream, type Alert, type Camera } from './core/provider'
+import { selectFfmpegStream, type Alert, type Camera } from './core/provider'
 import type { LiveStreamHub } from './media/liveStreams'
 import type { MediaRegistry } from './media/registry'
 import { FRAME_HEIGHT, FRAME_WIDTH } from './media/timeShift'
@@ -836,13 +836,13 @@ export class AlertService {
     if (a.key.startsWith('test:')) {
       const explicitKey = a.key.slice(5)
       const exact = cameras.find(c => c.key === explicitKey)
-      const chosen = exact ? selectStream(exact.streams, false) : null
+      const chosen = exact ? selectFfmpegStream(exact.streams, false) : null
       return exact && chosen ? { chosen, matchedKey: exact.key } : null
     }
     const directKey = AlertPreferences.isLocalMotion(a) ? a.key.split(':local-motion:')[0] : (a.cameraKey ?? a.history?.cameraKey ?? '')
     if (directKey) {
       const exact = cameras.find(c => c.key === directKey)
-      const chosen = exact ? selectStream(exact.streams, false) : null
+      const chosen = exact ? selectFfmpegStream(exact.streams, false) : null
       if (exact && chosen) return { chosen, matchedKey: exact.key }
     }
     let chosen: Camera['streams'][number] | null = null, matchedKey = '', matches = 0
@@ -851,7 +851,7 @@ export class AlertService {
       if (a.key !== 'test' && AlertLogic.panel(camera.key) !== AlertLogic.panel(a.key)) continue
       matches++
       matchedKey = camera.key
-      chosen = selectStream(camera.streams, false)
+      chosen = selectFfmpegStream(camera.streams, false)
     }
     return matches === 1 && chosen ? { chosen, matchedKey } : null
   }
@@ -863,7 +863,7 @@ export class AlertService {
     try {
       const result = await this.deps.sources.previewInventory()
       const camera = result.cameras.find(c => c.key === cameraKey)
-      const chosen = camera ? selectStream(camera.streams, false) : null
+      const chosen = camera && camera.capabilities.continuousStream ? selectFfmpegStream(camera.streams, false) : null
       if (!camera || !chosen || !this.running || !this.deps.awake()) return
       const decoded = needsConversion(chosen)
       const transcode = !decoded && this.deps.transcode()
@@ -936,7 +936,8 @@ export class AlertService {
       if (active()) image = await this.deps.sources.fetchEventThumbnail(a.history)
     } catch { /* snapshot is optional */ }
     if (image) this.d.setMany({ previewSource: 'Event snapshot', previewState: `Snapshot loaded · ${Math.round(performance.now() - began)} ms` })
-    return { image: active() ? image : null, allowed: !!image }
+    const allowed = active()
+    return { image: allowed ? image : null, allowed }
   }
 
   popupDiagnostic(sender: number, key: string, value: string | number): void {

@@ -242,10 +242,108 @@ describe('Phase 4 PluginHost process isolation & PluginManager lifecycle', () =>
     expect(recovered).toHaveLength(1)
     expect(host.status).toBe('running')
 
-    // Uninstall stops worker and cleans up folder
+    // Uninstall stops worker, cleans up folder, and removes associated SourceVault records
     expect(await manager.uninstall('demo-cloud')).toBe(true)
     expect(unloaded).toEqual(['demo-cloud'])
     expect(manager.list()).toEqual([])
+    expect(sourceVault.byProvider('demo-cloud')).toEqual([])
+    // Built-in providers cannot be uninstalled through PluginManager
+    expect(await manager.uninstall('rtsp')).toBe(false)
+  })
+
+  it('isolates concurrent per-call secret stores during renewal and syncs rotated secrets to push subscribers', async () => {
+    const dir = makeTempDir()
+    const stagingDir = join(dir, 'staging-sync')
+    mkdirSync(stagingDir, { recursive: true })
+    writeFileSync(join(stagingDir, 'manifest.json'), JSON.stringify({
+      id: 'sync-cloud',
+      name: 'Sync Cloud',
+      version: '1.0.0',
+      apiVersion: 1,
+      entry: 'index.cjs',
+      capabilities: ['rtsp', 'pushEvents']
+    }))
+    writeFileSync(join(stagingDir, 'index.cjs'), `
+      let subSecrets = null;
+      let subEmitter = null;
+      module.exports = {
+        async connect(instanceId, config, secrets) {
+          await new Promise(r => setTimeout(r, 60));
+          await secrets.set('token', config.nextToken || 'tok-initial');
+          return { status: 'connected' };
+        },
+        async listCameras(instanceId, secrets) {
+          return [{
+            key: 'cam1',
+            name: 'Cam 1',
+            streams: [{ label: 'HD', transport: 'rtsp', address: 'rtsp://192.168.1.99/hd', username: 'u', password: secrets.get('token') || '' }]
+          }];
+        },
+        async subscribeEvents(instanceId, secrets, emitter) {
+          subSecrets = secrets;
+          subEmitter = emitter;
+        },
+        async fetchSnapshot() {
+          // Emit the token currently visible to the long-lived push subscriber
+          if (subEmitter && subSecrets) subEmitter.onStatus('token=' + (subSecrets.get('token') || ''));
+          return null;
+        },
+        async disconnect() {}
+      };
+    `)
+
+    const now = Date.now()
+    const box = fakeBox()
+    const appLock = new AppLockVault(join(dir, 'lock.bin'), box, () => now)
+    const sourceVault = new SourceVault(join(dir, 'sources.bin'), box, () => now)
+    const sessionVault = new SessionVault(appLock, sourceVault, () => now)
+    const sources = new SourceManager(sessionVault, {
+      onCamerasLoaded: vi.fn(),
+      onSourcesChanged: vi.fn(),
+      startAlerts: vi.fn(),
+      stopAlerts: vi.fn(),
+      alertsEnabled: () => false
+    }, () => now)
+    await appLock.createPin('123456')
+
+    const manager = new PluginManager(join(dir, 'plugins'), sourceVault, {
+      onPluginLoaded: host => sources.registerProvider(host),
+      onPluginUnloaded: id => sources.unregisterProvider(id)
+    }, { workerScript: WORKER_SCRIPT, useElectronUtility: false })
+    activeManagers.push(manager)
+
+    await manager.installFromFolder(stagingDir)
+    const initial = await sources.connectPluginSource('sync-cloud', { nextToken: 'tok-v1' }, 'Sync Account')
+    expect(initial.status).toBe('connected')
+    if (initial.status !== 'connected') return
+    const instanceId = initial.source.instanceId
+
+    const seenStatus: string[] = []
+    const unsub = await sources.subscribePushForSource(instanceId, {
+      onAlert: () => {},
+      onCameraHint: () => {},
+      onStatus: s => seenStatus.push(s)
+    })
+
+    // Overlap renewPluginSource (staging store) with a concurrent listCameras (vault store)
+    const host = manager.get('sync-cloud')!
+    const [renewRes, concurrentCams] = await Promise.all([
+      sources.renewPluginSource(instanceId, { nextToken: 'tok-v2' }),
+      host.listCameras(instanceId, sourceVault.secretStore(instanceId))
+    ])
+    expect(renewRes.status).toBe('connected')
+    expect(concurrentCams).toHaveLength(1)
+    // Staging store must not have been clobbered by concurrent listCameras
+    expect(sourceVault.get(instanceId)?.secrets.token).toBe('tok-v2')
+
+    // Long-lived push subscriber must now observe the rotated token 'tok-v2'
+    await host.fetchSnapshot(instanceId, 'sync-cloud:' + instanceId + ':cam1', sourceVault.secretStore(instanceId))
+    await new Promise(r => setTimeout(r, 30))
+    expect(seenStatus).toContain('token=tok-v2')
+
+    unsub()
+    expect(await sources.removeByProvider('sync-cloud')).toBe(1)
+    expect(sourceVault.byProvider('sync-cloud')).toEqual([])
   })
 
   it('installs a plugin cleanly from a .zip package', async () => {
