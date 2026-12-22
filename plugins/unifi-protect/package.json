@@ -1,0 +1,11 @@
+{
+  "name": "argusview-plugin-unifi-protect",
+  "version": "1.0.0",
+  "description": "Free, independent, unofficial community Ubiquiti UniFi Protect connector plugin for ArgusView.",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pack": "node scripts/pack.mjs",
+    "test": "node scripts/test.mjs"
+  }
+}

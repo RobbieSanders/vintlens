@@ -589,4 +589,19 @@ describe('HttpRelay & MJPEG stream handling', () => {
       await new Promise<void>(r => upstream.close(() => r()))
     }
   })
+
+  it('strips enableSrtp on RTSPS URLs and applies -tls_verify 0 only for local LAN hosts', async () => {
+    const { validateStreamUrl } = await import('../src/main/core/streamProbe')
+    const cleaned = validateStreamUrl('rtsps://192.168.1.1:7441/AbCdEf123?enableSrtp')
+    expect(cleaned.address).toBe('rtsps://192.168.1.1:7441/AbCdEf123')
+    expect(cleaned.transport).toBe('rtsp')
+
+    const lanArgs = rtspInput({ label: 'HD', transport: 'rtsp', address: 'rtsps://192.168.1.1:7441/AbCdEf123?enableSrtp', username: '', password: '' })
+    expect(lanArgs).toContain('-tls_verify')
+    expect(lanArgs[lanArgs.indexOf('-tls_verify') + 1]).toBe('0')
+    expect(lanArgs[lanArgs.indexOf('-i') + 1]).toBe('rtsps://192.168.1.1:7441/AbCdEf123')
+
+    const publicArgs = rtspInput({ label: 'HD', transport: 'rtsp', address: 'rtsps://cam.example.com:7441/live', username: '', password: '' })
+    expect(publicArgs).not.toContain('-tls_verify')
+  })
 })

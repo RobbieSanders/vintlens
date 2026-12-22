@@ -38,6 +38,10 @@ export function validateStreamUrl(raw: string): ValidatedStreamUrl {
   parsed.username = ''
   parsed.password = ''
   parsed.hash = ''
+  // Some NVRs append `?enableSrtp` to RTSPS URLs, which causes FFmpeg's RTSP demuxer to fail with 461.
+  if (parsed.protocol === 'rtsps:' && parsed.searchParams.has('enableSrtp')) {
+    parsed.searchParams.delete('enableSrtp')
+  }
 
   const lowerPath = parsed.pathname.toLowerCase()
   const transport: StreamTransport = parsed.protocol === 'webrtc:' || parsed.protocol === 'webrtcs:'

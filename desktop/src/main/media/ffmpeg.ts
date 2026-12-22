@@ -163,6 +163,16 @@ export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
  * 127.0.0.1 token; camera credentials are applied by the relay. Without the relay the
  * credentials are embedded in the URL (VLC :rtsp-user / :rtsp-pwd equivalent).
  */
+function isLocalLanHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!h) return false
+  if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.lan') || !h.includes('.')) return true
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
+  if (!m) return false
+  const [a, b] = [Number(m[1]), Number(m[2])]
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
+}
+
 export function rtspUrl(stream: Stream): string {
   // A stopped relay is restarted in the background; this connection goes direct meanwhile.
   if (relay && !relay.ready && !relayRestarting) {
@@ -173,6 +183,7 @@ export function rtspUrl(stream: Stream): string {
   if (relay && usesRelay(stream)) return relay.register(stream)
   if (httpRelay?.ready && needsHttpRelay(stream)) return httpRelay.register(stream)
   const url = new URL(stream.address)
+  if (url.protocol === 'rtsps:' && url.searchParams.has('enableSrtp')) url.searchParams.delete('enableSrtp')
   if (stream.username) url.username = stream.username
   if (stream.password) url.password = stream.password
   return url.toString()
@@ -247,9 +258,13 @@ export interface InputOptions {
 
 export function rtspInput(stream: Stream, options: InputOptions = {}): string[] {
   const isRtsp = /^rtsps?:\/\//i.test(stream.address)
+  const isRtsps = /^rtsps:\/\//i.test(stream.address)
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error']
-  if (isRtsp) args.push('-rtsp_transport', 'tcp', '-timeout', '10000000')
-  else {
+  if (isRtsp) {
+    args.push('-rtsp_transport', 'tcp', '-timeout', '10000000')
+    // Local LAN NVRs commonly serve RTSPS with self-signed certificates; never disable verification on public hosts.
+    if (isRtsps && isLocalLanHost(hostOf(stream))) args.push('-tls_verify', '0')
+  } else {
     if (options.realtime && stream.transport !== 'mjpeg') args.push('-re')
     args.push('-rw_timeout', '10000000')
   }
