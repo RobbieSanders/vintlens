@@ -88,23 +88,55 @@ async function runDfinePass(
   const inv255 = 1 / 255
   const PAD = 114 / 255
   const rBase = 0, gBase = PLANE, bBase = PLANE * 2
+  const exactCopy = scaledW === region.width && scaledH === region.height
 
-  for (let y = 0; y < INPUT; y++) {
+  // Fill top/bottom letterbox bands once using TypedArray.fill.
+  if (padY > 0) {
+    const topPixels = padY * INPUT
+    input.fill(PAD, rBase, rBase + topPixels)
+    input.fill(PAD, gBase, gBase + topPixels)
+    input.fill(PAD, bBase, bBase + topPixels)
+  }
+  const bottomStart = padY + scaledH
+  if (bottomStart < INPUT) {
+    const startOff = bottomStart * INPUT
+    input.fill(PAD, rBase + startOff, rBase + PLANE)
+    input.fill(PAD, gBase + startOff, gBase + PLANE)
+    input.fill(PAD, bBase + startOff, bBase + PLANE)
+  }
+
+  for (let y = padY; y < bottomStart; y++) {
     const rowOffset = y * INPUT
-    const inY = y >= padY && y < padY + scaledH
-    const sy = inY ? Math.max(0, Math.min(frameH - 1, region.y + ((y - padY + 0.5) * region.height) / scaledH - 0.5)) : 0
-    const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
-    for (let x = 0; x < INPUT; x++) {
-      const idx = rowOffset + x
-      if (!inY || x < padX || x >= padX + scaledW) {
-        input[rBase + idx] = PAD
-        input[gBase + idx] = PAD
-        input[bBase + idx] = PAD
-        continue
+    if (padX > 0) {
+      input.fill(PAD, rBase + rowOffset, rBase + rowOffset + padX)
+      input.fill(PAD, gBase + rowOffset, gBase + rowOffset + padX)
+      input.fill(PAD, bBase + rowOffset, bBase + rowOffset + padX)
+    }
+    const rightStart = padX + scaledW
+    if (rightStart < INPUT) {
+      input.fill(PAD, rBase + rowOffset + rightStart, rBase + rowOffset + INPUT)
+      input.fill(PAD, gBase + rowOffset + rightStart, gBase + rowOffset + INPUT)
+      input.fill(PAD, bBase + rowOffset + rightStart, bBase + rowOffset + INPUT)
+    }
+    if (exactCopy) {
+      const sy = Math.min(frameH - 1, region.y + (y - padY))
+      let p = (sy * frameW + region.x) * 3
+      let idx = rowOffset + padX
+      for (let x = 0; x < scaledW; x++, idx++, p += 3) {
+        input[rBase + idx] = pixels[p] * inv255
+        input[gBase + idx] = pixels[p + 1] * inv255
+        input[bBase + idx] = pixels[p + 2] * inv255
       }
+      continue
+    }
+    const sy = Math.max(0, Math.min(frameH - 1, region.y + ((y - padY + 0.5) * region.height) / scaledH - 0.5))
+    const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
+    const row0 = y0 * frameW, row1 = y1 * frameW
+    for (let x = padX; x < rightStart; x++) {
+      const idx = rowOffset + x
       const sx = Math.max(0, Math.min(frameW - 1, region.x + ((x - padX + 0.5) * region.width) / scaledW - 0.5))
       const x0 = Math.trunc(sx), x1 = Math.min(frameW - 1, x0 + 1), fx = sx - x0
-      const p00 = (y0 * frameW + x0) * 3, p01 = (y0 * frameW + x1) * 3, p10 = (y1 * frameW + x0) * 3, p11 = (y1 * frameW + x1) * 3
+      const p00 = (row0 + x0) * 3, p01 = (row0 + x1) * 3, p10 = (row1 + x0) * 3, p11 = (row1 + x1) * 3
       input[rBase + idx] = ((pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy) * inv255
       input[gBase + idx] = ((pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy) * inv255
       input[bBase + idx] = ((pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy) * inv255
@@ -261,8 +293,8 @@ async function infer(request: Request): Promise<unknown> {
   //    Runs ONLY when Pass 1 found nothing AND hardware is fast enough (<= 180 ms) so low-end
   //    GPUs benefit without bogging down slow CPU-only machines.
   if (!accepted.length && !zoom && pass1Ms <= ROI_BUDGET_MS) {
-    const roiTarget = request.roi ?? (weakHint ? { left: weakHint.left, top: weakHint.top, right: weakHint.right, bottom: weakHint.bottom } : null)
-    const roiCrop = roiTarget ? computeRoiCrop(content, roiTarget, width, height) : null
+    const roiCrop = (request.roi ? computeRoiCrop(content, request.roi, width, height) : null)
+      ?? (weakHint ? computeRoiCrop(content, weakHint, width, height) : null)
     if (roiCrop) {
       const pass2 = isDfine
         ? await runDfinePass(model, pixels, width, height, roiCrop, threshold, enabled)

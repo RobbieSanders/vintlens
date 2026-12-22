@@ -14,7 +14,7 @@ import type { Store } from '../store'
 import type { SessionVault } from '../vault'
 import { LocalEventPreview } from './localPreview'
 import { LocalMotionDetector, PersonPresence, SceneBackground, Tracker, luminance, sameFrame, type Box } from './logic'
-import { PersonDetector, type AiModelTier, type DetectionResult } from './personDetector'
+import { PersonDetector, hasAccurateModel, type AiModelTier, type DetectionResult } from './personDetector'
 import type { DetectionLabel } from './yolox'
 
 export const WIDTH = FRAME_WIDTH
@@ -285,7 +285,8 @@ export class LocalMotionMonitor {
       this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Waiting for fresh frames' })
     }
     const hw = this.ctx.aiHardware?.() ?? null
-    const aiTier: AiModelTier = modelMode === 'Accurate' || (modelMode === 'Auto' && !this.accurateSlowFallback && hw?.recommendedModel === 'accurate') ? 'accurate' : 'fast'
+    const wantAccurate = modelMode === 'Accurate' || (modelMode === 'Auto' && !this.accurateSlowFallback && hw?.recommendedModel === 'accurate')
+    const aiTier: AiModelTier = wantAccurate && hasAccurateModel() ? 'accurate' : 'fast'
     const useGpu = gpuMode === 'On' || (gpuMode === 'Auto' && !!hw?.recommendedGpu)
     if (this.hdFallback) quality = 'SD'
     const usingLive = wantLive && !this.liveFallback
