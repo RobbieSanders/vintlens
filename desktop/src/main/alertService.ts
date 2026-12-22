@@ -108,14 +108,11 @@ export class AlertService {
     deps.popups.onClosed = owner => { deps.live.closeOwner(owner); deps.media.releaseOwner(owner) }
     deps.popups.onVisibility = state => this.diag('windowVisibility', `${state} · ${EventTimestamp.display(Date.now())}`)
     this.unsubscribe = deps.options.prefs.onChange(key => setImmediate(() => this.preferencesChanged(key)))
-    // Check once at app startup whether a previous Live session crashed without cleanup.
+    // Clear any stale live-session marker left behind by a reboot or abrupt app exit.
+    // FFmpeg and ONNX run in isolated child processes, so a previous unclean exit should not
+    // permanently downgrade the user's detection engine from Live to Buffered.
     if (deps.diagnostics.bool('liveActive54', false)) {
-      if (deps.options.liveDetectionEngine()) deps.options.setText('detectionEngine', 'Buffered')
-      deps.diagnostics.setMany({
-        liveActive54: false,
-        liveEngine54: 'Buffered · Previous live session ended without cleanup',
-        liveFallback54: 'Previous live session ended without cleanup; select Live again to retry'
-      }).commit()
+      deps.diagnostics.set('liveActive54', false).commit()
     }
     this.scheduleSnoozeRefresh()
   }

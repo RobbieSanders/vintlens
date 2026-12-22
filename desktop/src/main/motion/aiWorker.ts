@@ -2,9 +2,10 @@
 // or Megvii YOLOX-s (Fast, 40.5 mAP, Apache-2.0).
 // Features hardware-adaptive accuracy improvements:
 // - Auto-crops solid black pillarbox/letterbox borders (indoor 4:3 / 1:1 streams in 16:9 frames).
-// - Preserves natural aspect ratio via neutral gray letterboxing (no 1.78x vertical stretching).
-// - Runs a zoomed Motion-ROI second pass ONLY when Pass 1 misses and hardware is fast (<= 180 ms),
-//   keeping low-end GPUs & CPUs smooth while boosting distant/indoor person detection dramatically.
+// - Runs D-FINE-M on CPU (DirectML's GridSample kernel corrupts D-FINE deformable attention logits)
+//   with its official direct 640x640 resize (`do_pad: false`), while YOLOX-s uses DirectML GPU (~4 ms).
+// - Runs a zoomed Motion-ROI second pass ONLY when Pass 1 misses and hardware is fast (<= 280 ms),
+//   keeping low-end CPUs smooth while boosting distant/indoor person detection dramatically.
 import { cpus } from 'node:os'
 import * as ort from 'onnxruntime-node'
 import { Framing, computeRoiCrop, detectContentBounds, enhance, reject, type Box, type ContentBounds } from './logic'
@@ -12,7 +13,7 @@ import { decodeDfine, decodeYolox, nms, type DetectedBox, type DetectionLabel } 
 
 const INPUT = 640
 const PLANE = INPUT * INPUT
-const ROI_BUDGET_MS = 180
+const ROI_BUDGET_MS = 280
 const port = (process as unknown as { parentPort: { on(e: 'message', l: (m: { data: Request }) => void): void; postMessage(m: unknown): void } }).parentPort
 
 interface Request {
@@ -39,14 +40,18 @@ const input = new Float32Array(3 * PLANE)
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
 
 async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
-  if (session && sessionGpu === wantGpu && sessionModelPath === modelPath) return session
-  session = null
-  sessionGpu = wantGpu
-  sessionModelPath = modelPath
   if (!modelPath) throw new Error('Model path unavailable')
-  const threads = Math.min(4, Math.max(2, Math.floor(cpus().length / 2)))
+  // DirectML's GridSample operator corrupts D-FINE-M deformable-attention logits (producing ~6-15%
+  // garbage scores instead of ~90%+); always run D-FINE-M on CPU while YOLOX-s uses DirectML GPU.
+  const isDfineModel = modelPath.toLowerCase().includes('dfine')
+  const effectiveGpu = wantGpu && !isDfineModel
+  if (session && sessionGpu === effectiveGpu && sessionModelPath === modelPath) return session
+  session = null
+  sessionGpu = effectiveGpu
+  sessionModelPath = modelPath
+  const threads = Math.min(isDfineModel ? 8 : 4, Math.max(2, Math.floor(cpus().length / 2)))
   let candidate: ort.InferenceSession | null = null
-  if (wantGpu) {
+  if (effectiveGpu) {
     try {
       candidate = await ort.InferenceSession.create(modelPath, {
         executionProviders: ['dml', 'cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all'
@@ -68,8 +73,9 @@ async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
 }
 
 /**
- * Runs one D-FINE-M pass over a specified pixel crop (`region`) using aspect-ratio-preserving
- * neutral gray letterboxing so people are never stretched vertically.
+ * Runs one D-FINE-M pass over a specified pixel crop (`region`) using D-FINE's official
+ * RTDetrImageProcessor preprocessing: RGB 0..1, direct bilinear resize to 640x640 (`do_pad: false`).
+ * Solid black pillarboxes are already trimmed by `detectContentBounds` beforehand.
  */
 async function runDfinePass(
   model: ort.InferenceSession,
@@ -80,66 +86,26 @@ async function runDfinePass(
   threshold: number,
   enabled: ReadonlySet<DetectionLabel>
 ): Promise<{ boxes: Box[]; peak: number; bestWeakBox: Box | null }> {
-  const scale = Math.min(INPUT / region.width, INPUT / region.height)
-  const scaledW = Math.max(1, Math.round(region.width * scale))
-  const scaledH = Math.max(1, Math.round(region.height * scale))
-  const padX = Math.floor((INPUT - scaledW) / 2)
-  const padY = Math.floor((INPUT - scaledH) / 2)
   const inv255 = 1 / 255
-  const PAD = 114 / 255
   const rBase = 0, gBase = PLANE, bBase = PLANE * 2
-  const exactCopy = scaledW === region.width && scaledH === region.height
+  const scaleX = region.width / INPUT
+  const scaleY = region.height / INPUT
 
-  // Fill top/bottom letterbox bands once using TypedArray.fill.
-  if (padY > 0) {
-    const topPixels = padY * INPUT
-    input.fill(PAD, rBase, rBase + topPixels)
-    input.fill(PAD, gBase, gBase + topPixels)
-    input.fill(PAD, bBase, bBase + topPixels)
-  }
-  const bottomStart = padY + scaledH
-  if (bottomStart < INPUT) {
-    const startOff = bottomStart * INPUT
-    input.fill(PAD, rBase + startOff, rBase + PLANE)
-    input.fill(PAD, gBase + startOff, gBase + PLANE)
-    input.fill(PAD, bBase + startOff, bBase + PLANE)
-  }
-
-  for (let y = padY; y < bottomStart; y++) {
+  for (let y = 0; y < INPUT; y++) {
     const rowOffset = y * INPUT
-    if (padX > 0) {
-      input.fill(PAD, rBase + rowOffset, rBase + rowOffset + padX)
-      input.fill(PAD, gBase + rowOffset, gBase + rowOffset + padX)
-      input.fill(PAD, bBase + rowOffset, bBase + rowOffset + padX)
-    }
-    const rightStart = padX + scaledW
-    if (rightStart < INPUT) {
-      input.fill(PAD, rBase + rowOffset + rightStart, rBase + rowOffset + INPUT)
-      input.fill(PAD, gBase + rowOffset + rightStart, gBase + rowOffset + INPUT)
-      input.fill(PAD, bBase + rowOffset + rightStart, bBase + rowOffset + INPUT)
-    }
-    if (exactCopy) {
-      const sy = Math.min(frameH - 1, region.y + (y - padY))
-      let p = (sy * frameW + region.x) * 3
-      let idx = rowOffset + padX
-      for (let x = 0; x < scaledW; x++, idx++, p += 3) {
-        input[rBase + idx] = pixels[p] * inv255
-        input[gBase + idx] = pixels[p + 1] * inv255
-        input[bBase + idx] = pixels[p + 2] * inv255
-      }
-      continue
-    }
-    const sy = Math.max(0, Math.min(frameH - 1, region.y + ((y - padY + 0.5) * region.height) / scaledH - 0.5))
+    const sy = Math.max(0, Math.min(frameH - 1, region.y + (y + 0.5) * scaleY - 0.5))
     const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
     const row0 = y0 * frameW, row1 = y1 * frameW
-    for (let x = padX; x < rightStart; x++) {
+    const oneMinusFy = 1 - fy
+    for (let x = 0; x < INPUT; x++) {
       const idx = rowOffset + x
-      const sx = Math.max(0, Math.min(frameW - 1, region.x + ((x - padX + 0.5) * region.width) / scaledW - 0.5))
+      const sx = Math.max(0, Math.min(frameW - 1, region.x + (x + 0.5) * scaleX - 0.5))
       const x0 = Math.trunc(sx), x1 = Math.min(frameW - 1, x0 + 1), fx = sx - x0
+      const oneMinusFx = 1 - fx
       const p00 = (row0 + x0) * 3, p01 = (row0 + x1) * 3, p10 = (row1 + x0) * 3, p11 = (row1 + x1) * 3
-      input[rBase + idx] = ((pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy) * inv255
-      input[gBase + idx] = ((pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy) * inv255
-      input[bBase + idx] = ((pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy) * inv255
+      input[rBase + idx] = ((pixels[p00] * oneMinusFx + pixels[p01] * fx) * oneMinusFy + (pixels[p10] * oneMinusFx + pixels[p11] * fx) * fy) * inv255
+      input[gBase + idx] = ((pixels[p00 + 1] * oneMinusFx + pixels[p01 + 1] * fx) * oneMinusFy + (pixels[p10 + 1] * oneMinusFx + pixels[p11 + 1] * fx) * fy) * inv255
+      input[bBase + idx] = ((pixels[p00 + 2] * oneMinusFx + pixels[p01 + 2] * fx) * oneMinusFy + (pixels[p10 + 2] * oneMinusFx + pixels[p11 + 2] * fx) * fy) * inv255
     }
   }
 
@@ -152,14 +118,10 @@ async function runDfinePass(
   const suppressed = nms(decoded.candidates, 0.65, 25)
 
   const mapToFull = (det: DetectedBox): Box | null => {
-    const px0 = (det.left * INPUT - padX) / scaledW
-    const px1 = (det.right * INPUT - padX) / scaledW
-    const py0 = (det.top * INPUT - padY) / scaledH
-    const py1 = (det.bottom * INPUT - padY) / scaledH
-    const l = (region.x + clip(px0) * region.width) / frameW
-    const r = (region.x + clip(px1) * region.width) / frameW
-    const t = (region.y + clip(py0) * region.height) / frameH
-    const b = (region.y + clip(py1) * region.height) / frameH
+    const l = (region.x + clip(det.left) * region.width) / frameW
+    const r = (region.x + clip(det.right) * region.width) / frameW
+    const t = (region.y + clip(det.top) * region.height) / frameH
+    const b = (region.y + clip(det.bottom) * region.height) / frameH
     if (r <= l || b <= t) return null
     return { left: l, top: t, right: r, bottom: b, confidence: det.confidence, label: det.label }
   }
@@ -188,25 +150,61 @@ async function runYoloxPass(
 ): Promise<{ boxes: Box[]; peak: number }> {
   const framing = new Framing(region.width, region.height, INPUT, INPUT, false)
   const bBase = 0, gBase = PLANE, rBase = PLANE * 2
-  for (let y = 0; y < INPUT; y++) {
-    const syLocal = framing.sourceY(y)
-    const sy = Math.max(0, Math.min(frameH - 1, region.y + syLocal))
-    const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
+  const padX = Math.floor(framing.padX)
+  const padY = Math.floor(framing.padY)
+  const contentW = Math.max(1, Math.min(INPUT - padX, Math.round(framing.contentW)))
+  const contentH = Math.max(1, Math.min(INPUT - padY, Math.round(framing.contentH)))
+  const exactCopy = contentW === region.width && contentH === region.height
+
+  if (padY > 0) {
+    const topPixels = padY * INPUT
+    input.fill(114, bBase, bBase + topPixels)
+    input.fill(114, gBase, gBase + topPixels)
+    input.fill(114, rBase, rBase + topPixels)
+  }
+  const bottomStart = padY + contentH
+  if (bottomStart < INPUT) {
+    const startOff = bottomStart * INPUT
+    input.fill(114, bBase + startOff, bBase + PLANE)
+    input.fill(114, gBase + startOff, gBase + PLANE)
+    input.fill(114, rBase + startOff, rBase + PLANE)
+  }
+
+  for (let y = padY; y < bottomStart; y++) {
     const rowOffset = y * INPUT
-    for (let x = 0; x < INPUT; x++) {
-      const idx = rowOffset + x
-      if (!framing.content(x, y)) {
-        input[bBase + idx] = 114; input[gBase + idx] = 114; input[rBase + idx] = 114
-        continue
+    if (padX > 0) {
+      input.fill(114, bBase + rowOffset, bBase + rowOffset + padX)
+      input.fill(114, gBase + rowOffset, gBase + rowOffset + padX)
+      input.fill(114, rBase + rowOffset, rBase + rowOffset + padX)
+    }
+    const rightStart = padX + contentW
+    if (rightStart < INPUT) {
+      input.fill(114, bBase + rowOffset + rightStart, bBase + rowOffset + INPUT)
+      input.fill(114, gBase + rowOffset + rightStart, gBase + rowOffset + INPUT)
+      input.fill(114, rBase + rowOffset + rightStart, rBase + rowOffset + INPUT)
+    }
+    if (exactCopy) {
+      const sy = Math.min(frameH - 1, region.y + (y - padY))
+      let p = (sy * frameW + region.x) * 3
+      let idx = rowOffset + padX
+      for (let x = 0; x < contentW; x++, idx++, p += 3) {
+        input[rBase + idx] = pixels[p]
+        input[gBase + idx] = pixels[p + 1]
+        input[bBase + idx] = pixels[p + 2]
       }
-      const sxLocal = framing.sourceX(x)
-      const sx = Math.max(0, Math.min(frameW - 1, region.x + sxLocal))
+      continue
+    }
+    const sy = Math.max(0, Math.min(frameH - 1, region.y + framing.sourceY(y)))
+    const y0 = Math.trunc(sy), y1 = Math.min(frameH - 1, y0 + 1), fy = sy - y0
+    const row0 = y0 * frameW, row1 = y1 * frameW
+    for (let x = padX; x < rightStart; x++) {
+      const idx = rowOffset + x
+      const sx = Math.max(0, Math.min(frameW - 1, region.x + framing.sourceX(x)))
       const x0 = Math.trunc(sx), x1 = Math.min(frameW - 1, x0 + 1), fx = sx - x0
-      const p00 = (y0 * frameW + x0) * 3, p01 = (y0 * frameW + x1) * 3, p10 = (y1 * frameW + x0) * 3, p11 = (y1 * frameW + x1) * 3
-      const r = (pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy
-      const g = (pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy
-      const b = (pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy
-      input[bBase + idx] = b; input[gBase + idx] = g; input[rBase + idx] = r
+      const p00 = (row0 + x0) * 3, p01 = (row0 + x1) * 3, p10 = (row1 + x0) * 3, p11 = (row1 + x1) * 3
+      input[rBase + idx] = (pixels[p00] * (1 - fx) + pixels[p01] * fx) * (1 - fy) + (pixels[p10] * (1 - fx) + pixels[p11] * fx) * fy
+      input[gBase + idx] = (pixels[p00 + 1] * (1 - fx) + pixels[p01 + 1] * fx) * (1 - fy) + (pixels[p10 + 1] * (1 - fx) + pixels[p11 + 1] * fx) * fy
+      input[bBase + idx] = (pixels[p00 + 2] * (1 - fx) + pixels[p01 + 2] * fx) * (1 - fy) + (pixels[p10 + 2] * (1 - fx) + pixels[p11 + 2] * fx) * fy
     }
   }
   const outputs = await model.run({ [model.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, INPUT, INPUT]) })

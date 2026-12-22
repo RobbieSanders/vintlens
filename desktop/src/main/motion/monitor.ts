@@ -293,7 +293,8 @@ export class LocalMotionMonitor {
     if (!personMode && this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     const arm = arms.get(key)
     const panelLess = key.startsWith('rtsp:') || key.startsWith('onvif:') || key.startsWith('bridge:')
-    const bypassAlarmMode = alwaysAlert || panelLess
+    const allAlarmModesEnabled = this.options.get('stay', true) && this.options.get('away', true) && this.options.get('disarmed', false)
+    const bypassAlarmMode = alwaysAlert || panelLess || allAlarmModesEnabled
     const effectiveArm = arm ?? (bypassAlarmMode ? 'Disarmed' : undefined)
     const eligibleArm = effectiveArm !== undefined && (bypassAlarmMode || now - armsAt <= Math.max(120000, this.options.pollSeconds() * 3000))
       && SecurityPolicy.permitted(personMode ? 'Person seen' : 'Motion detected', effectiveArm, bypassAlarmMode || this.options.get('stay', true), bypassAlarmMode || this.options.get('away', true), bypassAlarmMode || this.options.get('disarmed', false), false, false, true, true)
@@ -623,7 +624,7 @@ async function sampleSegment(segment: string): Promise<Uint8Array[]> {
     temp = mkdtempSync(join(dir, '..', 'decode-'))
     const combined = join(temp, 'sample.mp4')
     writeFileSync(combined, Buffer.concat([readFileSync(join(dir, 'init.mp4')), readFileSync(segment)]))
-    const process = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', combined, '-vf', `fps=1,scale=${WIDTH}:${HEIGHT}:flags=bilinear`,
+    const process = new FfmpegProcess(['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', combined, '-vf', `fps=1,scale=${WIDTH}:${HEIGHT}:flags=bicubic`,
       '-frames:v', '3', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { stdout: true })
     const chunks: Buffer[] = []
     process.child.stdout?.on('data', (c: Buffer) => chunks.push(c))

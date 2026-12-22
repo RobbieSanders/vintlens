@@ -75,22 +75,24 @@ export function classifyAiHardware(input: HardwareInput): AiHardwareProfile {
   let recommendedGpu = false
   let reason = ''
 
-  if (input.hasAccurateModel && gpu.capable && totalRamGb >= 6) {
+  if (input.hasAccurateModel && cpuThreads >= 8 && totalRamGb >= 8) {
     recommendedModel = 'accurate'
+    recommendedGpu = gpu.capable && totalRamGb >= 6
+    reason = gpu.capable
+      ? `Your computer can run the most accurate D-FINE-M detector smoothly on its ${cpuThreads}-thread processor (with ${gpu.name} available for ultra-fast YOLOX mode).`
+      : 'Your computer is powerful enough to run the most accurate detection on its own, no graphics card needed.'
+  } else if (gpu.capable && totalRamGb >= 6) {
+    recommendedModel = 'fast'
     recommendedGpu = true
-    reason = `Your ${gpu.name} graphics card can run the most accurate detection, giving you the fewest false alerts while barely using your processor.`
-  } else if (input.hasAccurateModel && cpuThreads >= 8 && totalRamGb >= 8) {
-    recommendedModel = 'accurate'
-    recommendedGpu = false
-    reason = 'Your computer is powerful enough to run the most accurate detection on its own, no graphics card needed.'
+    reason = `Using your ${gpu.name} graphics card with the fast YOLOX detector for instant ~5 ms alerts without slowing down your processor.`
   } else if (!input.hasAccurateModel) {
     recommendedModel = 'fast'
-    recommendedGpu = gpu.capable && totalRamGb >= 6
-    reason = 'The high-accuracy detector isn’t installed, so VintLens is using the lighter one. Reinstalling VintLens restores it.'
+    recommendedGpu = false
+    reason = 'The high-accuracy detector isn’t installed, so ArgusView is using the lighter one. Reinstalling ArgusView restores it.'
   } else {
     recommendedModel = 'fast'
     recommendedGpu = false
-    reason = 'To keep your computer cool and responsive, VintLens is using the lighter detector, which still works great for most homes.'
+    reason = 'To keep your computer cool and responsive, ArgusView is using the lighter detector, which still works great for most homes.'
   }
 
   const summary = `${gpu.capable ? gpu.name : cpuModel} · ${Math.round(totalRamGb)} GB memory`

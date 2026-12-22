@@ -175,7 +175,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const clipSec = num(a, 'localClipSeconds', 10)
   const capMb = num(a, 'localEventsCapMb', 500)
   const effectiveModel: 'accurate' | 'fast' = modelMode === 'Accurate' ? 'accurate' : modelMode === 'Fast' ? 'fast' : hardware?.recommendedModel ?? 'fast'
-  const effectiveGpu = gpuMode === 'On' || (gpuMode === 'Auto' && !!hardware?.recommendedGpu)
+  const effectiveGpu = effectiveModel === 'fast' && (gpuMode === 'On' || (gpuMode === 'Auto' && !!hardware?.recommendedGpu))
   const qualityValue = modelMode === 'Accurate' ? QUALITY_NAME.accurate : modelMode === 'Fast' ? QUALITY_NAME.fast
     : `Automatic${hardware ? ` · ${QUALITY_NAME[effectiveModel]}` : ''}`
   const gpuValue = gpuMode === 'On' ? 'Always' : gpuMode === 'Off' ? 'Never' : `Automatic${hardware ? ` · ${effectiveGpu ? 'On' : 'Off'}` : ''}`
