@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // ArgusView Plugin SDK — Mock Test Harness (zero dependencies).
 // Usage: node plugin-sdk/harness.mjs <path-to-plugin-folder>
 import { existsSync, readFileSync, statSync } from 'node:fs'
