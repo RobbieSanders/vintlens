@@ -40,6 +40,7 @@ export function Single(props: Props): React.JSX.Element {
   fullscreenRef.current = fullscreen
   useEffect(() => {
     if (!props.hd || hdAvailable) return
+    app.rememberQuality(camera, false)
     app.toast("HD isn't available on this camera. Showing SD.")
     app.go({ name: 'single', camera, hd: false, audio: props.audio, dvr: false, returnTo: props.returnTo, fullscreen: fullscreenRef.current })
   }, [hdAvailable]) // eslint-disable-line react-hooks/exhaustive-deps

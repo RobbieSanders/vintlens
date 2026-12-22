@@ -282,7 +282,7 @@ export class AlertService {
     const cfg = this.options.webhookConfig()
     if (!cfg.url.trim()) return 'Enter a webhook URL first.'
     const res = await sendWebhook({ ...cfg, enabled: true }, {
-      kind: 'Test notification', camera: cameraName, cameraKey, arm: 'Demo', time: Date.now(), source: 'VintLens test'
+      kind: 'Test notification', camera: cameraName, cameraKey, arm: 'Demo', time: Date.now(), source: 'ArgusView test'
     })
     return res.detail
   }
@@ -493,7 +493,7 @@ export class AlertService {
       }
       // Stop monitors for deselected cameras; create monitors for newly selected ones (up to 6).
       for (const [k, m] of [...this.localMonitors]) {
-        if (!wanted.includes(k)) { m.close(); this.localMonitors.delete(k) }
+        if (!wanted.includes(k)) { m.close(wanted.length > 0); this.localMonitors.delete(k) }
       }
 
       // Deferred local clip handoff must run while the active alert popup is open
@@ -556,7 +556,7 @@ export class AlertService {
               this.savedLocalEventIds.set(event.key, savedId)
               if (this.savedLocalEventIds.size > 16) this.savedLocalEventIds.delete(this.savedLocalEventIds.keys().next().value!)
             }
-            this.deliverReal(event, now, now, 0, 0, live ? 'VintLens live detection' : 'VintLens buffered detection')
+            this.deliverReal(event, now, now, 0, 0, live ? 'ArgusView live detection' : 'ArgusView buffered detection')
             if (savedId && clipBeforeDeliver && this.options.saveLocalEvents()) {
               if (captured?.clip === clipBeforeDeliver) {
                 this.archiveClip(savedId, captured.detachClip()!, true)
@@ -623,7 +623,7 @@ export class AlertService {
       this.alertWindow.delivered(event.kind, event.arm, panelId, now, this.options.durationMs())
       this.diag('priorityDecision', `${replacing ? 'Replaced active popup with ' : 'Displayed '}${event.kind} (${event.arm}, priority ${AlertLogic.priority(event.kind, event.arm)}/4)`)
       const deliveryTime = Date.now()
-      if (source === 'VintLens live detection') this.diag('liveSampleToPopup54', Math.max(0, deliveryTime - event.time))
+      if (source === 'ArgusView live detection') this.diag('liveSampleToPopup54', Math.max(0, deliveryTime - event.time))
       this.d.setMany({
         eventSource: source,
         eventLatency: `${EventTimestamp.display(event.time)} → ${EventTimestamp.display(deliveryTime)} · ${Math.max(0, Math.floor((deliveryTime - event.time) / 1000))} seconds from event timestamp to notification submission`,
@@ -637,6 +637,13 @@ export class AlertService {
   }
 
   private title(a: Alert): string { return AlertPreferences.isLocalMotion(a) ? (LOCAL_KINDS[a.kind] ?? a.kind) : a.kind }
+
+  /** Resolves the exact namespaced cameraKey for an alert, falling back to its camera name when unavailable. */
+  private alertCameraTarget(a: Alert): string {
+    if (a.key.startsWith('test:')) return a.key.slice(5) || a.camera
+    if (AlertPreferences.isLocalMotion(a)) return a.key.split(':local-motion:')[0] || a.camera
+    return a.cameraKey ?? a.history?.cameraKey ?? a.camera
+  }
 
   previewAuthorized(): boolean {
     if (!this.deps.awake() || !this.deps.vault.appLock.exists()) return false
@@ -675,15 +682,15 @@ export class AlertService {
     if (!overlayShown) {
       try {
         if (Notification.isSupported()) {
-          const n = new Notification({ title: 'VintLens: ' + this.title(a), body: `${a.camera} · ${a.arm}`, silent: !this.options.get('chime', false), icon: this.deps.icon, timeoutType: 'never' })
-          n.on('click', () => { this.dismissPopup('View live from system notification'); this.deps.openCamera(a.camera, duration) })
+          const n = new Notification({ title: 'ArgusView: ' + this.title(a), body: `${a.camera} · ${a.arm}`, silent: !this.options.get('chime', false), icon: this.deps.icon, timeoutType: 'never' })
+          n.on('click', () => { this.dismissPopup('View live from system notification'); this.deps.openCamera(this.alertCameraTarget(a), duration) })
           n.on('close', () => { if (this.notification === n && this.activeAlert === a) this.dismissPopup('System notification dismiss') })
           n.show()
           this.notification = n
           posted = true
         }
       } catch (e) { error = ' · ' + ((e as Error)?.name ?? 'Error') }
-      if (!posted && visible && !test) toast = this.deps.foregroundToast('VintLens: ' + a.kind)
+      if (!posted && visible && !test) toast = this.deps.foregroundToast('ArgusView: ' + a.kind)
     }
     const delivered = overlayShown || posted || toast
     if (delivered) {
@@ -985,7 +992,7 @@ export class AlertService {
     }
     if (action === 'view' && a) {
       this.dismissPopup('View live button')
-      this.deps.openCamera(a.camera, 30000)
+      this.deps.openCamera(this.alertCameraTarget(a), 30000)
     } else this.dismissPopup(action === 'escape' ? 'Keyboard Escape' : 'Dismiss button')
   }
 

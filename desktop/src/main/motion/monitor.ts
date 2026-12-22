@@ -77,6 +77,8 @@ export class LocalMotionMonitor {
   private statusState: CameraAiStatus['state'] = 'idle'
   private lastFps = 0
   private lastInferenceMs = 0
+  private lastScore = 0
+  private lastPeople = 0
   private lastFrameWall = 0
   private lastDetectionWall = 0
   private lastErrorText = ''
@@ -520,7 +522,8 @@ export class LocalMotionMonitor {
       else { this.error('Motion analysis failed'); this.pause('Motion analysis failed') }
       return null
     }
-    if ((unique === 0 && !usingLive) || (personMode && !best)) { peak = this.d.num(prefix + 'Score', 0); people = personMode ? this.d.num('personCount', 0) : 0 }
+    if ((unique === 0 && !usingLive) || (personMode && !best)) { peak = this.lastScore; people = personMode ? this.lastPeople : 0 }
+    else { this.lastScore = personMode && best ? best.confidence : peak; this.lastPeople = personMode ? people : 0 }
     const wall = Date.now()
     this.lastFrameWall = wall
     this.lastErrorText = ''
@@ -595,7 +598,7 @@ export class LocalMotionMonitor {
     this.pause('AI failed · Basic motion restored')
   }
 
-  pause(reason: string): void {
+  pause(reason: string, silent = false): void {
     this.clearPendingLiveClip()
     if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
     this.lastInferenceAt = 0
@@ -606,14 +609,19 @@ export class LocalMotionMonitor {
       this.liveGuard = false
     }
     this.camera = null; this.activeStream = null; this.session = ''; this.lastSegment = ''; this.decodeFails = 0
+    this.lastScore = 0; this.lastPeople = 0
     this.detector.reset(); this.scene.reset(); this.previousFrame = null; this.presence.pause(); this.tracking.reset()
     this.statusState = reason.startsWith('AI failed') || reason.startsWith('Motion analysis failed') ? 'error' : 'paused'
-    this.d.setMany({ aiConfirm52: 0, aiPresent53: false })
-    clearTestSample()
-    this.report(reason)
+    if (!silent) {
+      this.d.setMany({ aiConfirm52: 0, aiPresent53: false })
+      clearTestSample()
+      this.report(reason)
+    } else {
+      this.lastReport = reason
+    }
   }
 
-  close(): void { this.clearEventPreview(); this.pause('Stopped'); this.presence.reset(); if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null } }
+  close(silent = false): void { this.clearEventPreview(); this.pause('Stopped', silent); this.presence.reset(); if (this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null } }
 }
 
 /** Buffered engine: decode up to three frames, one second apart, from a completed fMP4 segment. */

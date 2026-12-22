@@ -12,7 +12,7 @@ export type Screen =
   | { name: 'single'; camera: CameraView; hd: boolean; audio: boolean; dvr: boolean; returnTo: 'grid' | 'list' | 'exit'; fullscreen?: boolean }
   | { name: 'manage'; from?: 'settings' }
   | { name: 'refresh'; from?: 'settings' }
-  | { name: 'activity' }
+  | { name: 'activity'; tab?: 'cloud' | 'local' }
   | { name: 'event'; event: HistoryView; download: boolean }
   | { name: 'recorded'; title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number }
   | { name: 'recordings'; from?: 'settings' }

@@ -9,7 +9,7 @@ import { cameraIcon, systemIcon } from '../icons'
 import { bool, cameraForEvent, display, eventTime, hasMultipleSources, hourMinute, playbackClock, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
 
-const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud' as 'cloud' | 'local' }
+const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud' as 'cloud' | 'local', tabChosen: false }
 const TYPES = ['All events', 'Doorbell pressed', 'Person lingering', 'Person seen', 'Vehicle seen', 'Animal seen', 'Motion detected', 'System events']
 const DATES = ['All recent', 'Today', 'Last 24 hours']
 
@@ -43,7 +43,7 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; onPlay?
   )
 }
 
-export function Activity(): React.JSX.Element {
+export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.JSX.Element {
   const app = useApp()
   const { overview } = app
   const [, setFilterTick] = useState(0)
@@ -61,6 +61,24 @@ export function Activity(): React.JSX.Element {
   const attempted = useRef(new Set<string>())
   const fetching = useRef(false)
   const mounted = useRef(true)
+
+  useEffect(() => {
+    if (props.initialTab && filters.tab !== props.initialTab) {
+      filters.tab = props.initialTab
+      filters.tabChosen = true
+      setFocusIdx(-1)
+      setFilterTick(t => t + 1)
+    }
+  }, [props.initialTab])
+
+  // Auto-open Smart detection clips when no cloud history sources are connected.
+  useEffect(() => {
+    if (!filters.tabChosen && overview?.signature === 'no-sources' && filters.tab === 'cloud') {
+      filters.tab = 'local'
+      setFocusIdx(-1)
+      setFilterTick(t => t + 1)
+    }
+  }, [overview?.signature])
 
   useEffect(() => {
     mounted.current = true
@@ -227,8 +245,10 @@ export function Activity(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  const noCloudSources = overview?.signature === 'no-sources'
   const summary = filters.tab === 'local'
     ? `${localItems.length} saved clip${localItems.length === 1 ? '' : 's'} · ${(localBytes / 1048576).toFixed(1)} MB used on this computer`
+    : noCloudSources ? 'No cloud history sources connected'
     : overview ? `${overview.arm} · History as of ${hourMinute(app.overviewAt)} · Auto refresh: 60s` : 'Loading activity…'
   const target = (event: HistoryView) => cameraForEvent(app.allCameras, event)
   const multiSource = hasMultipleSources(app)
@@ -258,12 +278,12 @@ export function Activity(): React.JSX.Element {
       <div className="cam-tabs" role="tablist" aria-label="Activity source">
         <button type="button" role="tab" aria-selected={filters.tab === 'cloud'}
           className={`cam-tab${filters.tab === 'cloud' ? ' active' : ''}`}
-          onClick={() => { filters.tab = 'cloud'; setFocusIdx(-1); setFilterTick(t => t + 1) }}>
+          onClick={() => { filters.tab = 'cloud'; filters.tabChosen = true; setFocusIdx(-1); setFilterTick(t => t + 1) }}>
           Cloud history ({overview?.events.length ?? 0})
         </button>
         <button type="button" role="tab" aria-selected={filters.tab === 'local'}
           className={`cam-tab${filters.tab === 'local' ? ' active' : ''}`}
-          onClick={() => { filters.tab = 'local'; setFocusIdx(-1); setFilterTick(t => t + 1); loadLocal() }}>
+          onClick={() => { filters.tab = 'local'; filters.tabChosen = true; setFocusIdx(-1); setFilterTick(t => t + 1); loadLocal() }}>
           Smart detection clips ({localItems.length})
         </button>
       </div>
@@ -313,8 +333,9 @@ export function Activity(): React.JSX.Element {
       </div>
 
       {filters.tab === 'cloud' ? <>
-        {overview && <div className="hint">Select an event to play its recording (or use ↑/↓ and Enter)</div>}
-        {overview && !overview.historyAvailable && <div className="hint">History unavailable for one or more panels. Refresh to try again.</div>}
+        {overview && !noCloudSources && <div className="hint">Select an event to play its recording (or use ↑/↓ and Enter)</div>}
+        {noCloudSources && <div className="hint">No cloud history sources are connected. Smart detection clips from all cameras appear under Smart detection clips.</div>}
+        {overview && !noCloudSources && !overview.historyAvailable && <div className="hint">History unavailable for one or more panels. Refresh to try again.</div>}
         {overview && overview.historyAvailable && overview.events.length === 0 && <div className="hint">No recent recognized camera or alarm events.</div>}
         {overview && overview.events.length > 0 && visible.length === 0 && <div className="hint">No matching events in the available history.</div>}
         {visible.map((event, idx) => {

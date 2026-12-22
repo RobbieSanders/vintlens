@@ -322,9 +322,9 @@ async function infer(request: Request): Promise<unknown> {
 let queue: Promise<void> = Promise.resolve()
 
 port.on('message', ({ data }) => {
-  if (data.modelPath) modelPath = data.modelPath
   queue = queue.then(async () => {
     try {
+      if (data.modelPath) modelPath = data.modelPath
       const result = await infer(data)
       port.postMessage({ id: data.id, result })
     } catch (error) {

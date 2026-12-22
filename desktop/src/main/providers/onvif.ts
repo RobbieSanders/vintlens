@@ -232,8 +232,10 @@ export function chooseHdAndSdProfiles(profiles: OnvifProfileSummary[]): { hd: On
   const hd = profiles[0]
   const hdPixels = hd.width * hd.height
   const smaller = profiles.slice(1).filter(p => (p.width * p.height) < hdPixels || p.token !== hd.token)
-  // Prefer a sub-stream around 640-1280px wide with H.264 for fast dashboard grids & AI.
+  // Prefer a sub-stream around 640-1280px wide with H.264, then H.265, avoiding MJPEG when possible.
   const sd = smaller.find(p => p.width > 0 && p.width <= 1280 && /h\.?264/i.test(p.encoding))
+    ?? smaller.find(p => p.width > 0 && p.width <= 1280 && /h\.?265|hevc/i.test(p.encoding))
+    ?? smaller.find(p => /h\.?264|h\.?265|hevc/i.test(p.encoding))
     ?? smaller.find(p => p.width > 0 && p.width <= 1280)
     ?? smaller[0]
     ?? null

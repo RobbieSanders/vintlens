@@ -192,10 +192,16 @@ export class LocalEventStore {
   private prune(capMb: number): void {
     const capBytes = Math.max(50, capMb) * 1024 * 1024
     const keepIds = new Set(this.events.map(e => e.id))
-    // Drop orphaned media files not in index.
+    // Drop orphaned media files not in index (preserve active in-flight .tmp.mp4 remux files).
     try {
+      const now = Date.now()
       for (const name of readdirSync(this.dir)) {
         if (name === 'index.json' || name === 'index.json.tmp') continue
+        if (name.endsWith('.tmp.mp4')) {
+          try { if (now - statSync(join(this.dir, name)).mtimeMs < 300000) continue } catch { continue }
+          rmSync(join(this.dir, name), { force: true })
+          continue
+        }
         const stem = name.replace(/\.(jpg|mp4)$/, '')
         if (!keepIds.has(stem)) rmSync(join(this.dir, name), { force: true })
       }

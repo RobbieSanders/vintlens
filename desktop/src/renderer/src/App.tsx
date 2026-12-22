@@ -301,7 +301,7 @@ function ScreenView({ screen }: { screen: Screen }): React.JSX.Element {
     case 'manage': return <Manage from={screen.from} />
     case 'refresh': return <Refresh from={screen.from} />
     case 'single': return <Single key={`${screen.camera.key}:${screen.hd}:${screen.audio}:${screen.dvr}`} {...screen} />
-    case 'activity': return <Activity />
+    case 'activity': return <Activity initialTab={screen.tab} />
     case 'event': return <EventLoading key={screen.event.id + screen.download} event={screen.event} download={screen.download} />
     case 'recorded': return <Recorded key={screen.token} {...screen} />
     case 'recordings': return <Recordings from={screen.from} />

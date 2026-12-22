@@ -47,10 +47,10 @@ export function AlertFeed(): React.JSX.Element {
       void api.playLocalEvent(ev.id).then(r => nav({
         name: 'recorded', title: `${item.camera} · Local AI clip`, detail: `${item.kind} · Local AI`,
         url: r.url, token: r.token, streaming: false, event: null, localEventId: ev.id, timings: '', began: performance.now()
-      }), () => nav({ name: 'activity' }))
+      }), () => nav({ name: 'activity', tab: 'local' }))
       return
     }
-    nav({ name: 'activity' })
+    nav({ name: 'activity', tab: item.local ? 'local' : 'cloud' })
   }
 
   return (

@@ -407,7 +407,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireView()
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(str(dataUrl, 40 * 1024 * 1024))
     if (!m) throw new SafeError('Snapshot unavailable.')
-    const folder = join(app.getPath('pictures'), 'VintLens')
+    const folder = join(app.getPath('pictures'), 'ArgusView')
     mkdirSync(folder, { recursive: true })
     const win = BrowserWindow.fromWebContents(event.sender)
     const options = { title: 'Save snapshot', defaultPath: join(folder, `${safeName(String(cameraName))} ${stamp()}.png`), filters: [{ name: 'PNG image', extensions: ['png'] }] }
@@ -420,7 +420,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     access.requireView()
     const entry = recorders.get(str(id, 64))
     if (!entry) throw new SafeError('DVR is not running.')
-    const folder = join(app.getPath('videos'), 'VintLens')
+    const folder = join(app.getPath('videos'), 'ArgusView')
     mkdirSync(folder, { recursive: true })
     const win = BrowserWindow.fromWebContents(event.sender)
     const options = { title: 'Save DVR clip', defaultPath: join(folder, `${safeName(String(cameraName))} ${stamp()}.mp4`), filters: [{ name: 'MP4 video', extensions: ['mp4'] }] }
@@ -871,7 +871,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
     if (!item || !item.hasClip) throw new SafeError('Local clip unavailable.')
     const path = deps.localEvents.clipPath(item.id)
     if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new SafeError('Local clip unavailable.')
-    const folder = join(app.getPath('videos'), 'VintLens')
+    const folder = join(app.getPath('videos'), 'ArgusView')
     mkdirSync(folder, { recursive: true })
     const win = BrowserWindow.fromWebContents(event.sender)
     const label = safeName(`${item.camera} ${item.kind}`)
@@ -892,6 +892,13 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: () => void } {
       if (!target) throw new SafeError('Select at least one local AI camera first.')
       // Release any warm dashboard stream so single-session cameras accept the test monitor immediately.
       await live.releaseCamera(target, -1)
+      clearTestSample()
+      stores.diagnostics.setMany({
+        localMotion: 'Starting live test…',
+        ai51Score: 0, ai51Peak: 0, basic51Score: 0, basic51Peak: 0,
+        personCount: 0, aiConfirm52: 0, aiValidation52: 'Connecting to camera…',
+        motionActiveError53: 'None'
+      })
       access.motionTestCamera = target
       access.motionTestOpen = true
       alerts.start()

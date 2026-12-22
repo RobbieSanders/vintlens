@@ -60,7 +60,7 @@ export class PopupManager {
       const win = new BrowserWindow({
         ...this.bounds(width, this.height, layout.position, area), frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
         fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, focusable: layout.interactive, show: false, backgroundColor: '#172130',
-        title: 'VintLens alert', roundedCorners: true,
+        title: 'ArgusView alert', roundedCorners: true,
         webPreferences: { preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false }
       })
       win.setAlwaysOnTop(true, 'screen-saver')

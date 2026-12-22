@@ -236,6 +236,15 @@ describe('ONVIF discovery, SOAP parsing, WS-Security & OnvifProvider', () => {
     expect(picked.hd?.token).toBe('main_000')
     expect(picked.sd?.token).toBe('sub_001')
 
+    // Prefers an H.265 sub-stream over MJPEG when H.264 isn't offered
+    const h265AndMjpeg = chooseHdAndSdProfiles([
+      { token: 'main_4k', name: 'Main', width: 3840, height: 2160, encoding: 'H265', hasAudio: true },
+      { token: 'sub_1080', name: 'Sub', width: 1920, height: 1080, encoding: 'H265', hasAudio: true },
+      { token: 'mjpeg_360', name: 'MJPEG', width: 640, height: 360, encoding: 'JPEG', hasAudio: false }
+    ])
+    expect(h265AndMjpeg.hd?.token).toBe('main_4k')
+    expect(h265AndMjpeg.sd?.token).toBe('sub_1080')
+
     const uriXml = `<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://192.168.1.77:554/h264Preview_01_main</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>`
     expect(parseStreamUri(uriXml)).toBe('rtsp://192.168.1.77:554/h264Preview_01_main')
   })
