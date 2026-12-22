@@ -100,8 +100,9 @@ def build_latest_crosslink(platform: str, other_tag: str, other_ver: str, other_
             f"> {apk_link}[View Android TV release ({other_ver})](https://github.com/{repo}/releases/tag/{other_tag})\n"
             f"{END_MARKER}\n\n"
         )
+    exe_name = os.path.basename(other_asset_url) if other_asset_url else f"ArgusView-Setup-{other_ver}.exe"
     exe_link = (
-        f"**[Direct download: `VintLens-Setup-{other_ver}.exe`]({other_asset_url})** · "
+        f"**[Direct download: `{exe_name}`]({other_asset_url})** · "
         if other_asset_url
         else ""
     )

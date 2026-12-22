@@ -1,5 +1,7 @@
-// Updates (electron-updater). Disabled on the multi-camera development branch so dev builds
-// never check for updates against an unrelated release repository.
+// Updates (electron-updater). Active only in packaged builds published with app-update.yml.
+// Checks automatically and notifies the user, but never downloads until the user clicks Download.
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { app } from 'electron'
 import electronUpdater from 'electron-updater'
 
@@ -13,13 +15,13 @@ export interface UpdateStatus {
 const APP_NAME = 'ArgusView'
 
 export class Updates {
-  private current: UpdateStatus = { state: 'not-configured', version: '', detail: `Automatic update checks are disabled in this ${APP_NAME} development build.` }
+  private current: UpdateStatus = { state: 'not-configured', version: '', detail: 'Automatic update checks are not configured for this build.' }
   private timer: NodeJS.Timeout | null = null
   private lastCheck = 0
   private unsubs: Array<() => void> = []
   onChange: ((status: UpdateStatus) => void) | null = null
 
-  get configured(): boolean { return false }
+  get configured(): boolean { return app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml')) }
 
   start(): void {
     if (!this.configured) return

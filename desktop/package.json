@@ -1,8 +1,8 @@
 {
   "name": "argusview-desktop",
   "productName": "ArgusView",
-  "version": "0.60.9",
-  "description": "Multi-camera & local AI viewer for Windows desktop (development build).",
+  "version": "0.61.0",
+  "description": "Universal multi-camera & local AI dashboard for Windows desktop.",
   "author": "@1TickRob",
   "license": "UNLICENSED",
   "private": true,

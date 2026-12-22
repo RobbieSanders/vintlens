@@ -1,4 +1,4 @@
-name: Build VintLens Windows desktop
+name: Build ArgusView Windows desktop
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ env:
   FFMPEG_VERSION: n7.1.1
 jobs:
   ffmpeg:
-    # Trimmed LGPL FFmpeg (~10-15 MB) with only what VintLens uses. If this job fails,
+    # Trimmed LGPL FFmpeg (~10-15 MB) with only what ArgusView uses. If this job fails,
     # the desktop build falls back to the bundled ffmpeg-static binary.
     runs-on: ubuntu-24.04
     continue-on-error: true
@@ -27,7 +27,7 @@ jobs:
         id: cache
         with:
           path: ffmpeg-out
-          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v3
+          key: argusview-ffmpeg-${{ env.FFMPEG_VERSION }}-v4
           enableCrossOsArchive: true
       - name: Build trimmed FFmpeg for Windows x64
         if: steps.cache.outputs.cache-hit != 'true'
@@ -46,17 +46,17 @@ jobs:
           ./configure \
             --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- --pkg-config=pkg-config \
             --enable-static --disable-shared --extra-ldflags=-static --extra-cflags="-I$deps/include" \
-            --enable-ffnvcodec --enable-nvenc --enable-amf \
+            --enable-ffnvcodec --enable-nvenc --enable-amf --enable-schannel \
             --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-ffprobe \
             --enable-network --enable-w32threads \
-            --enable-protocol=tcp,udp,rtp,file,pipe \
-            --enable-demuxer=rtsp,rtp,sdp,mov,hls,rawvideo \
-            --enable-muxer=mp4,hls,rawvideo,null \
-            --enable-decoder=h264,hevc,opus,aac,pcm_mulaw,pcm_alaw \
-            --enable-encoder=aac,rawvideo,h264_mf,h264_nvenc,h264_amf \
-            --enable-parser=h264,hevc,opus,aac \
+            --enable-protocol=tcp,udp,rtp,file,pipe,http,https,tls \
+            --enable-demuxer=rtsp,rtp,sdp,mov,hls,rawvideo,mjpeg,mpjpeg,image2 \
+            --enable-muxer=mp4,hls,rawvideo,yuv4mpegpipe,image2pipe,mjpeg,null \
+            --enable-decoder=h264,hevc,mjpeg,opus,aac,pcm_mulaw,pcm_alaw \
+            --enable-encoder=aac,rawvideo,mjpeg,h264_mf,h264_nvenc,h264_amf \
+            --enable-parser=h264,hevc,mjpeg,opus,aac \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
-            --enable-filter=scale,fps,format,null,aresample,anull,aformat \
+            --enable-filter=scale,pad,fps,format,null,aresample,anull,aformat \
             --enable-mediafoundation --enable-d3d11va --enable-dxva2 \
             --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,h264_dxva2,hevc_dxva2
           make -j"$(nproc)"
@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         with:
           path: ffmpeg-out
-          key: vintlens-ffmpeg-${{ env.FFMPEG_VERSION }}-v3
+          key: argusview-ffmpeg-${{ env.FFMPEG_VERSION }}-v4
           enableCrossOsArchive: true
       - name: Use trimmed FFmpeg when available
         shell: pwsh
@@ -104,7 +104,7 @@ jobs:
           # Code signing is automatic when these secrets exist (base64 .pfx and its password).
           CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          VINTLENS_UPDATE_REPO: ${{ vars.VINTLENS_UPDATE_REPO || github.repository }}
+          ARGUSVIEW_UPDATE_REPO: ${{ vars.ARGUSVIEW_UPDATE_REPO || vars.VINTLENS_UPDATE_REPO || github.repository }}
         run: npm run dist
       - name: Publish GitHub release (with auto-update metadata)
         if: ${{ github.event_name == 'push' || inputs.publish }}
@@ -115,15 +115,17 @@ jobs:
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tag = "v$version"
-          $files = @("dist/VintLens-Setup-$version.exe", "dist/VintLens-Setup-$version.exe.blockmap", "dist/latest.yml") | Where-Object { Test-Path $_ }
-          if (-not ($files -contains "dist/VintLens-Setup-$version.exe") -or -not ($files -contains "dist/latest.yml")) {
+          $exe = "dist/ArgusView-Setup-$version.exe"
+          $files = @($exe, "$exe.blockmap", "dist/latest.yml") | Where-Object { Test-Path $_ }
+          if (-not ($files -contains $exe) -or -not ($files -contains "dist/latest.yml")) {
             throw "Expected installer and latest.yml in dist/, found: $($files -join ', ')"
           }
+          $notes = "ArgusView for Windows $version (built from $env:GITHUB_SHA)`n`nUniversal multi-camera & local AI viewer (RTSP, ONVIF, Home Assistant, Frigate, go2rtc, and 1-click community plugins under Add camera -> Cloud & brand plugins)."
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "VintLens for Windows $version" --notes "VintLens for Windows $version (built from $env:GITHUB_SHA)" --target $env:GITHUB_SHA --latest
+            gh release create $tag --title "ArgusView for Windows $version" --notes $notes --target $env:GITHUB_SHA --latest
           } else {
-            gh release edit $tag --title "VintLens for Windows $version" --draft=false --prerelease=false --latest
+            gh release edit $tag --title "ArgusView for Windows $version" --notes $notes --draft=false --prerelease=false --latest
           }
           gh release upload $tag @files --clobber
       - name: Mark older releases as outdated

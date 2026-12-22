@@ -1,13 +1,14 @@
-// electron-builder configuration (ArgusView multi-camera dev branch — side-by-side isolated).
+// electron-builder configuration for ArgusView Windows desktop.
 // - Trimmed LGPL FFmpeg: if resources/ffmpeg/ffmpeg.exe exists (built by the CI "ffmpeg" job),
 //   it is shipped instead of the larger GPL ffmpeg-static binary.
 // - Code signing: automatic when CSC_LINK / CSC_KEY_PASSWORD are set (e.g. GitHub secrets).
-// - Auto-update: intentionally disabled on the multi-camera branch so dev builds never publish
-//   or check updates against RobbieSanders/vintlens.
+// - Auto-update: enabled when ARGUSVIEW_UPDATE_REPO or VINTLENS_UPDATE_REPO=owner/repo is set.
 const { existsSync } = require('node:fs')
 const { join } = require('node:path')
 
 const trimmedFfmpeg = existsSync(join(__dirname, 'resources', 'ffmpeg', 'ffmpeg.exe'))
+const updateRepo = process.env.ARGUSVIEW_UPDATE_REPO || process.env.VINTLENS_UPDATE_REPO || ''
+const [owner, repo] = updateRepo.split('/')
 
 module.exports = {
   appId: 'com.gathin.argusview',
@@ -62,6 +63,6 @@ module.exports = {
     shortcutName: 'ArgusView',
     deleteAppDataOnUninstall: false
   },
-  publish: null,
+  publish: owner && repo ? [{ provider: 'github', owner, repo, releaseType: 'release' }] : null,
   npmRebuild: false
 }
