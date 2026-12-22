@@ -330,12 +330,22 @@ export class AlertService {
         onCameraHint: (cameraKey, time) => {
           if (!this.running || !this.options.realtime() || Math.abs(Date.now() - time) > 45000) return
           this.cameraHintAt = Math.max(this.cameraHintAt, performance.now() + 1)
-          this.diag('realtimeDecision', 'Camera update received; expedited history verification pending')
+          this.d.setMany({
+            realtimeMessages: this.d.num('realtimeMessages', 0) + 1,
+            realtimeVisitors: this.d.num('realtimeVisitors', 0) + 1,
+            realtimeLast: Date.now(),
+            realtimeDecision: 'Camera update received; expedited history verification pending'
+          })
           void this.prewarmCameraKey(cameraKey, false)
         },
         onAlert: a => {
           const received = Date.now()
           if (!this.running || !this.options.realtime() || !this.deps.awake()) return
+          this.d.setMany({
+            realtimeMessages: this.d.num('realtimeMessages', 0) + 1,
+            ...(a.kind === 'Doorbell pressed' ? { realtimeDings: this.d.num('realtimeDings', 0) + 1 } : {}),
+            realtimeLast: received
+          })
           if (Math.abs(received - a.time) > 45000 || a.time < this.started) return
           if (!this.options.matches(a)) { this.diag('realtimeDecision', 'Push alert filtered by preferences'); return }
           if (this.crossDuplicate(a, true) || !this.deps.extras.first(a.key, received)) { this.diag('realtimeDecision', 'Push alert already seen'); return }
