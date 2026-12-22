@@ -24,32 +24,68 @@ interface PushEmitter {
 
 const pending = new Map<string, VivintClient>()
 const subscriptions = new Map<string, RealtimeSubscriber>()
+const renewing = new Map<string, Promise<void>>()
 
 function makeKey(instanceId: string, rawKey: string): string {
   return `vivint:${instanceId}:${rawKey}`
 }
 
-async function withClient<T>(secrets: SecretStore, fn: (client: VivintClient) => Promise<T>): Promise<T> {
+/** True only when Vivint explicitly rejected the refresh token / grant (not on transient network or 5xx/429 errors). */
+export function isRefreshRejected(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '')
+  if (/temporarily_unavailable|server_error|rate limit|HTTP 429|HTTP 5\d\d/i.test(msg)) return false
+  return /\b(invalid_grant|invalid_client|unauthorized_client|access_denied|login_required|interaction_required|HTTP 400|HTTP 401|HTTP 403)\b|Full sign-in required/i.test(msg)
+}
+
+async function ensureFreshTokens(instanceId: string, secrets: SecretStore): Promise<{ access: string; refresh: string; accessUntil: number }> {
+  const existing = renewing.get(instanceId)
+  if (existing) await existing
   const refresh = secrets.get('refresh')
   if (!refresh) throw new Error('SESSION_EXPIRED: 30-day Vivint sign-in expired. Renew this source in Settings.')
   const access = secrets.get('access') ?? ''
   const accessUntil = Number(secrets.get('accessUntil') ?? '0') || 0
-  const client = new VivintClient()
-  try {
-    client.restore(access, refresh, accessUntil)
-    if (client.accessUntil() <= Date.now() + 60000) {
+  if (access && accessUntil > Date.now() + 60000) return { access, refresh, accessUntil }
+
+  const task = (async () => {
+    const client = new VivintClient()
+    try {
+      client.restore(access, refresh, accessUntil)
       try {
         await client.renew()
-      } catch {
-        await secrets.clear()
-        throw new Error('SESSION_EXPIRED: Vivint session renewal could not be confirmed. Renew this source in Settings.')
+      } catch (e) {
+        if (isRefreshRejected(e)) {
+          await secrets.clear()
+          throw new Error('SESSION_EXPIRED: Vivint session renewal could not be confirmed. Renew this source in Settings.')
+        }
+        throw e
       }
       await secrets.setMany({
         access: client.access() ?? '',
         refresh: client.refresh() ?? '',
         accessUntil: String(client.accessUntil())
       })
+    } finally {
+      client.clear()
     }
+  })()
+  renewing.set(instanceId, task)
+  try {
+    await task
+  } finally {
+    if (renewing.get(instanceId) === task) renewing.delete(instanceId)
+  }
+  return {
+    access: secrets.get('access') ?? '',
+    refresh: secrets.get('refresh') ?? '',
+    accessUntil: Number(secrets.get('accessUntil') ?? '0') || 0
+  }
+}
+
+async function withClient<T>(instanceId: string, secrets: SecretStore, fn: (client: VivintClient) => Promise<T>): Promise<T> {
+  const { access, refresh, accessUntil } = await ensureFreshTokens(instanceId, secrets)
+  const client = new VivintClient()
+  try {
+    client.restore(access, refresh, accessUntil)
     return await fn(client)
   } finally {
     client.clear()
@@ -124,7 +160,7 @@ const vivintPlugin = {
   },
 
   async listCameras(instanceId: string, secrets: SecretStore, label?: string) {
-    return withClient(secrets, async client => {
+    return withClient(instanceId, secrets, async client => {
       const raw = await client.cameras()
       const sourceName = label || 'Vivint'
       return raw.map(cam => ({
@@ -147,7 +183,7 @@ const vivintPlugin = {
   },
 
   async fetchOverview(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string) {
-    return withClient(secrets, async client => {
+    return withClient(instanceId, secrets, async client => {
       const ov = await client.overview(localTime)
       const sourceName = label || 'Vivint'
       return {
@@ -168,7 +204,7 @@ const vivintPlugin = {
   },
 
   async pollAlerts(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string) {
-    return withClient(secrets, async client => {
+    return withClient(instanceId, secrets, async client => {
       const batch = await client.alerts(localTime)
       const sourceName = label || 'Vivint'
       const cameraArms: Record<string, string> = {}
@@ -194,14 +230,14 @@ const vivintPlugin = {
     })
   },
 
-  async resolveClipUrl(_instanceId: string, event: History, secrets: SecretStore): Promise<string> {
-    return withClient(secrets, client => client.resolveHistoryClip(event, () => {}))
+  async resolveClipUrl(instanceId: string, event: History, secrets: SecretStore): Promise<string> {
+    return withClient(instanceId, secrets, client => client.resolveHistoryClip(event, () => {}))
   },
 
-  async fetchThumbnail(_instanceId: string, event: History, secrets: SecretStore): Promise<string | null> {
+  async fetchThumbnail(instanceId: string, event: History, secrets: SecretStore): Promise<string | null> {
     const url = thumbnailUrl(event.storageProvider, event.thumbnail)
     if (!url) return null
-    const allowed = await withClient(secrets, client => client.recordingCameraAllowed(event))
+    const allowed = await withClient(instanceId, secrets, client => client.recordingCameraAllowed(event))
     if (!allowed) return null
     const response = await fetch(url, {
       headers: { Accept: 'image/jpeg, image/png, image/webp' },
@@ -227,14 +263,14 @@ const vivintPlugin = {
     subscriptions.get(instanceId)?.close()
     const sourceName = label || 'Vivint'
     const sub = new RealtimeSubscriber(
-      () => withClient(secrets, c => c.realtimeConfig()),
+      () => withClient(instanceId, secrets, c => c.realtimeConfig()),
       {
         status: msg => emitter.onStatus?.(msg),
         signals: () => {},
         doorbell: (_src, config, ding) => {
           const camKey = makeKey(instanceId, `${ding.panel}:${ding.device}`)
           emitter.onCameraHint(camKey, ding.time)
-          void withClient(secrets, c => c.realtimeDoorbell(config, ding)).then(raw => {
+          void withClient(instanceId, secrets, c => c.realtimeDoorbell(config, ding)).then(raw => {
             if (!raw) return
             emitter.onAlert({
               ...raw,

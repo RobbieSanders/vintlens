@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as EventClip from '../src/eventClip.ts'
 import * as HistoryClipApi from '../src/historyClipApi.ts'
+import { isRefreshRejected } from '../src/index.ts'
 import { activeFlag, crossSourceDuplicate, fresh, numericId, publishMillis } from '../src/realtime.ts'
 
 describe('Vivint EventClip', () => {
@@ -44,5 +45,19 @@ describe('Vivint RealtimeSubscriber helpers', () => {
     assert.equal(numericId('../12'), false)
     assert.equal(crossSourceDuplicate(100000, 145000), true)
     assert.equal(crossSourceDuplicate(100000, 145001), false)
+  })
+})
+
+describe('Vivint refresh error classification', () => {
+  it('only clears tokens on explicit auth rejection, preserving credentials on transient failures', () => {
+    assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 400 (invalid_grant).')), true)
+    assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 401 (unauthorized_client).')), true)
+    assert.equal(isRefreshRejected(new Error('Full sign-in required.')), true)
+
+    assert.equal(isRefreshRejected(new TypeError('fetch failed')), false)
+    assert.equal(isRefreshRejected(new Error('The operation was aborted due to timeout')), false)
+    assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 503 (temporarily_unavailable).')), false)
+    assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 500 (server_error).')), false)
+    assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 429 (rate limited; stop and try later).')), false)
   })
 })
