@@ -722,8 +722,18 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .flow-banner { padding: 10px 13px; border-radius: 11px; font-size: 13.5px; font-weight: 600; color: #c8f7da; background: rgba(60, 190, 120, .12); border: 1px solid rgba(120, 230, 165, .45); animation: source-in .25s ease-out; }
 .field.narrow { max-width: 140px; }
 
-.method-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 760px) { .method-grid { grid-template-columns: 1fr; } }
+/* Built-in direct methods: a balanced 3-up row of tiles when there's room (sized by the card, not the window —
+   so the Settings pane and the narrower first-run card both get the right layout), stacked rows when narrow. */
+.method-direct { container-type: inline-size; }
+.method-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@container (min-width: 600px) {
+  .method-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .method-grid .method-card { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: 'icon . chev' 'text text text'; align-items: start; row-gap: 12px; padding: 16px 16px 17px; }
+  .method-grid .method-icon { grid-area: icon; }
+  .method-grid .method-text { grid-area: text; }
+  .method-grid .method-chev { grid-area: chev; line-height: 1; margin-top: 2px; }
+  .method-grid .method-sub { -webkit-line-clamp: 3; }
+}
 .method-card { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 13px; text-align: left; font: inherit; color: var(--white); cursor: pointer;
   background: rgba(20, 36, 53, .72); border: 1px solid var(--panel-edge); transition: border-color .15s, background .15s, transform .15s, box-shadow .15s; }
 .method-card:hover { background: #1f3246; border-color: #5a85a8; transform: translateY(-1px); box-shadow: 0 8px 22px rgba(0, 0, 0, .25); }
@@ -760,34 +770,59 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .installer-or { display: flex; align-items: center; gap: 10px; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #6f879e; }
 .installer-or::before, .installer-or::after { content: ''; flex: 1; height: 1px; background: var(--panel-edge); }
 
-/* 4th method card: connector plugins — highlighted so users immediately spot community add-ons. */
-.method-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Featured #1 option: community connector plugins — a full-width hero above the built-in methods. */
 .method-badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .02em;
   color: var(--accent-strong); background: rgba(163, 221, 255, .16); border: 1px solid rgba(163, 221, 255, .42); }
-.method-card.plugin {
-  background:
-    radial-gradient(130% 170% at 0% 0%, rgba(120, 206, 255, .24), transparent 58%),
-    radial-gradient(110% 140% at 100% 100%, rgba(64, 156, 224, .18), transparent 62%),
-    linear-gradient(135deg, rgba(24, 48, 72, .92), rgba(16, 33, 52, .9));
-  border-color: rgba(140, 212, 255, .52);
-  box-shadow: 0 0 0 1px rgba(163, 221, 255, .14), 0 8px 24px rgba(32, 118, 178, .22), inset 0 1px 0 rgba(216, 243, 255, .16);
-}
-.method-card.plugin:hover {
-  border-color: var(--accent-strong);
-  background:
-    radial-gradient(130% 170% at 0% 0%, rgba(140, 216, 255, .3), transparent 58%),
-    radial-gradient(110% 140% at 100% 100%, rgba(74, 166, 232, .22), transparent 62%),
-    linear-gradient(135deg, rgba(30, 58, 86, .96), rgba(20, 41, 64, .95));
-  box-shadow: 0 0 0 1px rgba(186, 232, 255, .28), 0 12px 28px rgba(42, 138, 198, .3), inset 0 1px 0 rgba(216, 243, 255, .22);
-}
-.method-card.plugin .method-title { color: #eef8ff; }
-.method-card.plugin .method-sub { color: #b8d3e8; }
-.method-card.plugin .method-chev { color: var(--accent); }
 .method-icon.plugin { color: var(--accent-strong); background: linear-gradient(145deg, rgba(163, 221, 255, .32), rgba(74, 166, 216, .14)); border-color: rgba(163, 221, 255, .6); box-shadow: 0 0 14px rgba(120, 206, 255, .2); }
 .method-icon.lg { width: 52px; height: 52px; border-radius: 14px; }
-.method-brands { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--panel-edge); }
-.method-brands-label { font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: #6f879e; }
-.method-grid.brands .method-card { padding: 12px 14px; }
+.method-icon.xl { width: 58px; height: 58px; border-radius: 16px; box-shadow: 0 0 20px rgba(120, 206, 255, .24), inset 0 1px 0 rgba(216, 243, 255, .25); }
+
+.plugin-feature { container-type: inline-size; position: relative; overflow: hidden; border-radius: 16px;
+  border: 1px solid rgba(140, 212, 255, .5);
+  background:
+    radial-gradient(90% 160% at 0% 0%, rgba(120, 206, 255, .22), transparent 55%),
+    radial-gradient(70% 120% at 100% 100%, rgba(64, 156, 224, .14), transparent 60%),
+    linear-gradient(135deg, rgba(24, 48, 72, .94), rgba(15, 31, 49, .92));
+  box-shadow: 0 0 0 1px rgba(163, 221, 255, .1), 0 10px 30px rgba(24, 100, 160, .2), inset 0 1px 0 rgba(216, 243, 255, .16);
+  transition: border-color .18s, box-shadow .18s; }
+.plugin-feature:has(.plugin-hero:hover) { border-color: rgba(200, 238, 255, .78);
+  box-shadow: 0 0 0 1px rgba(186, 232, 255, .22), 0 14px 34px rgba(36, 128, 190, .28), inset 0 1px 0 rgba(216, 243, 255, .22); }
+.plugin-hero { width: 100%; display: flex; align-items: center; gap: 18px; padding: 20px 20px 20px 18px; border: 0; border-radius: 15px; background: transparent;
+  font: inherit; color: var(--white); text-align: left; cursor: pointer; transition: background .18s; }
+.plugin-hero:hover { background: rgba(163, 221, 255, .045); }
+.plugin-hero:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.plugin-feature.has-ready .plugin-hero { border-radius: 15px 15px 0 0; }
+.plugin-hero-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.plugin-hero-meta { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 2px; }
+.plugin-hero-note { font-size: 11.5px; font-weight: 600; color: #8fb3cf; letter-spacing: .01em; }
+.plugin-hero-title { font-size: 17px; font-weight: 680; color: #f0f9ff; letter-spacing: -.005em; line-height: 1.25; }
+.plugin-hero-sub { font-size: 13px; line-height: 1.45; color: #b8d3e8; max-width: 60ch; }
+.plugin-hero-cta { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px 0 16px; border-radius: 999px; white-space: nowrap;
+  font-size: 13.5px; font-weight: 650; color: #0b1420; background: linear-gradient(180deg, var(--accent-strong), var(--accent));
+  box-shadow: 0 4px 14px rgba(120, 206, 255, .28), inset 0 1px 0 rgba(255, 255, 255, .5); transition: box-shadow .15s, transform .15s; }
+.plugin-hero-chev { font-size: 18px; line-height: 1; margin-top: -1px; transition: transform .15s; }
+.plugin-hero:hover .plugin-hero-cta, .plugin-hero:focus-visible .plugin-hero-cta { box-shadow: 0 6px 18px rgba(120, 206, 255, .4), inset 0 1px 0 rgba(255, 255, 255, .55); }
+.plugin-hero:hover .plugin-hero-chev, .plugin-hero:focus-visible .plugin-hero-chev { transform: translateX(3px); }
+.plugin-hero:active .plugin-hero-cta { transform: translateY(1px); }
+@container (max-width: 540px) {
+  .plugin-hero { flex-wrap: wrap; align-items: flex-start; gap: 14px; }
+  .plugin-hero-text { flex-basis: calc(100% - 76px); }
+  .plugin-hero-cta { margin-left: 72px; }
+}
+
+/* Installed plugins stay attached to the featured section. */
+.plugin-ready { display: flex; flex-direction: column; gap: 9px; padding: 13px 16px 16px; border-top: 1px solid rgba(140, 212, 255, .2); background: rgba(9, 19, 31, .32); }
+.plugin-ready-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: #8fc9b0; }
+.plugin-ready-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.plugin-ready .method-card.brand { gap: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(18, 34, 51, .78); border-color: rgba(90, 133, 168, .5); }
+.plugin-ready .method-card.brand:hover { background: #1f3246; border-color: #6a9cc4; }
+.plugin-ready .method-title { font-size: 14px; }
+.plugin-ready .method-sub { font-size: 12px; -webkit-line-clamp: 1; }
+
+/* Labeled divider between featured plugins and the built-in direct methods. */
+.method-divider { display: flex; align-items: center; gap: 12px; margin: 4px 0 -2px; font-size: 11px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: #6f879e; }
+.method-divider::before, .method-divider::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, var(--panel-edge) 30%, var(--panel-edge) 70%, transparent); }
+.method-divider > span { flex: none; white-space: nowrap; }
 
 /* Drag & drop plugin installer */
 .plugin-drop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 18px 18px; text-align: center; border-radius: 14px;
@@ -997,7 +1032,10 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .sources-secondary .more-toggle:hover { color: var(--accent-strong); }
 .sources-secondary .more-body { gap: 12px; padding-top: 4px; }
 .add-camera-btn { font-weight: 650; padding: 4px 14px; }
-@media (prefers-reduced-motion: reduce) { .add-flow, .flow-body, .success-check, .method-card, .scan-pulse.on { animation: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .add-flow, .flow-body, .success-check, .method-card, .scan-pulse.on, .plugin-feature, .plugin-hero, .plugin-hero-cta, .plugin-hero-chev { animation: none; transition: none; }
+  .method-card:hover, .plugin-hero:hover .plugin-hero-chev, .plugin-hero:active .plugin-hero-cta { transform: none; }
+}
 
 /* ---- Multi-source tags (shown only when cameras come from 2+ sources) ---- */
 .source-tag { flex: none; display: inline-flex; align-items: center; gap: 4px; max-width: 14em; padding: 1px 8px 1px 6px; border-radius: 999px;
