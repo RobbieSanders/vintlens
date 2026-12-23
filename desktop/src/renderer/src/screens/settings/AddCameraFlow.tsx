@@ -77,6 +77,8 @@ export function AddCameraFlow(props: {
   const [step, setStep] = useState<Step>(props.start ?? { kind: 'choose' })
   const external = props.plugins.filter(p => p.status === 'running' && !BUILT_IN_IDS.has(p.id))
   const plugin = step.kind === 'plugin' ? props.plugins.find(p => p.id === step.id) : undefined
+  const accountsFor = (id: string): number => app.sources.filter(s => s.providerId === id).length
+  const anyConnected = external.some(p => accountsFor(p.id) > 0)
 
   const choose = (): void => {
     if (step.kind === 'plugin') api.cancelSourceAuth().catch(() => {})
@@ -126,32 +128,58 @@ export function AddCameraFlow(props: {
 
       <div className="flow-body" key={step.kind === 'plugin' ? `plugin:${step.id}` : step.kind}>
         {step.kind === 'choose' && <>
-          <section className={`plugin-feature${external.length ? ' has-ready' : ''}`} aria-labelledby="plugin-hero-title">
+          <div className="plugin-group">
+          <div className="method-eyebrow" id="plugin-eyebrow"><Icon name="sparkles" size={11} /> Recommended <span className="method-eyebrow-sep" aria-hidden="true">·</span> Camera brands &amp; systems</div>
+          <section className={`plugin-feature${external.length ? ' has-ready' : ''}`} aria-labelledby="plugin-eyebrow plugin-hero-title">
             <button type="button" className="plugin-hero" onClick={() => setStep({ kind: 'install-plugin' })} aria-describedby="plugin-hero-sub">
               <span className="method-icon plugin xl" aria-hidden="true"><Icon name="plug" size={26} /></span>
               <span className="plugin-hero-text">
                 <span className="plugin-hero-meta">
-                  <span className="method-badge"><Icon name="sparkles" size={11} /> Community</span>
-                  <span className="plugin-hero-note">Free · 1-click install</span>
+                  <span className="method-badge"><Icon name="sparkles" size={11} /> Community plugins</span>
                 </span>
                 <span id="plugin-hero-title" className="plugin-hero-title">Connect a camera brand or security system</span>
                 <span id="plugin-hero-sub" className="plugin-hero-sub">Use a home security system, smart doorbell, or NVR brand? Browse free community plugins and sign in with one click.</span>
+                <span className="plugin-hero-tags" aria-hidden="true">
+                  <span className="plugin-tag">Security systems</span>
+                  <span className="plugin-tag">Smart doorbells</span>
+                  <span className="plugin-tag">NVR consoles</span>
+                  <span className="plugin-tag free"><Icon name="check" size={11} strokeWidth={2.6} /> Free · 1-click install</span>
+                </span>
               </span>
               <span className="plugin-hero-cta" aria-hidden="true">Browse plugins <span className="plugin-hero-chev">›</span></span>
             </button>
             {external.length > 0 && <div className="plugin-ready">
-              <div className="plugin-ready-label"><Icon name="check" size={12} strokeWidth={2.4} /> Ready to sign in</div>
+              <div className={`plugin-ready-label${anyConnected ? ' installed' : ''}`}>
+                <Icon name={anyConnected ? 'plug' : 'check'} size={12} strokeWidth={2.4} /> {anyConnected ? 'Installed plugins' : 'Ready to sign in'}
+              </div>
               <div className="plugin-ready-grid" role="list" aria-label="Installed plugins">
-                {external.map(p => (
-                  <button key={p.id} type="button" role="listitem" className="method-card brand" onClick={() => setStep({ kind: 'plugin', id: p.id })}>
-                    <BrandMark name={p.name} className="row" />
-                    <span className="method-text"><span className="method-title">{p.name}</span><span className="method-sub">{p.setupSchema.length ? 'Sign in to connect your cameras' : 'Connect your cameras'}</span></span>
-                    <span className="method-chev" aria-hidden="true">›</span>
-                  </button>
-                ))}
+                {external.map(p => {
+                  const accounts = accountsFor(p.id)
+                  const cams = app.allCameras.filter(c => c.providerId === p.id).length
+                  const sub = accounts > 0
+                    ? `${plural(accounts, 'account')} connected · Add another`
+                    : p.setupSchema.length ? 'Sign in to connect your cameras' : 'Connect your cameras'
+                  const tip = accounts > 0
+                    ? `${p.name}: ${plural(accounts, 'account')}${cams ? ` · ${plural(cams, 'camera')}` : ''} connected — click to add another account`
+                    : `Sign in to ${p.name}`
+                  return (
+                    <button key={p.id} type="button" role="listitem" className={`method-card brand${accounts > 0 ? ' connected' : ''}`} title={tip} onClick={() => setStep({ kind: 'plugin', id: p.id })}>
+                      <BrandMark name={p.name} className="row" />
+                      <span className="method-text">
+                        <span className="method-title-row">
+                          <span className="method-title">{p.name}</span>
+                          {accounts > 0 && <span className="source-badge connected compact"><span className="source-dot" aria-hidden="true" />Connected</span>}
+                        </span>
+                        <span className="method-sub">{sub}</span>
+                      </span>
+                      <span className="method-chev" aria-hidden="true">{accounts > 0 ? '+' : '›'}</span>
+                    </button>
+                  )
+                })}
               </div>
             </div>}
           </section>
+          </div>
 
           <div className="method-divider" role="separator" aria-label="Or connect directly on your network"><span>Or connect directly on your network</span></div>
 
@@ -448,7 +476,8 @@ export function PluginInstaller(props: {
               {shown.map(entry => {
                 const existing = props.installed?.find(p => p.id === entry.id)
                 const mine = installing?.id === entry.id
-                return <CatalogCard key={entry.id} entry={entry} existing={existing} busy={mine ? installing!.mode : ''} disabled={anyBusy && !mine}
+                const connectedCount = app.sources.filter(s => s.providerId === entry.id).length
+                return <CatalogCard key={entry.id} entry={entry} existing={existing} connectedCount={connectedCount} busy={mine ? installing!.mode : ''} disabled={anyBusy && !mine}
                   onInstall={() => void installEntry(entry, 'install')} onUpdate={() => void installEntry(entry, 'update')}
                   onOpen={() => existing && props.onReady(existing)} />
               })}
@@ -521,6 +550,8 @@ function isNewerSemver(candidate: string, current: string): boolean {
 function CatalogCard(props: {
   entry: CommunityPluginEntry
   existing?: InstalledPluginInfo
+  /** Accounts already connected through this plugin. */
+  connectedCount: number
   busy: '' | 'install' | 'update'
   disabled: boolean
   onInstall: () => void
@@ -532,20 +563,24 @@ function CatalogCard(props: {
   const outdated = !!existing && running && isNewerSemver(e.version, existing.version)
   const ready = !!existing && running && !outdated
   const titleId = `catalog-${e.id.replace(/[^a-z0-9_-]/gi, '-')}`
+  const connected = ready && props.connectedCount > 0
   const action = props.busy === 'install' ? <Button primary className="small catalog-action" disabled>Installing…</Button>
     : props.busy === 'update' ? <Button primary className="small catalog-action" disabled>Updating…</Button>
       : outdated ? <Button primary className="small catalog-action" disabled={props.disabled} onClick={props.onUpdate} title={`Installed: v${existing!.version}`}><Icon name="download" size={14} /> Update to v{e.version}</Button>
+        : connected ? <Button className="small catalog-action add-another" disabled={props.disabled} onClick={props.onOpen} title="Already signed in — click to add another account">+ Add account</Button>
         : ready ? <Button className="small catalog-action" disabled={props.disabled} onClick={props.onOpen}>{existing!.setupSchema.length ? 'Sign in' : 'Open'} <Icon name="chevronRight" size={13} /></Button>
           : <Button primary className="small catalog-action" disabled={props.disabled} onClick={props.onInstall}>{existing ? 'Reinstall' : 'Install & Sign In'}</Button>
   return (
-    <article role="listitem" className={`catalog-card${props.busy ? ' busy' : ''}${ready ? ' installed' : ''}`} aria-labelledby={titleId} aria-busy={!!props.busy || undefined}>
+    <article role="listitem" className={`catalog-card${props.busy ? ' busy' : ''}${ready ? ' installed' : ''}${connected ? ' connected' : ''}`} aria-labelledby={titleId} aria-busy={!!props.busy || undefined}>
       <BrandMark name={e.brand || e.name} />
       <div className="catalog-card-body">
         <div className="catalog-card-top">
           <h5 id={titleId} className="catalog-card-name">{e.name}</h5>
           <span className="catalog-pill version">v{e.version}</span>
           {e.unofficial && <span className="catalog-pill unofficial" title="Built independently — not affiliated with or endorsed by the camera maker.">Unofficial</span>}
-          {ready && <span className="catalog-pill installed"><Icon name="check" size={11} strokeWidth={2.4} /> Installed</span>}
+          {connected
+            ? <span className="catalog-pill connected" title={`${plural(props.connectedCount, 'account')} connected on this PC`}><span className="source-dot" aria-hidden="true" /> Connected · {plural(props.connectedCount, 'account')}</span>
+            : ready && <span className="catalog-pill installed"><Icon name="check" size={11} strokeWidth={2.4} /> Installed</span>}
           {outdated && <span className="catalog-pill update">Update available</span>}
         </div>
         <div className="catalog-card-author">by {e.author}{e.repoUrl && <> · <span className="mono catalog-card-repo" title={e.repoUrl}>{e.repoUrl.replace(/^https?:\/\//i, '')}</span></>}</div>

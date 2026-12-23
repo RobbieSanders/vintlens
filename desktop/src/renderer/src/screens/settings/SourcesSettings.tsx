@@ -6,7 +6,7 @@ import { Icon, type IconName } from '../../components/Icon'
 import { useApp } from '../../state'
 import type { BridgeInspectResult, CameraView, EditableBridgeInfo, EditableCameraInfo, InstalledPluginInfo, SourceSummary, StreamProbeResult } from '../../../../shared/types'
 import { SourceBadge, canRenew } from '../Cameras'
-import { AddCameraFlow, BrandMark, ErrorBanner, HTTP_RE, HUBS, PluginInstaller, ProbeBanner, installedBanner, plural, startForPlugin, type FlowStart } from './AddCameraFlow'
+import { AddCameraFlow, BrandMark, ErrorBanner, HTTP_RE, HUBS, ProbeBanner, plural, startForPlugin, type FlowStart } from './AddCameraFlow'
 import { MoreOptions, SettingsCard } from './kit'
 
 // Kept for existing importers (Renew screen).
@@ -30,11 +30,17 @@ function usePlugins(initial?: InstalledPluginInfo[]): [InstalledPluginInfo[], (l
   return [plugins, setPlugins]
 }
 
-const expiryText = (s: SourceSummary): string => {
-  if (s.status === 'expired') return 'Sign-in expired — renew to see these cameras again'
-  if (typeof s.daysRemaining === 'number') return `${s.daysRemaining} day${s.daysRemaining === 1 ? '' : 's'} left on this sign-in`
-  if (s.expiresAt) return `Renew by ${new Date(s.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
-  return ''
+/** Sign-in lifetime as a compact metadata chip: loud when due, quiet when there's plenty of time. */
+const expiryChip = (s: SourceSummary): { text: string; tone: 'danger' | 'warn' | 'calm'; title: string } | null => {
+  const by = s.expiresAt ? new Date(s.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''
+  if (s.status === 'expired') return { text: 'Sign-in expired', tone: 'danger', title: 'Renew to see these cameras again' }
+  if (typeof s.daysRemaining === 'number') {
+    const d = s.daysRemaining
+    const text = d <= 0 ? 'Expires today' : `${plural(d, 'day')} left`
+    return { text, tone: s.status === 'expiring' || d <= 7 ? 'warn' : 'calm', title: `Sign-in renews${by ? ` by ${by}` : ''} — ${text.toLowerCase()}` }
+  }
+  if (by) return { text: `Renew by ${by}`, tone: s.status === 'expiring' ? 'warn' : 'calm', title: 'Time-limited sign-in' }
+  return null
 }
 
 /** `focused` renders only the centered Add Camera wizard (first-run layout, no source list or plugin manager). */
@@ -104,7 +110,7 @@ export function SourcesSettings(props: { focused?: boolean } = {}): React.JSX.El
   }
 
   const manage = <ManagePlugins plugins={plugins} onPlugins={setPlugins}
-    onConnect={p => openFlow(startForPlugin(p))} onInstalled={p => openFlow(startForPlugin(p, installedBanner(p)))} />
+    onConnect={p => openFlow(startForPlugin(p))} onBrowse={() => openFlow({ kind: 'install-plugin' })} />
 
   return <>
     {showFlow ? <>
@@ -121,7 +127,7 @@ export function SourcesSettings(props: { focused?: boolean } = {}): React.JSX.El
         <div className="source-list">
           {app.sources.map(s => {
             const p = describe(s.providerId)
-            const expiry = expiryText(s)
+            const expiry = expiryChip(s)
             const sourceCams = app.allCameras.filter(c => c.sourceId === s.instanceId || c.sourceId === `${s.providerId}:${s.instanceId}`)
             const cams = s.cameraCount ?? sourceCams.length
             const busy = busyId === s.instanceId
@@ -138,7 +144,13 @@ export function SourcesSettings(props: { focused?: boolean } = {}): React.JSX.El
                       <SourceBadge status={s.status} />
                       {!s.enabled && <span className="source-badge off">Paused</span>}
                     </div>
-                    <div className="source-sub">{[p.name, plural(cams, 'camera'), expiry].filter(Boolean).join('  ·  ')}</div>
+                    <div className="source-meta">
+                      <span className="source-chip" title="Connection type"><Icon name={p.icon ?? 'plug'} size={12} />{p.name}</span>
+                      <span className="source-chip" title={plural(cams, 'camera')}><Icon name="camera" size={12} />{plural(cams, 'camera')}</span>
+                      {expiry && <span className={`source-chip ${expiry.tone}`} title={expiry.title}>
+                        <Icon name={expiry.tone === 'calm' ? 'clock' : 'alert'} size={12} />{expiry.text}
+                      </span>}
+                    </div>
                     {s.detail && s.status !== 'connected' && <div className="source-detail">{s.detail}</div>}
                   </div>
                   <div className="source-actions">
@@ -475,17 +487,18 @@ function EditCameraDialog(props: {
 }
 
 const PLUGIN_STATUS: Record<InstalledPluginInfo['status'], { text: string; badge: string }> = {
-  running: { text: 'Ready', badge: 'connected' },
+  running: { text: 'Ready', badge: 'ready' },
   stopped: { text: 'Stopped', badge: 'off' },
   crashed: { text: 'Not working', badge: 'error' }
 }
 
-/** Quiet, collapsible plugin management: connect, uninstall, or install another. */
+/** Quiet plugin management: sign in / add accounts, uninstall, or browse the community catalog. */
 function ManagePlugins(props: {
   plugins: InstalledPluginInfo[]
   onPlugins: (list: InstalledPluginInfo[]) => void
   onConnect: (p: InstalledPluginInfo) => void
-  onInstalled: (p: InstalledPluginInfo) => void
+  /** Opens the Add Camera flow straight on the community plugin browser (which includes manual install). */
+  onBrowse: () => void
 }): React.JSX.Element {
   const app = useApp()
   const [removing, setRemoving] = useState<InstalledPluginInfo | null>(null)
@@ -508,25 +521,40 @@ function ManagePlugins(props: {
       description={count
         ? `${plural(count, 'plugin')} installed${crashed ? ' · one needs attention' : ''} · connect cloud camera accounts via community plugins`
         : 'Install a free community plugin to sign in to cloud camera accounts.'}
-      actions={count > 0 ? <span className="card-count" aria-hidden="true">{count}</span> : undefined}>
+      actions={<div className="card-actions">
+        {count > 0 && <span className="card-count" aria-hidden="true">{count}</span>}
+        <Button className="small browse-plugins-btn" primary={count === 0} onClick={props.onBrowse} title="Browse free community plugins, or install one from a file or link">
+          <Icon name="plug" size={14} /> Browse plugins
+        </Button>
+      </div>}>
         {count > 0 && <div className="source-list">
           {props.plugins.map(p => {
-            const st = PLUGIN_STATUS[p.status]
+            const connectedCount = app.sources.filter(s => s.providerId === p.id).length
+            const cams = app.allCameras.filter(c => c.providerId === p.id).length
+            const signedIn = p.status === 'running' && connectedCount > 0
+            const st = signedIn ? { text: 'Connected', badge: 'connected' } : PLUGIN_STATUS[p.status]
             const busy = removingId === p.id
             return (
-              <div key={p.id} className={`source-row plugin-row ${p.status}`}>
+              <div key={p.id} className={`source-row plugin-row ${p.status}${signedIn ? ' signed-in' : ''}`}>
                 <BrandMark name={p.name} className="row" />
                 <div className="source-text">
                   <div className="source-title">
                     <span className="source-name">{p.name}</span>
                     <span className={`source-badge ${st.badge}`}><span className="source-dot" aria-hidden="true" />{st.text}</span>
                   </div>
-                  <div className="source-sub">{[`Version ${p.version}`, p.author ? `by ${p.author}` : ''].filter(Boolean).join('  ·  ')}</div>
+                  <div className="source-meta">
+                    {signedIn && <span className="source-chip good" title={`${plural(connectedCount, 'account')} signed in on this PC`}><Icon name="check" size={12} strokeWidth={2.4} />{plural(connectedCount, 'account')}</span>}
+                    {signedIn && cams > 0 && <span className="source-chip"><Icon name="camera" size={12} />{plural(cams, 'camera')}</span>}
+                    <span className="source-chip mono">v{p.version}</span>
+                    {p.author && <span className="source-chip plain">by {p.author}</span>}
+                  </div>
                   {p.status === 'crashed' && <div className="source-detail">{p.error || 'This plugin stopped unexpectedly. Try reinstalling it.'}</div>}
                   {p.status === 'stopped' && p.error && <div className="source-detail muted">{p.error}</div>}
                 </div>
                 <div className="source-actions">
-                  <Button className="small" primary disabled={p.status !== 'running' || busy} onClick={() => props.onConnect(p)}>Connect</Button>
+                  {signedIn
+                    ? <Button className="small" disabled={busy} onClick={() => props.onConnect(p)} title="Already signed in — add another account">+ Add account</Button>
+                    : <Button className="small" primary disabled={p.status !== 'running' || busy} onClick={() => props.onConnect(p)}>Sign in</Button>}
                   <Button className="small danger" disabled={busy} onClick={() => setRemoving(p)}>{busy ? 'Removing…' : 'Uninstall'}</Button>
                 </div>
               </div>
@@ -534,11 +562,6 @@ function ManagePlugins(props: {
           })}
         </div>}
         {error && <div className="field-error" role="alert">{error}</div>}
-        <div className="sources-secondary">
-          <MoreOptions label={count ? 'Install another plugin' : 'Install a plugin'}>
-            <PluginInstaller installed={props.plugins} onPlugins={props.onPlugins} onReady={props.onInstalled} />
-          </MoreOptions>
-        </div>
 
       {removing && <ConfirmDialog title={`Uninstall ${removing.name}?`} confirm="Uninstall"
         message={`ArgusView will remove ${removing.name} and every account connected through it, along with their cameras on this PC. You can reinstall it any time.`}
