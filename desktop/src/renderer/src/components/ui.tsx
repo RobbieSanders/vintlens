@@ -137,19 +137,101 @@ export function MultiChoiceDialog(props: { title: string; options: string[]; che
 
 export function TimeDialog(props: { title: string; minute: number; onSave: (minute: number) => void; onClose: () => void; disallowMinute?: number; disallowMessage?: string }): React.JSX.Element {
   const pad = (n: number): string => String(n).padStart(2, '0')
-  const [value, setValue] = useState(`${pad(Math.floor(props.minute / 60))}:${pad(props.minute % 60)}`)
-  const [h, m] = value.split(':').map(Number)
-  const parsedMinute = Number.isFinite(h) && Number.isFinite(m) && value.includes(':') ? h * 60 + m : null
-  const clash = props.disallowMinute !== undefined && parsedMinute !== null && parsedMinute === props.disallowMinute
-  const canSave = parsedMinute !== null && !clash
-  const save = (): void => { if (canSave && parsedMinute !== null) props.onSave(parsedMinute) }
+  const initial = (() => {
+    const raw = Number.isFinite(props.minute) ? props.minute : 0
+    const norm = ((Math.round(raw) % 1440) + 1440) % 1440
+    const h24 = Math.floor(norm / 60)
+    return { hour: h24 % 12 === 0 ? 12 : h24 % 12, min: norm % 60, period: (h24 >= 12 ? 'PM' : 'AM') as 'AM' | 'PM' }
+  })()
+  const [hour, setHour] = useState(initial.hour)
+  const [min, setMin] = useState(initial.min)
+  const [period, setPeriod] = useState<'AM' | 'PM'>(initial.period)
+  const toMinute = (h: number, m: number, p: 'AM' | 'PM'): number => ((h % 12) + (p === 'PM' ? 12 : 0)) * 60 + m
+  const selectedMinute = toMinute(hour, min, period)
+  const clash = props.disallowMinute !== undefined && selectedMinute === props.disallowMinute
+  const canSave = !clash
+  const save = (): void => { if (canSave) props.onSave(selectedMinute) }
+
+  const stepHour = (dir: 1 | -1): void => setHour(h => ((h - 1 + dir + 12) % 12) + 1)
+  const stepMin = (dir: 1 | -1): void => setMin(m => {
+    // Snap to the 5-minute grid: from :07 up goes to :10, down goes to :05.
+    const next = dir > 0 ? Math.floor(m / 5) * 5 + 5 : Math.ceil(m / 5) * 5 - 5
+    return ((next % 60) + 60) % 60
+  })
+  const fmt = (total: number): string => {
+    const h24 = Math.floor(total / 60)
+    return `${h24 % 12 === 0 ? 12 : h24 % 12}:${pad(total % 60)} ${h24 >= 12 ? 'PM' : 'AM'}`
+  }
+  const presets = [6 * 60, 7 * 60, 8 * 60, 21 * 60, 22 * 60, 23 * 60]
+  const pickPreset = (total: number): void => {
+    const h24 = Math.floor(total / 60)
+    setHour(h24 % 12 === 0 ? 12 : h24 % 12); setMin(total % 60); setPeriod(h24 >= 12 ? 'PM' : 'AM')
+  }
+
+  // Native non-passive wheel listeners so scrolling over a block steps it without scrolling the dialog.
+  const hourRef = useRef<HTMLDivElement>(null)
+  const minRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const bind = (el: HTMLDivElement | null, step: (dir: 1 | -1) => void): (() => void) => {
+      if (!el) return () => undefined
+      const onWheel = (e: WheelEvent): void => { if (e.deltaY === 0) return; e.preventDefault(); step(e.deltaY < 0 ? 1 : -1) }
+      el.addEventListener('wheel', onWheel, { passive: false })
+      return () => el.removeEventListener('wheel', onWheel)
+    }
+    const a = bind(hourRef.current, stepHour)
+    const b = bind(minRef.current, stepMin)
+    return () => { a(); b() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const onKeyDown = (e: React.KeyboardEvent): void => {
+    if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); save() }
+  }
+  const errId = clash ? 'time-dialog-error' : undefined
   return (
     <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose}>Cancel</Button>
       <Button primary disabled={!canSave} onClick={save}>Save</Button></>}>
-      <div className="time-input">
-        <input className="field" type="time" value={value} onChange={e => setValue(e.target.value)} autoFocus
-          aria-invalid={clash || undefined} aria-describedby={clash ? 'time-dialog-error' : undefined}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />
+      <div className={`time-picker${clash ? ' invalid' : ''}`} onKeyDown={onKeyDown} role="group" aria-label={`${props.title}: ${fmt(selectedMinute)}`}>
+        <div className="time-block" ref={hourRef}>
+          <label className="time-label" htmlFor="time-hour">Hour</label>
+          <button type="button" className="time-step" onClick={() => stepHour(1)} aria-label="Next hour" tabIndex={-1}>▲</button>
+          <select id="time-hour" className="time-select" value={hour} autoFocus aria-invalid={clash || undefined} aria-describedby={errId}
+            onChange={e => setHour(Number(e.target.value))}>
+            {Array.from({ length: 12 }, (_, i) => i + 1).map(h => <option key={h} value={h}>{h}</option>)}
+          </select>
+          <button type="button" className="time-step" onClick={() => stepHour(-1)} aria-label="Previous hour" tabIndex={-1}>▼</button>
+        </div>
+        <div className="time-block time-colon" aria-hidden="true"><span className="time-label">&nbsp;</span><span className="time-spacer" /><span className="time-colon-mark">:</span></div>
+        <div className="time-block" ref={minRef}>
+          <label className="time-label" htmlFor="time-minute">Minute</label>
+          <button type="button" className="time-step" onClick={() => stepMin(1)} aria-label="Later by 5 minutes" tabIndex={-1}>▲</button>
+          <select id="time-minute" className="time-select" value={min} aria-invalid={clash || undefined} aria-describedby={errId}
+            onChange={e => setMin(Number(e.target.value))}>
+            {Array.from({ length: 60 }, (_, i) => i).map(m => <option key={m} value={m}>{pad(m)}</option>)}
+          </select>
+          <button type="button" className="time-step" onClick={() => stepMin(-1)} aria-label="Earlier by 5 minutes" tabIndex={-1}>▼</button>
+        </div>
+        <div className="time-block time-period">
+          <span className="time-label" id="time-period-label">AM / PM</span>
+          <span className="time-spacer" aria-hidden="true" />
+          <div className="time-ampm" role="radiogroup" aria-labelledby="time-period-label">
+            {(['AM', 'PM'] as const).map(p => (
+              <button key={p} type="button" role="radio" aria-checked={period === p} className={period === p ? 'on' : ''}
+                onClick={() => setPeriod(p)}>{p}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="time-presets" role="group" aria-label="Quick pick">
+        <span className="time-presets-label">Quick pick</span>
+        {presets.map(total => {
+          const blocked = props.disallowMinute === total
+          return (
+            <button key={total} type="button" className={`time-chip${total === selectedMinute ? ' on' : ''}`} disabled={blocked}
+              title={blocked ? (props.disallowMessage ?? 'Start and end times can’t be the same.') : undefined}
+              onClick={() => pickPreset(total)}>{fmt(total)}</button>
+          )
+        })}
       </div>
       {clash && <div id="time-dialog-error" className="field-error time-error" role="alert">{props.disallowMessage ?? 'Start and end times can’t be the same.'}</div>}
     </Dialog>
