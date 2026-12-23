@@ -364,6 +364,7 @@ app.whenReady().then(async () => {
     getAiHardware: () => loadAiHardware()
   }))
 
+  let trayText: string | null = null
   let updateNotifiedKey = ''
   updates.onChange = status => {
     updateTray(trayText)
@@ -382,7 +383,6 @@ app.whenReady().then(async () => {
     }
     send('update:status', status)
   }
-  updates.start()
 
   // ---- Per-source 30-day sign-in reminder (last three days, at most once a day) ----
   const checkRenewal = (): void => {
@@ -421,7 +421,6 @@ app.whenReady().then(async () => {
     if (event.sender.id === popups.webContentsId && typeof height === 'number' && Number.isFinite(height)) popups.resize(height)
   })
 
-  let trayText: string | null = null
   function updateTray(status: string | null): void {
     trayText = status
     if (!tray) return
@@ -605,6 +604,7 @@ app.whenReady().then(async () => {
   app.on('window-all-closed', () => { /* stays in the tray while notifications are enabled */ })
 
   createMain(startHidden)
+  updates.start()
   if (appLock.exists() && sources.hasAnyEnabledSource() && options.enabled()) alerts.start()
   applyLoginItem()
   applyGlobalHotkeys()

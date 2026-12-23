@@ -4,9 +4,9 @@ import { api, message } from '../../api'
 import { Button, ConfirmDialog, Dialog, Hint, Progress, Toggle } from '../../components/ui'
 import { Icon, type IconName } from '../../components/Icon'
 import { useApp } from '../../state'
-import type { BridgeInspectResult, CameraView, EditableBridgeInfo, EditableCameraInfo, InstalledPluginInfo, SourceSummary, StreamProbeResult } from '../../../../shared/types'
+import type { BridgeInspectResult, CameraView, CommunityPluginEntry, EditableBridgeInfo, EditableCameraInfo, InstalledPluginInfo, SourceSummary, StreamProbeResult } from '../../../../shared/types'
 import { SourceBadge, canRenew } from '../Cameras'
-import { AddCameraFlow, BrandMark, ErrorBanner, HTTP_RE, HUBS, ProbeBanner, plural, startForPlugin, type FlowStart } from './AddCameraFlow'
+import { AddCameraFlow, BrandMark, ErrorBanner, HTTP_RE, HUBS, ProbeBanner, isNewerSemver, plural, startForPlugin, type FlowStart } from './AddCameraFlow'
 import { MoreOptions, SettingsCard } from './kit'
 
 // Kept for existing importers (Renew screen).
@@ -507,9 +507,49 @@ function ManagePlugins(props: {
   const app = useApp()
   const [removing, setRemoving] = useState<InstalledPluginInfo | null>(null)
   const [removingId, setRemovingId] = useState('')
+  const [updatingId, setUpdatingId] = useState('')
+  const [catalog, setCatalog] = useState<CommunityPluginEntry[]>([])
   const [error, setError] = useState('')
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const count = props.plugins.length
   const crashed = props.plugins.some(p => p.status === 'crashed')
+  const catalogEnabled = Boolean(app.prefs.app.communityPluginsEnabled)
+
+  // Check for community plugin updates quietly when the user has opted into the community catalog.
+  useEffect(() => {
+    if (!catalogEnabled || count === 0) { setCatalog([]); return }
+    let cancelled = false
+    api.communityCatalog().then(r => { if (!cancelled) setCatalog(r.plugins) }, () => {})
+    return () => { cancelled = true }
+  }, [catalogEnabled, count])
+
+  const catalogById = new Map(catalog.map(entry => [entry.id, entry]))
+  const updateCount = props.plugins.filter(p => {
+    const entry = catalogById.get(p.id)
+    return !!entry && isNewerSemver(entry.version, p.version)
+  }).length
+
+  const updatePlugin = async (p: InstalledPluginInfo, entry: CommunityPluginEntry): Promise<void> => {
+    if (updatingId || removingId) return
+    setUpdatingId(p.id); setError('')
+    try {
+      const r = await api.installPluginUrl(entry.downloadUrl, entry.sha256)
+      if (!alive.current) return
+      props.onPlugins(r.plugins)
+      const next = r.installed
+      app.setStatus(`${next.name} v${next.version} updated.`)
+      if (next.status !== 'running') {
+        setError(`${next.name} was updated but couldn’t start${next.error ? `: ${next.error}` : '.'}`)
+        return
+      }
+      app.toast(`✓ ${next.name} updated to v${next.version}.`)
+    } catch (e) {
+      if (alive.current) setError(message(e))
+    } finally {
+      if (alive.current) setUpdatingId('')
+    }
+  }
 
   const uninstall = (p: InstalledPluginInfo): void => {
     setRemoving(null); setRemovingId(p.id); setError('')
@@ -523,7 +563,7 @@ function ManagePlugins(props: {
   return (
     <SettingsCard icon="plug" title={count ? 'Installed plugins' : 'Cloud & brand plugins'} className="sources-plugins"
       description={count
-        ? `${plural(count, 'plugin')} installed${crashed ? ' · one needs attention' : ''} · connect cloud camera accounts via community plugins`
+        ? `${plural(count, 'plugin')} installed${updateCount ? ` · ${plural(updateCount, 'update')} available` : ''}${crashed ? ' · one needs attention' : ''} · connect cloud camera accounts via community plugins`
         : 'Install a free community plugin to sign in to cloud camera accounts.'}
       actions={<div className="card-actions">
         {count > 0 && <span className="card-count" aria-hidden="true">{count}</span>}
@@ -537,7 +577,12 @@ function ManagePlugins(props: {
             const cams = app.allCameras.filter(c => c.providerId === p.id).length
             const signedIn = p.status === 'running' && connectedCount > 0
             const st = signedIn ? { text: plural(connectedCount, 'account'), tone: 'connected' } : PLUGIN_STATUS[p.status]
-            const busy = removingId === p.id
+            const catalogEntry = catalogById.get(p.id)
+            const hasUpdate = !!catalogEntry && isNewerSemver(catalogEntry.version, p.version)
+            const removingThis = removingId === p.id
+            const updatingThis = updatingId === p.id
+            const busy = removingThis || updatingThis
+            const anyBusy = !!removingId || !!updatingId
             const tip = signedIn
               ? `${p.name} v${p.version}${p.author ? ` by ${p.author}` : ''} · ${plural(connectedCount, 'account')}${cams ? ` · ${plural(cams, 'camera')}` : ''}`
               : `${p.name} v${p.version}${p.author ? ` by ${p.author}` : ''}`
@@ -545,14 +590,23 @@ function ManagePlugins(props: {
               <li key={p.id} className={`plugin-pill ${st.tone}${busy ? ' busy' : ''}`} title={tip}>
                 <BrandMark name={p.name} className="xs" />
                 <span className="plugin-pill-text">
-                  <span className="plugin-pill-name"><span className="plugin-pill-title">{p.name}</span><span className="plugin-pill-ver">v{p.version}</span></span>
-                  <span className="plugin-pill-status"><span className="plugin-pill-dot" aria-hidden="true" />{busy ? 'Removing…' : st.text}</span>
+                  <span className="plugin-pill-name">
+                    <span className="plugin-pill-title">{p.name}</span>
+                    <span className="plugin-pill-ver">v{p.version}</span>
+                    {hasUpdate && <span className="catalog-pill update">Update available</span>}
+                  </span>
+                  <span className="plugin-pill-status"><span className="plugin-pill-dot" aria-hidden="true" />{removingThis ? 'Removing…' : updatingThis ? `Updating to v${catalogEntry!.version}…` : st.text}</span>
                 </span>
                 <span className="plugin-pill-actions">
+                  {hasUpdate && (
+                    <Button primary className="small" disabled={anyBusy} onClick={() => void updatePlugin(p, catalogEntry!)} title={`Update ${p.name} from v${p.version} to v${catalogEntry!.version}`}>
+                      <Icon name="download" size={13} /> {updatingThis ? 'Updating…' : `Update to v${catalogEntry!.version}`}
+                    </Button>
+                  )}
                   {signedIn
-                    ? <Button className="small" disabled={busy} onClick={() => props.onConnect(p)} title="Already signed in — add another account">+ Add account</Button>
-                    : <Button className="small" primary disabled={p.status !== 'running' || busy} onClick={() => props.onConnect(p)}>Sign in</Button>}
-                  <button type="button" className="plugin-pill-remove" disabled={busy} onClick={() => setRemoving(p)}
+                    ? <Button className="small" disabled={anyBusy} onClick={() => props.onConnect(p)} title="Already signed in — add another account">+ Add account</Button>
+                    : <Button className="small" primary={!hasUpdate} disabled={p.status !== 'running' || anyBusy} onClick={() => props.onConnect(p)}>Sign in</Button>}
+                  <button type="button" className="plugin-pill-remove" disabled={anyBusy} onClick={() => setRemoving(p)}
                     aria-label={`Uninstall ${p.name}`} title={`Uninstall ${p.name}`}><Icon name="trash" size={14} /></button>
                 </span>
               </li>

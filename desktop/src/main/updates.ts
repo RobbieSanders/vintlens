@@ -29,7 +29,10 @@ export class Updates {
     const updater = electronUpdater.autoUpdater
     updater.autoDownload = false
     updater.autoInstallOnAppQuit = false
-    const set = (status: UpdateStatus): void => { this.current = status; this.onChange?.(status) }
+    const set = (status: UpdateStatus): void => {
+      this.current = status
+      try { this.onChange?.(status) } catch { /* listener error should never trip updater error state */ }
+    }
     const bind = <T extends unknown[]>(event: string, fn: (...args: T) => void): void => {
       updater.on(event as 'error', fn as (...args: unknown[]) => void)
       this.unsubs.push(() => updater.off(event as 'error', fn as (...args: unknown[]) => void))
@@ -66,7 +69,7 @@ export class Updates {
     if (!this.configured || this.current.state !== 'available') return this.current
     const version = this.current.version
     this.current = { state: 'downloading', version, percent: 0, detail: `Downloading ${APP_NAME} ${version}…` }
-    this.onChange?.(this.current)
+    try { this.onChange?.(this.current) } catch { /* ignore listener errors */ }
     try { await electronUpdater.autoUpdater.downloadUpdate() } catch { /* reported through the error event */ }
     return this.current
   }

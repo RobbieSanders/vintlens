@@ -527,7 +527,7 @@ export function PluginInstaller(props: {
 }
 
 /** One community catalog entry, with a smart action: Install & Sign In / Update / Sign in. */
-function isNewerSemver(candidate: string, current: string): boolean {
+export function isNewerSemver(candidate: string, current: string): boolean {
   const parse = (v: string): [number, number, number] => {
     const parts = v.replace(/^v/i, '').split(/[-+]/)[0].split('.').map(n => Number.parseInt(n, 10) || 0)
     return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0]
