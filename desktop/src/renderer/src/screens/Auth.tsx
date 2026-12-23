@@ -1,12 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { api, message } from '../api'
 import { Button, ConfirmDialog, Heading, Keypad, Progress } from '../components/ui'
+import { useCursorGlow } from '../components/useCursorGlow'
 import { markIcon } from '../icons'
 import { useApp } from '../state'
 
 function AuthShell(props: { stage: string; title: string; status: string; busy: boolean; children: ReactNode }): React.JSX.Element {
+  const glow = useCursorGlow()
   return (
-    <div className="auth-shell">
+    <div className="auth-shell glow-host">
+      <div ref={glow} className="cursor-glow" aria-hidden="true" />
       <div className="auth-brand">
         <img className="mark glass" src={markIcon} alt="" />
         <h2>ArgusView</h2>
@@ -29,8 +32,10 @@ function PinStep(props: { stage?: string; title: string; detail: string; action:
   const [pin, setPin] = useState('')
   const valid = /^[0-9]{6}$/.test(pin) && !props.busy && !props.keypadDisabled
   const submit = (): void => { if (!valid) return; const value = pin; setPin(''); props.onSubmit(value) }
+  const glow = useCursorGlow()
   return (
-    <div className="page">
+    <div className="page glow-host">
+      <div ref={glow} className="cursor-glow" aria-hidden="true" />
       <Heading title={props.title} status={props.stage ?? 'Protected access'} />
       <div style={{ display: 'flex', justifyContent: 'center', overflowY: 'auto' }}>
         <div className="auth-card glass">

@@ -154,5 +154,13 @@ export const playbackClock = (ms: number): string => {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
-export const minuteLabel = (minute: number): string => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
+/** Minutes since midnight (0..1439) → friendly 12-hour time, e.g. 0 → "12:00 AM", 1320 → "10:00 PM". */
+export const minuteLabel = (minute: number): string => {
+  const normalized = ((Math.round(minute) % 1440) + 1440) % 1440
+  const h24 = Math.floor(normalized / 60)
+  const m = normalized % 60
+  const period = h24 >= 12 ? 'PM' : 'AM'
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
+  return `${h12}:${String(m).padStart(2, '0')} ${period}`
+}
 export const durationLabel = (seconds: number): string => (seconds < 60 ? `${seconds} seconds` : seconds === 60 ? '1 minute' : `${seconds / 60} minutes`)

@@ -4,6 +4,7 @@ import { api, message } from '../../api'
 import { Button, Dialog, Hint, Spinner } from '../../components/ui'
 import { getStill } from '../../media/LiveVideo'
 import { normalizeRect, parseZone, serializeZone, type CameraZone, type ZoneRect } from '../../../../shared/zones'
+import { clampPan, clampZoom, MAX_ZOOM, MIN_ZOOM, type Pan } from '../../../../shared/zoom'
 
 interface Props {
   cameraKey: string
@@ -22,7 +23,13 @@ interface DragState {
   origin: ZoneRect
 }
 
+interface PanDrag { pointerId: number; clientX: number; clientY: number; origin: Pan }
+interface View { zoom: number; pan: Pan }
+
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
+const ZOOM_STEP = 1.25
+const isTyping = (t: EventTarget | null): boolean =>
+  t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
 
 export function ZoneEditor(props: Props): React.JSX.Element {
   const [zone, setZone] = useState<CameraZone>(() => parseZone(props.initialRaw))
@@ -33,7 +40,81 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const [draft, setDraft] = useState<ZoneRect | null>(null)
   const bgCanvas = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<DragState | null>(null)
+  const panDragRef = useRef<PanDrag | null>(null)
+  const [view, setViewState] = useState<View>({ zoom: MIN_ZOOM, pan: { x: 0, y: 0 } })
+  const viewRef = useRef(view)
+  const [spaceHeld, setSpaceHeld] = useState(false)
+  const [panning, setPanning] = useState(false)
+  const { zoom, pan } = view
+  const zoomed = zoom > MIN_ZOOM
+
+  const setView = useCallback((next: View): void => {
+    const r = stageRef.current?.getBoundingClientRect()
+    const z = clampZoom(next.zoom)
+    const clean = { zoom: z, pan: r ? clampPan(next.pan, z, r.width, r.height) : { x: 0, y: 0 } }
+    viewRef.current = clean
+    setViewState(clean)
+  }, [])
+
+  /** Zoom to `target`, keeping the picture point under (clientX, clientY) fixed — or the stage centre when omitted. */
+  const zoomTo = useCallback((target: number, clientX?: number, clientY?: number): void => {
+    const r = stageRef.current?.getBoundingClientRect()
+    if (!r) return
+    const cur = viewRef.current
+    const nz = clampZoom(target)
+    const cx = clientX === undefined ? 0 : clientX - (r.left + r.width / 2)
+    const cy = clientY === undefined ? 0 : clientY - (r.top + r.height / 2)
+    const qx = (cx - cur.pan.x) / cur.zoom, qy = (cy - cur.pan.y) / cur.zoom
+    setView({ zoom: nz, pan: { x: cx - nz * qx, y: cy - nz * qy } })
+  }, [setView])
+  const zoomIn = useCallback(() => zoomTo(viewRef.current.zoom * ZOOM_STEP), [zoomTo])
+  const zoomOut = useCallback(() => zoomTo(viewRef.current.zoom / ZOOM_STEP), [zoomTo])
+  const resetZoom = useCallback(() => setView({ zoom: MIN_ZOOM, pan: { x: 0, y: 0 } }), [setView])
+
+  // Non-passive wheel listener so zooming the picture never scrolls the dialog.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const onWheel = (ev: WheelEvent): void => {
+      ev.preventDefault()
+      const factor = Math.exp(-ev.deltaY * (ev.deltaMode === 1 ? 0.05 : 0.0018))
+      zoomTo(viewRef.current.zoom * factor, ev.clientX, ev.clientY)
+    }
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', onWheel)
+  }, [zoomTo])
+
+  // Keep pan within bounds if the dialog/stage resizes.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => setView(viewRef.current))
+    ro.observe(stage)
+    return () => ro.disconnect()
+  }, [setView])
+
+  // Keyboard: + / = zoom in, - zoom out, 0 reset, hold Space to pan.
+  useEffect(() => {
+    const down = (ev: KeyboardEvent): void => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || isTyping(ev.target)) return
+      if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); zoomIn() }
+      else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); zoomOut() }
+      else if (ev.key === '0') { ev.preventDefault(); resetZoom() }
+      else if (ev.key === ' ' && viewRef.current.zoom > MIN_ZOOM) { ev.preventDefault(); setSpaceHeld(true) }
+    }
+    const up = (ev: KeyboardEvent): void => {
+      if (ev.key !== ' ') return
+      if (viewRef.current.zoom > MIN_ZOOM && !isTyping(ev.target)) ev.preventDefault()
+      setSpaceHeld(false)
+    }
+    const blur = (): void => setSpaceHeld(false)
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    window.addEventListener('blur', blur)
+    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur) }
+  }, [zoomIn, zoomOut, resetZoom])
   const grabGen = useRef(0)
   const aliveRef = useRef(true)
   useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false } }, [])
@@ -101,14 +182,26 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   }, [frame, cachedStill])
 
   const pointOf = (e: PointerEvent): { x: number; y: number } | null => {
-    const r = stageRef.current?.getBoundingClientRect()
+    // The transformed wrapper's client rect already reflects zoom + pan, so this maps straight to [0..1] picture space.
+    const r = wrapRef.current?.getBoundingClientRect()
     if (!r || r.width <= 0 || r.height <= 0) return null
     return { x: clip((e.clientX - r.left) / r.width), y: clip((e.clientY - r.top) / r.height) }
   }
 
+  const wantsPan = (e: PointerEvent): boolean =>
+    viewRef.current.zoom > MIN_ZOOM && (e.button === 1 || e.button === 2 || (e.button === 0 && spaceHeld))
+
+  const startPan = (e: PointerEvent): void => {
+    e.preventDefault()
+    try { stageRef.current?.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+    panDragRef.current = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, origin: { ...viewRef.current.pan } }
+    setPanning(true)
+  }
+
   const startModify = (e: PointerEvent, index: number, kind: Handle): void => {
+    // Let pan gestures bubble up to the stage instead of grabbing the box.
+    if (e.button !== 0 || wantsPan(e)) return
     e.stopPropagation()
-    if (e.button !== 0) return
     const p = pointOf(e)
     const origin = zone.rects[index]
     if (!p || !origin) return
@@ -118,6 +211,8 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   }
 
   const onDown = (e: PointerEvent): void => {
+    if (wantsPan(e)) { startPan(e); return }
+    if (e.button === 1) e.preventDefault() // no autoscroll widget
     if (e.button !== 0 || zone.mode === 'full' || zone.rects.length >= 6) return
     const p = pointOf(e)
     if (!p) return
@@ -127,6 +222,11 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   }
 
   const onMove = (e: PointerEvent): void => {
+    const pd = panDragRef.current
+    if (pd && pd.pointerId === e.pointerId) {
+      setView({ zoom: viewRef.current.zoom, pan: { x: pd.origin.x + e.clientX - pd.clientX, y: pd.origin.y + e.clientY - pd.clientY } })
+      return
+    }
     const drag = dragRef.current
     if (!drag) return
     const p = pointOf(e)
@@ -162,6 +262,13 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   }
 
   const onUp = (e: PointerEvent): void => {
+    const pd = panDragRef.current
+    if (pd && pd.pointerId === e.pointerId) {
+      panDragRef.current = null
+      setPanning(false)
+      try { if (stageRef.current?.hasPointerCapture(e.pointerId)) stageRef.current.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
+      return
+    }
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
@@ -185,16 +292,37 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   const allRects = draft ? [...zone.rects, draft] : zone.rects
 
   return (
-    <Dialog title={`Detection area · ${props.cameraName}`} onClose={props.onClose} wide>
-      <div className="zone-modes">
-        <Button className={`small${zone.mode === 'full' ? ' primary' : ''}`} onClick={() => setMode('full')}>Watch whole picture</Button>
-        <Button className={`small${zone.mode === 'include' ? ' primary' : ''}`} onClick={() => setMode('include')}>Only watch areas I draw</Button>
-        <Button className={`small${zone.mode === 'exclude' ? ' primary' : ''}`} onClick={() => setMode('exclude')}>Ignore areas I draw</Button>
+    <Dialog title={`Detection area · ${props.cameraName}`} onClose={props.onClose} wide actions={<>
+      <div className="zone-tools">
+        <Button className="small" onClick={grab} disabled={loading}>Refresh picture</Button>
+        {history.length > 0 && <Button className="small" onClick={undo}>Undo</Button>}
+        {zone.mode !== 'full' && zone.rects.length > 0 && <Button className="small" onClick={() => { pushHistory(zone); setZone(z => ({ ...z, rects: [] })) }}>Clear boxes</Button>}
       </div>
-      <div ref={stageRef} className={`zone-stage${zone.mode !== 'full' ? ' drawable' : ''}`} style={{ touchAction: 'none' }}
-        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+      <Button onClick={props.onClose}>Cancel</Button>
+      <Button primary onClick={() => { props.onSave(serializeZone(zone)); props.onClose() }}>Save</Button>
+    </>}>
+      <div className="zone-toolbar">
+        <div className="zone-modes">
+          <Button className={`small${zone.mode === 'full' ? ' primary' : ''}`} onClick={() => setMode('full')}>Watch whole picture</Button>
+          <Button className={`small${zone.mode === 'include' ? ' primary' : ''}`} onClick={() => setMode('include')}>Only watch areas I draw</Button>
+          <Button className={`small${zone.mode === 'exclude' ? ' primary' : ''}`} onClick={() => setMode('exclude')}>Ignore areas I draw</Button>
+        </div>
+        <div className="zone-zoom" role="group" aria-label="Picture zoom">
+          <button type="button" className="zone-zoom-btn" onClick={zoomOut} disabled={!zoomed} title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <span className={`zone-zoom-level${zoomed ? ' on' : ''}`} aria-live="polite">{zoom.toFixed(1)}×</span>
+          <button type="button" className="zone-zoom-btn" onClick={zoomIn} disabled={zoom >= MAX_ZOOM} title="Zoom in (+)" aria-label="Zoom in">+</button>
+          {zoomed && <button type="button" className="zone-zoom-reset" onClick={resetZoom} title="Reset zoom (0)">Reset</button>}
+        </div>
+      </div>
+      <div ref={stageRef}
+        className={`zone-stage${zone.mode !== 'full' ? ' drawable' : ''}${zoomed ? ' zoomed' : ''}${zoomed && spaceHeld ? ' pan-ready' : ''}${panning ? ' panning' : ''}`}
+        style={{ touchAction: 'none' }}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+        onAuxClick={e => e.preventDefault()}
+        onContextMenu={zoomed ? e => e.preventDefault() : undefined}>
+        <div ref={wrapRef} className="zone-canvas-wrap"
+          style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, ['--zone-zoom' as string]: zoom } as React.CSSProperties}>
         <canvas ref={bgCanvas} width={640} height={360} />
-        {loading && <div className="zone-loading"><Spinner /></div>}
         {zone.mode !== 'full' && allRects.map((r, i) => {
           const editable = i < zone.rects.length
           return (
@@ -203,7 +331,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
               onPointerDown={editable ? e => startModify(e, i, 'move') : undefined}>
               {editable && <>
                 <button type="button" className="zone-del" title="Remove box"
-                  onPointerDown={e => e.stopPropagation()}
+                  onPointerDown={e => { if (e.button === 0 && !wantsPan(e)) e.stopPropagation() }}
                   onClick={e => { e.stopPropagation(); pushHistory(zone); setZone(z => ({ ...z, rects: z.rects.filter((_, j) => j !== i) })) }}>×</button>
                 <span className="zone-handle nw" onPointerDown={e => startModify(e, i, 'nw')} />
                 <span className="zone-handle ne" onPointerDown={e => startModify(e, i, 'ne')} />
@@ -213,7 +341,10 @@ export function ZoneEditor(props: Props): React.JSX.Element {
             </div>
           )
         })}
+        </div>
+        {loading && <div className="zone-loading"><Spinner /></div>}
       </div>
+      {zoomed && <div className="zone-zoom-hint">Zoomed {zoom.toFixed(1)}× · Right-drag or hold Space to pan · Scroll to zoom · 0 to reset</div>}
       {error && <div className="hint" style={{ color: 'var(--danger)' }}>{error}</div>}
       <Hint>
         {zone.mode === 'full'
@@ -222,14 +353,6 @@ export function ZoneEditor(props: Props): React.JSX.Element {
             ? 'Click and drag on the picture to draw up to 6 green boxes. You’ll only get alerts for things inside them. Drag a box to move it, or pull a corner to resize.'
             : 'Click and drag on the picture to draw up to 6 red boxes. Anything inside them will be ignored. Drag a box to move it, or pull a corner to resize.'}
       </Hint>
-      <div className="action-row" style={{ justifyContent: 'space-between' }}>
-        <div className="action-row">
-          <Button className="small" onClick={grab} disabled={loading}>Refresh picture</Button>
-          {history.length > 0 && <Button className="small" onClick={undo}>Undo</Button>}
-          {zone.mode !== 'full' && zone.rects.length > 0 && <Button className="small" onClick={() => { pushHistory(zone); setZone(z => ({ ...z, rects: [] })) }}>Clear boxes</Button>}
-        </div>
-        <Button primary onClick={() => { props.onSave(serializeZone(zone)); props.onClose() }}>Save</Button>
-      </div>
     </Dialog>
   )
 }

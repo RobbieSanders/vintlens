@@ -1,4 +1,4 @@
-import { bool } from '../../state'
+import { bool, minuteLabel, num } from '../../state'
 import type { PrefValue } from '../../../../shared/types'
 import { previewLabel, previewMode, TEXT } from './kit'
 
@@ -36,7 +36,7 @@ export function summary(a: Record<string, PrefValue>, enabledCameras: number, to
   return [
     `Alerts for: ${events ? EVENT_LABELS[events] : 'Custom event choices'}`,
     `Cameras: ${totalCameras === 0 ? 'None' : enabledCameras === totalCameras ? `All ${totalCameras}` : `${enabledCameras} of ${totalCameras}`}`,
-    `When: ${when ? WHEN_LABELS[when] : 'Custom alarm modes'}${bool(a, 'quietEnabled', false) ? ' · quiet hours on' : ''}${bool(a, 'dnd', false) ? ' · do not disturb' : ''}`,
+    `When: ${when ? WHEN_LABELS[when] : 'Custom alarm modes'}${bool(a, 'quietEnabled', false) ? ` · ${minuteLabel(num(a, 'quietEnd', 420))}–${minuteLabel(num(a, 'quietStart', 1320))}` : ''}${bool(a, 'dnd', false) ? ' · do not disturb' : ''}`,
     `Shown as: ${style === 'windows' ? 'Windows notification' : style === 'popup' ? 'ArgusView popup (text only)' : `ArgusView popup with ${previewLabel(previewMode(a)).toLowerCase()}`}`
   ]
 }

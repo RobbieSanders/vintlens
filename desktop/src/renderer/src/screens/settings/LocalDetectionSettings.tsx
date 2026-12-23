@@ -469,8 +469,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
               <Toggle icon="clock" label="Only watch during certain hours" checked={schedEnabled} onChange={v => kit.set('alerts', 'aiScheduleEnabled:' + ck, v)}
                 description={schedEnabled ? `Watching from ${minuteLabel(schedStart)} to ${minuteLabel(schedEnd)}.` : 'Watch around the clock.'} />
               {schedEnabled && <div className="time-pair">
-                <SettingRow title="From" value={minuteLabel(schedStart)} onClick={() => kit.askTime(`${currentCam.name} · Start watching at`, 'aiScheduleStart:' + ck, schedStart)} />
-                <SettingRow title="Until" value={minuteLabel(schedEnd)} onClick={() => kit.askTime(`${currentCam.name} · Stop watching at`, 'aiScheduleEnd:' + ck, schedEnd)} />
+                <SettingRow title="From" value={minuteLabel(schedStart)} onClick={() => kit.askTime(`${currentCam.name} · Start watching at`, 'aiScheduleStart:' + ck, schedStart, schedEnd)} />
+                <SettingRow title="Until" value={minuteLabel(schedEnd)} onClick={() => kit.askTime(`${currentCam.name} · Stop watching at`, 'aiScheduleEnd:' + ck, schedEnd, schedStart)} />
               </div>}
               {ai && (
                 <SegmentRow title="Someone hanging around" icon="walk" subtitle="Send an extra, urgent alert if a person stays in view this long."
@@ -584,8 +584,8 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
           <Toggle icon="pause" label="Pause every day at set times" checked={bool(a, 'localQuietEnabled', false)} onChange={v => kit.set('alerts', 'localQuietEnabled', v)}
             description="Turns smart detection off for all cameras during these hours." />
           {bool(a, 'localQuietEnabled', false) && <div className="time-pair">
-            <SettingRow title="Pause at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Pause smart detection at', 'localQuietStart', num(a, 'localQuietStart', 1320))} />
-            <SettingRow title="Resume at" value={minuteLabel(num(a, 'localQuietEnd', 420))} onClick={() => kit.askTime('Resume smart detection at', 'localQuietEnd', num(a, 'localQuietEnd', 420))} />
+            <SettingRow title="Pause at" value={minuteLabel(num(a, 'localQuietStart', 1320))} onClick={() => kit.askTime('Pause smart detection at', 'localQuietStart', num(a, 'localQuietStart', 1320), num(a, 'localQuietEnd', 420))} />
+            <SettingRow title="Resume at" value={minuteLabel(num(a, 'localQuietEnd', 420))} onClick={() => kit.askTime('Resume smart detection at', 'localQuietEnd', num(a, 'localQuietEnd', 420), num(a, 'localQuietStart', 1320))} />
           </div>}
           <Hint>Smart detection also follows your quiet hours, snooze and Do Not Disturb from Notifications.</Hint>
         </SettingsCard>

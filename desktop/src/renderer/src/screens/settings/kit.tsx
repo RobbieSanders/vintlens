@@ -151,7 +151,7 @@ export interface Kit {
   toggleSecurity(label: string, key: string, def: boolean, description?: string): React.JSX.Element
   pick(title: string, key: string, values: string[], fallback: string, subtitle?: string): React.JSX.Element
   ask(choice: Choice): void
-  askTime(title: string, key: string, minute: number): void
+  askTime(title: string, key: string, minute: number, disallowMinute?: number): void
   showText(title: string, body: string, refresh?: () => void): void
 }
 
@@ -159,7 +159,7 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
   const app = useApp()
   const a = app.prefs.alerts, s = app.prefs.security
   const [choice, setChoice] = useState<Choice | null>(null)
-  const [time, setTime] = useState<{ title: string; minute: number; key: string } | null>(null)
+  const [time, setTime] = useState<{ title: string; minute: number; key: string; disallowMinute?: number } | null>(null)
   const [text, setText] = useState<{ title: string; body: string; refresh?: () => void } | null>(null)
   const set = (scope: PrefScope, key: string, value: PrefValue): void => { void app.setPref(scope, key, value) }
   const strict = str(s, 'mode', 'balanced') === 'strict'
@@ -178,12 +178,12 @@ export function useKit(): { kit: Kit; dialogs: React.JSX.Element } {
         onClick={() => setChoice({ title, options: values, selected: str(a, key, fallback), apply: v => set('alerts', key, v) })} />
     ),
     ask: value => setChoice(value),
-    askTime: (title, key, minute) => setTime({ title, minute, key }),
+    askTime: (title, key, minute, disallowMinute) => setTime({ title, minute, key, disallowMinute }),
     showText: (title, body, refresh) => setText({ title, body, refresh })
   }
   const dialogs = <>
     {choice && <ChoiceDialog title={choice.title} options={choice.options} details={choice.details} selected={choice.selected} onClose={() => setChoice(null)} onChoose={(v, i) => { setChoice(null); choice.apply(v, i) }} />}
-    {time && <TimeDialog title={time.title} minute={time.minute} onClose={() => setTime(null)} onSave={m => { set('alerts', time.key, m); setTime(null) }} />}
+    {time && <TimeDialog title={time.title} minute={time.minute} disallowMinute={time.disallowMinute} onClose={() => setTime(null)} onSave={m => { set('alerts', time.key, m); setTime(null) }} />}
     {text && <TextDialog title={text.title} text={text.body} onClose={() => setText(null)} onRefresh={text.refresh} />}
   </>
   return { kit, dialogs }

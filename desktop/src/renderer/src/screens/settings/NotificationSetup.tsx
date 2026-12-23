@@ -1,11 +1,12 @@
 // First-run notification setup: four clear steps; optionally draw detection areas right in Step 1.
 import { useEffect, useState } from 'react'
 import { api, message } from '../../api'
-import { Button, Heading, Hint, Progress, Section, Toggle } from '../../components/ui'
+import { Button, Heading, Hint, Progress, Section, TimeDialog, Toggle } from '../../components/ui'
 import { Icon } from '../../components/Icon'
-import { bool, str, useApp } from '../../state'
+import { useCursorGlow } from '../../components/useCursorGlow'
+import { bool, minuteLabel, num, str, useApp } from '../../state'
 import { zoneFriendly } from '../../../../shared/zones'
-import { previewMode, RECORDING, TEXT } from './kit'
+import { previewMode, RECORDING, SettingRow, TEXT } from './kit'
 import { ZoneEditor } from './ZoneEditor'
 import { eventChoice, EVENT_LABELS, styleChoice, whenChoice, WHEN_LABELS, type EventChoice, type StyleChoice, type WhenChoice } from './notificationSummary'
 
@@ -34,6 +35,13 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   const [instant, setInstant] = useState(bool(a, 'realtime', true) || !bool(a, 'notificationSetupDone', false))
   const [useLocalAi, setUseLocalAi] = useState(bool(a, 'localDetectionEnabled', true))
   const [zoneCamera, setZoneCamera] = useState<{ key: string; name: string } | null>(null)
+  // Active alert hours: notifying from activeStart until activeEnd means quiet runs activeEnd → activeStart.
+  const [limitHours, setLimitHours] = useState(bool(a, 'quietEnabled', false))
+  const [activeStart, setActiveStart] = useState(num(a, 'quietEnd', 420))
+  const [activeEnd, setActiveEnd] = useState(num(a, 'quietStart', 1320))
+  const [timeEdit, setTimeEdit] = useState<'start' | 'end' | null>(null)
+  const hoursValid = !limitHours || activeStart !== activeEnd
+  const glow = useCursorGlow()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [loadFailed, setLoadFailed] = useState(false)
@@ -72,6 +80,8 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         passivePopup: false,
         realtime: instant,
         localDetectionEnabled: useLocalAi,
+        quietEnabled: limitHours && activeStart !== activeEnd,
+        ...(limitHours && activeStart !== activeEnd ? { quietStart: activeEnd, quietEnd: activeStart } : {}),
         notificationSetupDone: true,
         enabled: true
       })
@@ -123,8 +133,20 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         <Option selected={when === 'armed'} label={WHEN_LABELS.armed + ' (recommended)'} description="Quiet while disarmed, when you're likely home and moving around." onClick={() => setWhen('armed')} />
         <Option selected={when === 'away'} label={WHEN_LABELS.away} description="Only while nobody is supposed to be home." onClick={() => setWhen('away')} />
         <Option selected={when === 'always'} label={WHEN_LABELS.always} description="Every matching event, whatever the alarm mode." onClick={() => setWhen('always')} />
+        <Section>Alert hours (optional)</Section>
+        <Toggle label="Only notify during certain hours" checked={limitHours} onChange={setLimitHours}
+          description={limitHours
+            ? `Notify from ${minuteLabel(activeStart)} to ${minuteLabel(activeEnd)} — quiet outside those hours.`
+            : 'Send alerts any time of day or night.'} />
+        {limitHours && <>
+          <div className="time-pair">
+            <SettingRow title="Start notifying at" value={minuteLabel(activeStart)} onClick={() => setTimeEdit('start')} />
+            <SettingRow title="Stop notifying at" value={minuteLabel(activeEnd)} onClick={() => setTimeEdit('end')} />
+          </div>
+          {activeStart === activeEnd && <Hint>Pick two different times, or turn off to allow alerts all day.</Hint>}
+        </>}
       </>,
-      valid: true
+      valid: hoursValid
     },
     {
       title: 'How should alerts appear?',
@@ -144,9 +166,10 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   ]
   const current = steps[step]
   return (
-    <div className="page scroll">
+    <div className="page scroll glow-host">
+      <div ref={glow} className="cursor-glow" aria-hidden="true" />
       <Heading title="Notification setup" status={error} back={{ label: 'Cancel', onClick: back }} />
-      <div className="wizard glass" onKeyDown={e => { if (e.key === 'Escape' && !zoneCamera) back() }}>
+      <div className="wizard glass" onKeyDown={e => { if (e.key === 'Escape' && !zoneCamera && !timeEdit) back() }}>
         <div className="steps">STEP {step + 1} OF {steps.length}</div>
         <h2>{current.title}</h2>
         {current.body}
@@ -159,6 +182,13 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         </div>
         <Hint>You can change any of this later under Notifications or Smart detection.</Hint>
       </div>
+      {timeEdit && (
+        <TimeDialog title={timeEdit === 'start' ? 'Start notifying at' : 'Stop notifying at'}
+          minute={timeEdit === 'start' ? activeStart : activeEnd}
+          disallowMinute={timeEdit === 'start' ? activeEnd : activeStart}
+          onClose={() => setTimeEdit(null)}
+          onSave={m => { (timeEdit === 'start' ? setActiveStart : setActiveEnd)(m); setTimeEdit(null) }} />
+      )}
       {zoneCamera && (
         <ZoneEditor cameraKey={zoneCamera.key} cameraName={zoneCamera.name} initialRaw={zoneFor(zoneCamera.key)}
           onClose={() => setZoneCamera(null)}

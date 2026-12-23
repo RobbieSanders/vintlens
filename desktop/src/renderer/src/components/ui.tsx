@@ -135,13 +135,23 @@ export function MultiChoiceDialog(props: { title: string; options: string[]; che
   )
 }
 
-export function TimeDialog(props: { title: string; minute: number; onSave: (minute: number) => void; onClose: () => void }): React.JSX.Element {
+export function TimeDialog(props: { title: string; minute: number; onSave: (minute: number) => void; onClose: () => void; disallowMinute?: number; disallowMessage?: string }): React.JSX.Element {
   const pad = (n: number): string => String(n).padStart(2, '0')
   const [value, setValue] = useState(`${pad(Math.floor(props.minute / 60))}:${pad(props.minute % 60)}`)
+  const [h, m] = value.split(':').map(Number)
+  const parsedMinute = Number.isFinite(h) && Number.isFinite(m) && value.includes(':') ? h * 60 + m : null
+  const clash = props.disallowMinute !== undefined && parsedMinute !== null && parsedMinute === props.disallowMinute
+  const canSave = parsedMinute !== null && !clash
+  const save = (): void => { if (canSave && parsedMinute !== null) props.onSave(parsedMinute) }
   return (
     <Dialog title={props.title} onClose={props.onClose} actions={<><Button onClick={props.onClose}>Cancel</Button>
-      <Button primary onClick={() => { const [h, m] = value.split(':').map(Number); if (Number.isFinite(h) && Number.isFinite(m)) props.onSave(h * 60 + m) }}>Save</Button></>}>
-      <div className="time-input"><input className="field" type="time" value={value} onChange={e => setValue(e.target.value)} autoFocus /></div>
+      <Button primary disabled={!canSave} onClick={save}>Save</Button></>}>
+      <div className="time-input">
+        <input className="field" type="time" value={value} onChange={e => setValue(e.target.value)} autoFocus
+          aria-invalid={clash || undefined} aria-describedby={clash ? 'time-dialog-error' : undefined}
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />
+      </div>
+      {clash && <div id="time-dialog-error" className="field-error time-error" role="alert">{props.disallowMessage ?? 'Start and end times can’t be the same.'}</div>}
     </Dialog>
   )
 }

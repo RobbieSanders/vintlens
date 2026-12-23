@@ -103,11 +103,13 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
       </SettingsCard>
       <SettingsCard icon="moon" title="Quiet time" description="Keep things calm when you don’t want to be disturbed.">
         {kit.toggle('Do not disturb', 'dnd', false, 'Silences all alerts until you turn this off.')}
-        {kit.toggle('Quiet hours every day', 'quietEnabled', false, 'No alerts between the times you choose.')}
+        {kit.toggle('Quiet hours every day', 'quietEnabled', false, bool(a, 'quietEnabled', false)
+          ? `Quiet from ${minuteLabel(num(a, 'quietStart', 1320))} to ${minuteLabel(num(a, 'quietEnd', 420))} · Alerts active ${minuteLabel(num(a, 'quietEnd', 420))} – ${minuteLabel(num(a, 'quietStart', 1320))}.`
+          : 'Silence alerts between the times you choose.')}
         {bool(a, 'quietEnabled', false) && <>
           <div className="time-pair">
-            <SettingRow title="From" value={minuteLabel(num(a, 'quietStart', 1320))} onClick={() => kit.askTime('Quiet hours start', 'quietStart', num(a, 'quietStart', 1320))} />
-            <SettingRow title="Until" value={minuteLabel(num(a, 'quietEnd', 420))} onClick={() => kit.askTime('Quiet hours end', 'quietEnd', num(a, 'quietEnd', 420))} />
+            <SettingRow title="From" value={minuteLabel(num(a, 'quietStart', 1320))} onClick={() => kit.askTime('Quiet hours start', 'quietStart', num(a, 'quietStart', 1320), num(a, 'quietEnd', 420))} />
+            <SettingRow title="Until" value={minuteLabel(num(a, 'quietEnd', 420))} onClick={() => kit.askTime('Quiet hours end', 'quietEnd', num(a, 'quietEnd', 420), num(a, 'quietStart', 1320))} />
           </div>
           {kit.toggle('Still alert me for urgent events', 'quietOverride', false, 'Like someone hanging around while you’re armed.')}
         </>}
