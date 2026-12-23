@@ -1,5 +1,5 @@
 // Built-in Manual RTSP / Stream URL CameraProvider.
-// Supports local IP cameras and standard stream bridges (go2rtc, Home Assistant, MediaMTX, ring-mqtt).
+// Supports local IP cameras and standard stream bridges (go2rtc, Home Assistant, MediaMTX).
 // Credentials are stored exclusively in the encrypted SourceVault secrets map.
 import { randomBytes } from 'node:crypto'
 import { SafeError } from '../core/errors'

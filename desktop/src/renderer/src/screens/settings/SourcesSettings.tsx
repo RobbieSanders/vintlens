@@ -486,10 +486,10 @@ function EditCameraDialog(props: {
   )
 }
 
-const PLUGIN_STATUS: Record<InstalledPluginInfo['status'], { text: string; badge: string }> = {
-  running: { text: 'Ready', badge: 'ready' },
-  stopped: { text: 'Stopped', badge: 'off' },
-  crashed: { text: 'Not working', badge: 'error' }
+const PLUGIN_STATUS: Record<InstalledPluginInfo['status'], { text: string; tone: string }> = {
+  running: { text: 'Ready', tone: 'ready' },
+  stopped: { text: 'Stopped', tone: 'off' },
+  crashed: { text: 'Error', tone: 'error' }
 }
 
 /** Quiet plugin management: sign in / add accounts, uninstall, or browse the community catalog. */
@@ -527,40 +527,39 @@ function ManagePlugins(props: {
           <Icon name="plug" size={14} /> Browse plugins
         </Button>
       </div>}>
-        {count > 0 && <div className="source-list">
+        {count > 0 && <ul className="plugin-strip" aria-label="Installed plugins">
           {props.plugins.map(p => {
             const connectedCount = app.sources.filter(s => s.providerId === p.id).length
             const cams = app.allCameras.filter(c => c.providerId === p.id).length
             const signedIn = p.status === 'running' && connectedCount > 0
-            const st = signedIn ? { text: 'Connected', badge: 'connected' } : PLUGIN_STATUS[p.status]
+            const st = signedIn ? { text: plural(connectedCount, 'account'), tone: 'connected' } : PLUGIN_STATUS[p.status]
             const busy = removingId === p.id
+            const tip = signedIn
+              ? `${p.name} v${p.version}${p.author ? ` by ${p.author}` : ''} · ${plural(connectedCount, 'account')}${cams ? ` · ${plural(cams, 'camera')}` : ''}`
+              : `${p.name} v${p.version}${p.author ? ` by ${p.author}` : ''}`
             return (
-              <div key={p.id} className={`source-row plugin-row ${p.status}${signedIn ? ' signed-in' : ''}`}>
-                <BrandMark name={p.name} className="row" />
-                <div className="source-text">
-                  <div className="source-title">
-                    <span className="source-name">{p.name}</span>
-                    <span className={`source-badge ${st.badge}`}><span className="source-dot" aria-hidden="true" />{st.text}</span>
-                  </div>
-                  <div className="source-meta">
-                    {signedIn && <span className="source-chip good" title={`${plural(connectedCount, 'account')} signed in on this PC`}><Icon name="check" size={12} strokeWidth={2.4} />{plural(connectedCount, 'account')}</span>}
-                    {signedIn && cams > 0 && <span className="source-chip"><Icon name="camera" size={12} />{plural(cams, 'camera')}</span>}
-                    <span className="source-chip mono">v{p.version}</span>
-                    {p.author && <span className="source-chip plain">by {p.author}</span>}
-                  </div>
-                  {p.status === 'crashed' && <div className="source-detail">{p.error || 'This plugin stopped unexpectedly. Try reinstalling it.'}</div>}
-                  {p.status === 'stopped' && p.error && <div className="source-detail muted">{p.error}</div>}
-                </div>
-                <div className="source-actions">
+              <li key={p.id} className={`plugin-pill ${st.tone}${busy ? ' busy' : ''}`} title={tip}>
+                <BrandMark name={p.name} className="xs" />
+                <span className="plugin-pill-text">
+                  <span className="plugin-pill-name"><span className="plugin-pill-title">{p.name}</span><span className="plugin-pill-ver">v{p.version}</span></span>
+                  <span className="plugin-pill-status"><span className="plugin-pill-dot" aria-hidden="true" />{busy ? 'Removing…' : st.text}</span>
+                </span>
+                <span className="plugin-pill-actions">
                   {signedIn
                     ? <Button className="small" disabled={busy} onClick={() => props.onConnect(p)} title="Already signed in — add another account">+ Add account</Button>
                     : <Button className="small" primary disabled={p.status !== 'running' || busy} onClick={() => props.onConnect(p)}>Sign in</Button>}
-                  <Button className="small danger" disabled={busy} onClick={() => setRemoving(p)}>{busy ? 'Removing…' : 'Uninstall'}</Button>
-                </div>
-              </div>
+                  <button type="button" className="plugin-pill-remove" disabled={busy} onClick={() => setRemoving(p)}
+                    aria-label={`Uninstall ${p.name}`} title={`Uninstall ${p.name}`}><Icon name="trash" size={14} /></button>
+                </span>
+              </li>
             )
           })}
-        </div>}
+        </ul>}
+        {props.plugins.filter(p => p.status === 'crashed' || (p.status === 'stopped' && p.error)).map(p => (
+          <div key={p.id} className={`plugin-strip-note${p.status === 'crashed' ? ' error' : ''}`}>
+            <b>{p.name}:</b> {p.error || 'This plugin stopped unexpectedly. Try reinstalling it.'}
+          </div>
+        ))}
         {error && <div className="field-error" role="alert">{error}</div>}
 
       {removing && <ConfirmDialog title={`Uninstall ${removing.name}?`} confirm="Uninstall"

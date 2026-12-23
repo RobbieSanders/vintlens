@@ -1,5 +1,5 @@
 // Stream URL validation, credential extraction, and FFmpeg connection probing for BYO cameras
-// (RTSP, RTSPS, and HTTP/HLS bridges such as go2rtc, Home Assistant, MediaMTX, and ring-mqtt).
+// (RTSP, RTSPS, and HTTP/HLS bridges such as go2rtc, Home Assistant, and MediaMTX).
 import { SafeError } from './errors'
 import type { Stream, StreamTransport } from './provider'
 import { FfmpegProcess, rtspInput } from '../media/ffmpeg'

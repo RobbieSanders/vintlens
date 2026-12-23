@@ -579,10 +579,6 @@ html:has(body.popup-body), body.popup-body, body.popup-body #root { height: auto
 .source-row.connected .source-detail, .source-row.expiring .source-detail { color: var(--muted); }
 .source-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; }
 .source-actions .btn { min-width: 76px; justify-content: center; }
-.source-row.plugin-row.signed-in { border-left-color: #4fd08a; }
-.source-row.plugin-row.running:not(.signed-in) { border-left-color: var(--accent); }
-.source-row.plugin-row.stopped { border-left-color: #5a6f85; }
-.source-row.plugin-row.crashed { border-left-color: var(--danger); }
 .source-empty { display: flex; align-items: center; gap: 14px; padding: 14px; border-radius: 12px; border: 1px dashed #3a5068; color: var(--muted); }
 .source-empty > span { font-size: 24px; }
 .source-empty .setting-title { font-size: 14px; font-weight: 600; color: var(--white); }
@@ -686,8 +682,6 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
   line-height: 17px; vertical-align: 1px; color: #c9b6ff; background: rgba(170, 140, 255, .12); border: 1px solid rgba(190, 165, 255, .4); }
 .source-form .status.error { color: var(--danger); }
 .source-field .field-error { margin-top: 0; font-weight: 500; }
-.plugin-row { align-items: flex-start; }
-.plugin-row .source-actions { align-self: center; }
 .source-row.stopped { border-left-color: #5a7590; }
 .source-row.crashed { border-left-color: var(--danger); }
 .plugin-version { font-size: 12px; font-weight: 600; color: var(--muted); font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace; }
@@ -743,18 +737,9 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .flow-banner { padding: 10px 13px; border-radius: 11px; font-size: 13.5px; font-weight: 600; color: #c8f7da; background: rgba(60, 190, 120, .12); border: 1px solid rgba(120, 230, 165, .45); animation: source-in .25s ease-out; }
 .field.narrow { max-width: 140px; }
 
-/* Built-in direct methods: a balanced 3-up row of tiles when there's room (sized by the card, not the window —
-   so the Settings pane and the narrower first-run card both get the right layout), stacked rows when narrow. */
-.method-direct { container-type: inline-size; }
-.method-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
-@container (min-width: 600px) {
-  .method-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .method-grid .method-card { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: 'icon . chev' 'text text text'; align-items: start; row-gap: 12px; padding: 16px 16px 17px; }
-  .method-grid .method-icon { grid-area: icon; }
-  .method-grid .method-text { grid-area: text; }
-  .method-grid .method-chev { grid-area: chev; line-height: 1; margin-top: 2px; }
-  .method-grid .method-sub { -webkit-line-clamp: 3; }
-}
+/* Step 1: a balanced 2×2 grid of methods (plugins first, top-left); one column when the pane is narrow. */
+.method-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 760px) { .method-grid { grid-template-columns: 1fr; } }
 .method-card { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 13px; text-align: left; font: inherit; color: var(--white); cursor: pointer;
   background: rgba(20, 36, 53, .72); border: 1px solid var(--panel-edge); transition: border-color .15s, background .15s, transform .15s, box-shadow .15s; }
 .method-card:hover { background: #1f3246; border-color: #5a85a8; transform: translateY(-1px); box-shadow: 0 8px 22px rgba(0, 0, 0, .25); }
@@ -791,88 +776,69 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .installer-or { display: flex; align-items: center; gap: 10px; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #6f879e; }
 .installer-or::before, .installer-or::after { content: ''; flex: 1; height: 1px; background: var(--panel-edge); }
 
-/* Featured #1 option: community connector plugins — a full-width hero above the built-in methods. */
-.method-badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .02em;
-  color: var(--accent-strong); background: rgba(163, 221, 255, .16); border: 1px solid rgba(163, 221, 255, .42); }
-.method-icon.plugin { color: var(--accent-strong); background: linear-gradient(145deg, rgba(163, 221, 255, .32), rgba(74, 166, 216, .14)); border-color: rgba(163, 221, 255, .6); box-shadow: 0 0 14px rgba(120, 206, 255, .2); }
+/* Slot #1: community plugins — a highlighted tile inside the grid (a choice, not a header). */
+.method-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  color: #08131f; background: linear-gradient(180deg, #e8f8ff, #a3ddff); border: 1px solid rgba(255, 255, 255, .6); box-shadow: 0 0 12px rgba(119, 204, 255, .4); }
+.method-icon.plugin { color: var(--accent-strong); background: linear-gradient(145deg, rgba(163, 221, 255, .34), rgba(74, 166, 216, .14)); border-color: rgba(163, 221, 255, .65);
+  box-shadow: 0 0 16px rgba(120, 206, 255, .28), inset 0 1px 0 rgba(216, 243, 255, .25); }
 .method-icon.lg { width: 52px; height: 52px; border-radius: 14px; }
-.method-icon.xl { width: 58px; height: 58px; border-radius: 16px; box-shadow: 0 0 20px rgba(120, 206, 255, .24), inset 0 1px 0 rgba(216, 243, 255, .25); }
-
-/* Option-group eyebrow: separates the page title from "group 1" so the card reads as a choice, not a header. */
-.plugin-group { display: flex; flex-direction: column; gap: 9px; }
-.method-eyebrow { display: inline-flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
-.method-eyebrow > svg { color: var(--accent-strong); filter: drop-shadow(0 0 6px rgba(119, 204, 255, .55)); }
-.method-eyebrow-sep { color: #5f7a93; font-weight: 600; }
-
-.plugin-feature { container-type: inline-size; position: relative; overflow: hidden; border-radius: 16px;
-  border: 1px solid rgba(119, 204, 255, .52);
-  background:
-    radial-gradient(85% 150% at 0% 0%, rgba(119, 204, 255, .32), transparent 60%),
-    radial-gradient(70% 130% at 100% 100%, rgba(64, 156, 224, .22), transparent 62%),
-    linear-gradient(135deg, rgba(32, 64, 96, .97), rgba(18, 38, 60, .95));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 12px 30px rgba(0, 0, 0, .38), 0 0 0 1px rgba(119, 204, 255, .06), 0 0 30px rgba(119, 204, 255, .14);
-  transition: border-color .18s, box-shadow .18s, transform .18s; }
-/* Glowing accent edge on the left — a "featured tile" cue, not a banner. */
-.plugin-hero::before { content: ''; position: absolute; left: 0; top: 16px; bottom: 16px; width: 3px; border-radius: 0 3px 3px 0; pointer-events: none;
-  background: linear-gradient(180deg, var(--accent-strong), var(--accent)); box-shadow: 0 0 12px rgba(119, 204, 255, .6); }
-.plugin-feature:has(.plugin-hero:hover), .plugin-feature:has(.plugin-hero:focus-visible) { border-color: rgba(170, 225, 255, .8);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 14px 34px rgba(0, 0, 0, .42), 0 0 0 1px rgba(119, 204, 255, .1), 0 0 38px rgba(119, 204, 255, .24); }
-.plugin-hero { position: relative; width: 100%; display: flex; align-items: center; gap: 18px; padding: 20px; border: 0; border-radius: 15px; background: transparent;
-  font: inherit; color: var(--white); text-align: left; cursor: pointer; transition: background .18s; }
-.plugin-hero:hover { background: rgba(163, 221, 255, .06); }
-.plugin-hero-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.plugin-tag { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
-  color: #cfe6f7; background: rgba(9, 22, 36, .45); border: 1px solid rgba(140, 200, 240, .24); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
-.plugin-tag.free { color: #b6efd2; background: rgba(40, 110, 80, .2); border-color: rgba(130, 220, 175, .34); }
-.plugin-hero:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-.plugin-feature.has-ready .plugin-hero { border-radius: 15px 15px 0 0; }
-.plugin-hero-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.plugin-hero-meta { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 2px; }
-.plugin-hero-note { font-size: 11.5px; font-weight: 600; color: #8fb3cf; letter-spacing: .01em; }
-.plugin-hero-title { font-size: 17px; font-weight: 680; color: #f0f9ff; letter-spacing: -.005em; line-height: 1.25; }
-.plugin-hero-sub { font-size: 13px; line-height: 1.45; color: #b8d3e8; max-width: 60ch; }
-.plugin-hero-cta { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 20px 0 24px; border-radius: 999px; white-space: nowrap;
-  font-size: 14.5px; font-weight: 750; letter-spacing: .005em; color: #08131f; background: linear-gradient(180deg, #e8f8ff, #a3ddff 55%, #86cdf6);
-  border: 1px solid rgba(255, 255, 255, .65);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, .38), 0 0 24px rgba(119, 204, 255, .45), inset 0 1px 0 rgba(255, 255, 255, .8), inset 0 -1px 0 rgba(30, 90, 140, .25);
-  transition: box-shadow .15s, transform .15s, filter .15s; }
-.plugin-hero-chev { font-size: 20px; font-weight: 700; line-height: 1; margin-top: -2px; transition: transform .15s; }
-.plugin-hero:hover .plugin-hero-cta, .plugin-hero:focus-visible .plugin-hero-cta { transform: translateY(-1px); filter: brightness(1.06);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, .42), 0 0 34px rgba(119, 204, 255, .65), inset 0 1px 0 rgba(255, 255, 255, .85), inset 0 -1px 0 rgba(30, 90, 140, .25); }
-.plugin-hero:hover .plugin-hero-chev, .plugin-hero:focus-visible .plugin-hero-chev { transform: translateX(3px); }
-.plugin-hero:active .plugin-hero-cta { transform: translateY(1px); }
-@container (max-width: 540px) {
-  .plugin-hero { flex-wrap: wrap; align-items: flex-start; gap: 14px; }
-  .plugin-hero-text { flex-basis: calc(100% - 76px); }
-  .plugin-hero-cta { margin-left: 72px; }
-}
-
-/* Installed plugins stay attached to the featured section. */
-.plugin-ready { display: flex; flex-direction: column; gap: 9px; padding: 13px 16px 16px; border-top: 1px solid rgba(140, 212, 255, .18); background: rgba(6, 14, 24, .5); box-shadow: inset 0 1px 0 rgba(0, 0, 0, .25); }
-.plugin-ready-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: #8fc9b0; }
-.plugin-ready-label.installed { color: #a9cbe4; }
-.plugin-ready-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 8px; }
-.plugin-ready .method-card.brand { gap: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(18, 34, 51, .78); border-color: rgba(90, 133, 168, .5); }
-.plugin-ready .method-card.brand:hover { background: #1f3246; border-color: #6a9cc4; }
-.plugin-ready .method-card.brand.connected { border-color: rgba(120, 230, 165, .32); box-shadow: inset 3px 0 0 rgba(95, 214, 145, .7); }
-.plugin-ready .method-card.brand.connected:hover { border-color: rgba(140, 235, 180, .6); }
-.plugin-ready .method-card.brand.connected .method-chev { font-size: 18px; font-weight: 600; color: #9ff0bf; }
-.plugin-ready .method-title { font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plugin-ready .method-sub { font-size: 12px; -webkit-line-clamp: 2; }
-.method-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.method-card.plugin { position: relative; overflow: hidden; border-color: rgba(119, 204, 255, .5);
+  background: radial-gradient(120% 140% at 0% 0%, rgba(119, 204, 255, .22), transparent 60%), linear-gradient(135deg, rgba(30, 60, 90, .95), rgba(19, 38, 58, .92));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 0 22px rgba(119, 204, 255, .08), 0 0 22px rgba(119, 204, 255, .14); }
+.method-card.plugin::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0; pointer-events: none;
+  background: linear-gradient(180deg, var(--accent-strong), var(--accent)); box-shadow: 0 0 10px rgba(119, 204, 255, .6); }
+.method-card.plugin:hover, .method-card.plugin:focus-visible { border-color: rgba(170, 225, 255, .8);
+  background: radial-gradient(120% 140% at 0% 0%, rgba(119, 204, 255, .3), transparent 60%), linear-gradient(135deg, rgba(34, 68, 101, .97), rgba(21, 42, 64, .94));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), inset 0 0 26px rgba(119, 204, 255, .1), 0 10px 26px rgba(0, 0, 0, .32), 0 0 30px rgba(119, 204, 255, .24); }
+.method-card.plugin .method-title { color: #f0f9ff; }
+.method-card.plugin .method-sub { color: #b8d3e8; }
+.method-card.plugin .method-chev { color: var(--accent); }
+.method-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .source-badge.compact { flex: none; gap: 5px; padding: 1px 7px; font-size: 10.5px; letter-spacing: .03em; }
 .source-badge.compact .source-dot { width: 6px; height: 6px; }
 
-/* Labeled divider between featured plugins and the built-in direct methods. */
-.method-divider { display: flex; align-items: center; gap: 12px; margin: 4px 0 -2px; font-size: 11px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: #6f879e; }
-.method-divider::before, .method-divider::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, var(--panel-edge) 30%, var(--panel-edge) 70%, transparent); }
-.method-divider > span { flex: none; white-space: nowrap; }
-/* Built-in direct tiles sit one step quieter than the featured plugin card. */
-.method-direct .method-card { background: rgba(16, 29, 43, .55); border-color: rgba(42, 56, 76, .85); }
-.method-direct .method-icon { background: rgba(163, 221, 255, .06); border-color: #33475d; color: #c3d6e6; }
-.method-direct .method-title { font-size: 14.5px; font-weight: 620; }
-.method-direct .method-card:hover { background: #1b2d40; border-color: #4f7697; }
-.method-direct .method-card:hover .method-icon { color: var(--accent-strong); }
+/* Installed plugins below the grid — quick sign-in / add-account shortcuts. */
+.method-brands { display: flex; flex-direction: column; gap: 9px; padding-top: 4px; }
+.method-brands-label { display: inline-flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: #8fc9b0; }
+.method-brands-label.installed { color: #a9cbe4; }
+.method-brands-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 8px; }
+.method-brands .method-card.brand { gap: 12px; padding: 10px 12px; border-radius: 12px; }
+.method-brands .method-card.brand.connected { border-color: rgba(120, 230, 165, .32); box-shadow: inset 3px 0 0 rgba(95, 214, 145, .7); }
+.method-brands .method-card.brand.connected:hover { border-color: rgba(140, 235, 180, .6); }
+.method-brands .method-card.brand.connected .method-chev { font-size: 18px; font-weight: 600; color: #9ff0bf; }
+.method-brands .method-title { font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.method-brands .method-title-row { flex-wrap: nowrap; }
+.method-brands .method-sub { font-size: 12px; }
+
+/* Settings › Installed plugins: a compact pill strip (the source list above is the main view). */
+.plugin-strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.plugin-pill { --dot: var(--accent); flex: 1 1 300px; max-width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 7px 7px 7px 8px; border-radius: 12px;
+  background: rgba(16, 29, 43, .6); border: 1px solid rgba(42, 56, 76, .95); transition: border-color .15s, background .15s; }
+.plugin-pill:hover { background: rgba(24, 42, 60, .75); border-color: #3e5873; }
+.plugin-pill.connected { --dot: #4fd08a; }
+.plugin-pill.error { --dot: var(--danger); border-color: rgba(255, 180, 168, .35); }
+.plugin-pill.off { --dot: #5a6f85; }
+.plugin-pill.busy { opacity: .6; }
+.brand-mono.xs { width: 26px; height: 26px; border-radius: 8px; font-size: 12.5px; }
+.plugin-pill-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.plugin-pill-name { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.plugin-pill-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 640; color: var(--white); }
+.plugin-pill-ver { flex: none; font-size: 11px; color: #6f879e; font-variant-numeric: tabular-nums; }
+.plugin-pill-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.plugin-pill.connected .plugin-pill-status { color: #9fe8bf; }
+.plugin-pill.error .plugin-pill-status { color: var(--danger); }
+.plugin-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dot); box-shadow: 0 0 6px var(--dot); }
+.plugin-pill.off .plugin-pill-dot { box-shadow: none; }
+.plugin-pill-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+.plugin-pill-actions > .btn { width: auto; white-space: nowrap; }
+.plugin-pill-remove { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #6f879e; cursor: pointer;
+  transition: color .15s, background .15s, border-color .15s; }
+.plugin-pill-remove:hover:not(:disabled) { color: var(--danger); background: rgba(255, 120, 100, .1); border-color: rgba(255, 180, 168, .35); }
+.plugin-pill-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.plugin-pill-remove:disabled { opacity: .45; cursor: default; }
+.plugin-strip-note { margin-top: 8px; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.plugin-strip-note.error { color: var(--danger); }
+.plugin-strip-note b { font-weight: 650; }
 
 /* Drag & drop plugin installer */
 .plugin-drop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 18px 18px; text-align: center; border-radius: 14px;
@@ -1090,8 +1056,8 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .card-actions { display: flex; align-items: center; gap: 10px; }
 .btn.browse-plugins-btn { font-weight: 650; padding: 4px 14px; gap: 6px; }
 @media (prefers-reduced-motion: reduce) {
-  .add-flow, .flow-body, .success-check, .method-card, .scan-pulse.on, .plugin-feature, .plugin-hero, .plugin-hero-cta, .plugin-hero-chev { animation: none; transition: none; }
-  .method-card:hover, .plugin-hero:hover .plugin-hero-chev, .plugin-hero:hover .plugin-hero-cta, .plugin-hero:focus-visible .plugin-hero-cta, .plugin-hero:active .plugin-hero-cta { transform: none; }
+  .add-flow, .flow-body, .success-check, .method-card, .scan-pulse.on, .plugin-pill, .plugin-pill-remove { animation: none; transition: none; }
+  .method-card:hover, .method-card:hover .method-chev, .method-card:focus-visible .method-chev { transform: none; }
 }
 
 /* ---- Multi-source tags (shown only when cameras come from 2+ sources) ---- */

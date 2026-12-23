@@ -128,72 +128,57 @@ export function AddCameraFlow(props: {
 
       <div className="flow-body" key={step.kind === 'plugin' ? `plugin:${step.id}` : step.kind}>
         {step.kind === 'choose' && <>
-          <div className="plugin-group">
-          <div className="method-eyebrow" id="plugin-eyebrow"><Icon name="sparkles" size={11} /> Recommended <span className="method-eyebrow-sep" aria-hidden="true">·</span> Camera brands &amp; systems</div>
-          <section className={`plugin-feature${external.length ? ' has-ready' : ''}`} aria-labelledby="plugin-eyebrow plugin-hero-title">
-            <button type="button" className="plugin-hero" onClick={() => setStep({ kind: 'install-plugin' })} aria-describedby="plugin-hero-sub">
-              <span className="method-icon plugin xl" aria-hidden="true"><Icon name="plug" size={26} /></span>
-              <span className="plugin-hero-text">
-                <span className="plugin-hero-meta">
-                  <span className="method-badge"><Icon name="sparkles" size={11} /> Community plugins</span>
+          <div className="method-grid" role="list" aria-label="Ways to add a camera">
+            <button type="button" role="listitem" className="method-card plugin" onClick={() => setStep({ kind: 'install-plugin' })}>
+              <span className="method-icon plugin" aria-hidden="true"><Icon name="plug" size={21} /></span>
+              <span className="method-text">
+                <span className="method-title-row">
+                  <span className="method-title">Cloud &amp; brand plugins</span>
+                  <span className="method-badge"><Icon name="sparkles" size={11} /> Community</span>
                 </span>
-                <span id="plugin-hero-title" className="plugin-hero-title">Connect a camera brand or security system</span>
-                <span id="plugin-hero-sub" className="plugin-hero-sub">Use a home security system, smart doorbell, or NVR brand? Browse free community plugins and sign in with one click.</span>
-                <span className="plugin-hero-tags" aria-hidden="true">
-                  <span className="plugin-tag">Security systems</span>
-                  <span className="plugin-tag">Smart doorbells</span>
-                  <span className="plugin-tag">NVR consoles</span>
-                  <span className="plugin-tag free"><Icon name="check" size={11} strokeWidth={2.6} /> Free · 1-click install</span>
-                </span>
+                <span className="method-sub">Connect security systems, smart doorbells, or NVR brands with a free plugin</span>
               </span>
-              <span className="plugin-hero-cta" aria-hidden="true">Browse plugins <span className="plugin-hero-chev">›</span></span>
+              <span className="method-chev" aria-hidden="true">›</span>
             </button>
-            {external.length > 0 && <div className="plugin-ready">
-              <div className={`plugin-ready-label${anyConnected ? ' installed' : ''}`}>
-                <Icon name={anyConnected ? 'plug' : 'check'} size={12} strokeWidth={2.4} /> {anyConnected ? 'Installed plugins' : 'Ready to sign in'}
-              </div>
-              <div className="plugin-ready-grid" role="list" aria-label="Installed plugins">
-                {external.map(p => {
-                  const accounts = accountsFor(p.id)
-                  const cams = app.allCameras.filter(c => c.providerId === p.id).length
-                  const sub = accounts > 0
-                    ? `${plural(accounts, 'account')} connected · Add another`
-                    : p.setupSchema.length ? 'Sign in to connect your cameras' : 'Connect your cameras'
-                  const tip = accounts > 0
-                    ? `${p.name}: ${plural(accounts, 'account')}${cams ? ` · ${plural(cams, 'camera')}` : ''} connected — click to add another account`
-                    : `Sign in to ${p.name}`
-                  return (
-                    <button key={p.id} type="button" role="listitem" className={`method-card brand${accounts > 0 ? ' connected' : ''}`} title={tip} onClick={() => setStep({ kind: 'plugin', id: p.id })}>
-                      <BrandMark name={p.name} className="row" />
-                      <span className="method-text">
-                        <span className="method-title-row">
-                          <span className="method-title">{p.name}</span>
-                          {accounts > 0 && <span className="source-badge connected compact"><span className="source-dot" aria-hidden="true" />Connected</span>}
-                        </span>
-                        <span className="method-sub">{sub}</span>
-                      </span>
-                      <span className="method-chev" aria-hidden="true">{accounts > 0 ? '+' : '›'}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>}
-          </section>
+            {METHODS.map(m => (
+              <button key={m.kind} type="button" role="listitem" className="method-card" onClick={() => setStep({ kind: m.kind })}>
+                <span className="method-icon" aria-hidden="true"><Icon name={m.icon} size={21} /></span>
+                <span className="method-text"><span className="method-title">{m.title}</span><span className="method-sub">{m.sub}</span></span>
+                <span className="method-chev" aria-hidden="true">›</span>
+              </button>
+            ))}
           </div>
 
-          <div className="method-divider" role="separator" aria-label="Or connect directly on your network"><span>Or connect directly on your network</span></div>
-
-          <div className="method-direct">
-            <div className="method-grid" role="list" aria-label="Direct connection methods">
-              {METHODS.map(m => (
-                <button key={m.kind} type="button" role="listitem" className="method-card" onClick={() => setStep({ kind: m.kind })}>
-                  <span className="method-icon" aria-hidden="true"><Icon name={m.icon} size={21} /></span>
-                  <span className="method-text"><span className="method-title">{m.title}</span><span className="method-sub">{m.sub}</span></span>
-                  <span className="method-chev" aria-hidden="true">›</span>
-                </button>
-              ))}
+          {external.length > 0 && <section className="method-brands" aria-labelledby="method-brands-label">
+            <div id="method-brands-label" className={`method-brands-label${anyConnected ? ' installed' : ''}`}>
+              <Icon name={anyConnected ? 'plug' : 'check'} size={12} strokeWidth={2.4} /> {anyConnected ? 'Installed plugins' : 'Ready to sign in'}
             </div>
-          </div>
+            <div className="method-brands-grid" role="list">
+              {external.map(p => {
+                const accounts = accountsFor(p.id)
+                const cams = app.allCameras.filter(c => c.providerId === p.id).length
+                const sub = accounts > 0
+                  ? `${plural(accounts, 'account')} connected · Add another`
+                  : p.setupSchema.length ? 'Sign in to connect your cameras' : 'Connect your cameras'
+                const tip = accounts > 0
+                  ? `${p.name}: ${plural(accounts, 'account')}${cams ? ` · ${plural(cams, 'camera')}` : ''} connected — click to add another account`
+                  : `Sign in to ${p.name}`
+                return (
+                  <button key={p.id} type="button" role="listitem" className={`method-card brand${accounts > 0 ? ' connected' : ''}`} title={tip} onClick={() => setStep({ kind: 'plugin', id: p.id })}>
+                    <BrandMark name={p.name} className="row" />
+                    <span className="method-text">
+                      <span className="method-title-row">
+                        <span className="method-title">{p.name}</span>
+                        {accounts > 0 && <span className="source-badge connected compact"><span className="source-dot" aria-hidden="true" />Connected</span>}
+                      </span>
+                      <span className="method-sub">{sub}</span>
+                    </span>
+                    <span className="method-chev" aria-hidden="true">{accounts > 0 ? '+' : '›'}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </section>}
         </>}
         {step.kind === 'install-plugin' && <PluginInstaller installed={props.plugins} onPlugins={props.onPlugins} onReady={ready} autoFocus />}
         {step.kind === 'onvif' && <OnvifForm onConnected={connected} />}

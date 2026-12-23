@@ -1,7 +1,6 @@
 // Built-in Stream Bridge CameraProvider (Phase 6):
-// One-click discovery and connection for go2rtc, Frigate NVR, and Home Assistant.
-// Unlocks dozens of camera ecosystems (Ring via ring-mqtt, Wyze via wyze-bridge,
-// UniFi Protect, Nest, Eufy, Tapo, Reolink, etc.) with encrypted token storage.
+// One-click discovery and connection for go2rtc, Frigate NVR, and Home Assistant
+// with encrypted local credential/token storage.
 import { randomBytes } from 'node:crypto'
 import { SafeError } from '../core/errors'
 import {
