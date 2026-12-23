@@ -737,9 +737,17 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .flow-banner { padding: 10px 13px; border-radius: 11px; font-size: 13.5px; font-weight: 600; color: #c8f7da; background: rgba(60, 190, 120, .12); border: 1px solid rgba(120, 230, 165, .45); animation: source-in .25s ease-out; }
 .field.narrow { max-width: 140px; }
 
-/* Step 1: a balanced 2×2 grid of methods (plugins first, top-left); one column when the pane is narrow. */
-.method-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 760px) { .method-grid { grid-template-columns: 1fr; } }
+/* Step 1: plugins card on top, then a divider and the 3 direct methods in a row (1 column under 600px). */
+.method-direct { container-type: inline-size; }
+.method-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@container (min-width: 600px) { .method-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.method-direct .method-card { background: rgba(18, 32, 47, .6); border-color: rgba(42, 56, 76, .9); }
+.method-direct .method-card:hover { background: #1c2e41; border-color: #4f7697; }
+.method-direct .method-icon { background: rgba(163, 221, 255, .06); border-color: #34495f; }
+.method-divider { display: flex; align-items: center; gap: 12px; margin: 4px 0 -2px; font-size: 11px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: #6f879e; white-space: nowrap; }
+.method-divider::before, .method-divider::after { content: ''; flex: 1; height: 1px; }
+.method-divider::before { background: linear-gradient(90deg, transparent, var(--panel-edge)); }
+.method-divider::after { background: linear-gradient(90deg, var(--panel-edge), transparent); }
 .method-card { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 13px; text-align: left; font: inherit; color: var(--white); cursor: pointer;
   background: rgba(20, 36, 53, .72); border: 1px solid var(--panel-edge); transition: border-color .15s, background .15s, transform .15s, box-shadow .15s; }
 .method-card:hover { background: #1f3246; border-color: #5a85a8; transform: translateY(-1px); box-shadow: 0 8px 22px rgba(0, 0, 0, .25); }
@@ -793,6 +801,16 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .method-card.plugin .method-title { color: #f0f9ff; }
 .method-card.plugin .method-sub { color: #b8d3e8; }
 .method-card.plugin .method-chev { color: var(--accent); }
+/* Top plugins hero: same highlighted tile, own row, with a solid CTA pill on the right. */
+.method-card.plugin-hero { gap: 16px; padding: 16px 16px 16px 18px; border-color: rgba(119, 204, 255, .56); }
+.method-card.plugin-hero:hover, .method-card.plugin-hero:focus-visible { transform: translateY(-2px); }
+.method-card.plugin-hero:active { transform: none; }
+.method-card.plugin-hero .method-sub { -webkit-line-clamp: 1; }
+.plugin-hero-cta { flex: none; display: inline-flex; align-items: center; min-height: 44px; padding: 0 22px; border-radius: 999px; font-size: 14px; font-weight: 700; color: #08131f; white-space: nowrap;
+  background: linear-gradient(180deg, #d8f3ff, #8fd4ff); border: 1px solid rgba(255, 255, 255, .55);
+  box-shadow: 0 0 16px rgba(119, 204, 255, .35), inset 0 1px 0 rgba(255, 255, 255, .5); transition: box-shadow .15s, filter .15s; }
+.method-card.plugin-hero:hover .plugin-hero-cta, .method-card.plugin-hero:focus-visible .plugin-hero-cta { filter: brightness(1.06); box-shadow: 0 0 22px rgba(119, 204, 255, .5), inset 0 1px 0 rgba(255, 255, 255, .55); }
+@media (max-width: 560px) { .plugin-hero-cta { padding: 0 14px; font-size: 13px; } .method-card.plugin-hero .method-sub { -webkit-line-clamp: 2; } }
 .method-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .source-badge.compact { flex: none; gap: 5px; padding: 1px 7px; font-size: 10.5px; letter-spacing: .03em; }
 .source-badge.compact .source-dot { width: 6px; height: 6px; }
@@ -801,14 +819,18 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .method-brands { display: flex; flex-direction: column; gap: 9px; padding-top: 4px; }
 .method-brands-label { display: inline-flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: #8fc9b0; }
 .method-brands-label.installed { color: #a9cbe4; }
-.method-brands-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 8px; }
-.method-brands .method-card.brand { gap: 12px; padding: 10px 12px; border-radius: 12px; }
+.method-brands-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 8px; }
+.method-brands .method-card.brand { gap: 12px; padding: 10px 10px 10px 12px; border-radius: 12px; }
 .method-brands .method-card.brand.connected { border-color: rgba(120, 230, 165, .32); box-shadow: inset 3px 0 0 rgba(95, 214, 145, .7); }
 .method-brands .method-card.brand.connected:hover { border-color: rgba(140, 235, 180, .6); }
-.method-brands .method-card.brand.connected .method-chev { font-size: 18px; font-weight: 600; color: #9ff0bf; }
 .method-brands .method-title { font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .method-brands .method-title-row { flex-wrap: nowrap; }
-.method-brands .method-sub { font-size: 12px; }
+.method-brands .method-sub { font-size: 12px; white-space: nowrap; display: block; }
+.brand-cta { flex: none; display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12.5px; font-weight: 650; white-space: nowrap;
+  color: var(--accent-strong); background: rgba(163, 221, 255, .1); border: 1px solid rgba(163, 221, 255, .42); transition: background .15s, border-color .15s, color .15s, box-shadow .15s; }
+.method-card.brand:hover .brand-cta, .method-card.brand:focus-visible .brand-cta { color: #fff; background: rgba(163, 221, 255, .2); border-color: rgba(190, 232, 255, .75); box-shadow: 0 0 12px rgba(119, 204, 255, .25); }
+.brand-cta.connected { color: #b4f5cf; background: rgba(95, 214, 145, .1); border-color: rgba(120, 230, 165, .45); }
+.method-card.brand:hover .brand-cta.connected, .method-card.brand:focus-visible .brand-cta.connected { color: #e6fff0; background: rgba(95, 214, 145, .2); border-color: rgba(150, 240, 190, .8); box-shadow: 0 0 12px rgba(95, 214, 145, .25); }
 
 /* Settings › Installed plugins: a compact pill strip (the source list above is the main view). */
 .plugin-strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -831,6 +853,8 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .plugin-pill.off .plugin-pill-dot { box-shadow: none; }
 .plugin-pill-actions { flex: none; display: flex; align-items: center; gap: 4px; }
 .plugin-pill-actions > .btn { width: auto; white-space: nowrap; }
+.plugin-pill.connected .plugin-pill-actions > .btn:not(.primary) { color: #b4f5cf; font-weight: 650; background: rgba(95, 214, 145, .08); border-color: rgba(120, 230, 165, .42); }
+.plugin-pill.connected .plugin-pill-actions > .btn:not(.primary):hover:not(:disabled) { color: #e6fff0; background: rgba(95, 214, 145, .16); border-color: rgba(150, 240, 190, .75); }
 .plugin-pill-remove { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #6f879e; cursor: pointer;
   transition: color .15s, background .15s, border-color .15s; }
 .plugin-pill-remove:hover:not(:disabled) { color: var(--danger); background: rgba(255, 120, 100, .1); border-color: rgba(255, 180, 168, .35); }
@@ -1057,7 +1081,8 @@ button.source-option:focus-visible { outline: 2px solid var(--accent); outline-o
 .btn.browse-plugins-btn { font-weight: 650; padding: 4px 14px; gap: 6px; }
 @media (prefers-reduced-motion: reduce) {
   .add-flow, .flow-body, .success-check, .method-card, .scan-pulse.on, .plugin-pill, .plugin-pill-remove { animation: none; transition: none; }
-  .method-card:hover, .method-card:hover .method-chev, .method-card:focus-visible .method-chev { transform: none; }
+  .method-card:hover, .method-card:hover .method-chev, .method-card:focus-visible .method-chev,
+  .method-card.plugin-hero:hover, .method-card.plugin-hero:focus-visible { transform: none; }
 }
 
 /* ---- Multi-source tags (shown only when cameras come from 2+ sources) ---- */
