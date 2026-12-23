@@ -110,41 +110,48 @@ export function Single(props: Props): React.JSX.Element {
   // Recorder health polling (pollShift equivalent).
   useEffect(() => {
     if (!dvrEnabled) return
+    let polling = false
     const timer = window.setInterval(async () => {
-      const id = recorderId.current
-      if (!id) { if (performance.now() - startedAt.current > 35000) leaveDvr('DVR startup timed out'); return }
-      let next: DvrStatus
-      try { next = await api.dvrStatus(id) } catch (e) { if (message(e).includes('PIN')) return; leaveDvr('Recorder stopped'); return }
-      if (recorderId.current !== id) return
-      setStatus(next)
-      const now = performance.now(), v = video.current
-      const playerWindow = v && v.seekable.length ? (v.seekable.end(0) - v.seekable.start(0)) * 1000 : 0
-      if (!next.healthy || now - reportAt.current >= 5000) {
-        reportAt.current = now
-        void api.putDiagnostic('shiftBuffer', `${next.report} · Player window: ${playbackClock(playerWindow)} · ${next.healthy ? 'Active' : 'Stopped'}`)
+      if (polling) return
+      polling = true
+      try {
+        const id = recorderId.current
+        if (!id) { if (performance.now() - startedAt.current > 35000) leaveDvr('DVR startup timed out'); return }
+        let next: DvrStatus
+        try { next = await api.dvrStatus(id) } catch (e) { if (recorderId.current !== id || message(e).includes('PIN')) return; leaveDvr('Recorder stopped'); return }
+        if (recorderId.current !== id) return
+        setStatus(next)
+        const now = performance.now(), v = video.current
+        const playerWindow = v && v.seekable.length ? (v.seekable.end(v.seekable.length - 1) - v.seekable.start(0)) * 1000 : 0
+        if (!next.healthy || now - reportAt.current >= 5000) {
+          reportAt.current = now
+          void api.putDiagnostic('shiftBuffer', `${next.report} · Player window: ${playbackClock(playerWindow)} · ${next.healthy ? 'Active' : 'Stopped'}`)
+        }
+        if (!next.healthy) { leaveDvr(next.failure); return }
+        if (!detach.current && next.ready && v) {
+          setPlayerOpen(true)
+          detach.current = attachHls(v, next.playlistUrl, {
+            live: true, liveSyncSeconds: LIVE_SYNC_S,
+            onError: details => leaveDvr(`DVR playback failed (${details})`),
+            onFirstFrame: () => {
+              setFirstFrame(true)
+              void api.putDiagnostic('shiftTiming', `Continuous DVR first frame: ${Math.round(performance.now() - startedAt.current)} ms`)
+              setLabel('DVR playback · Muted')
+            }
+          })
+        }
+        if (!firstFrameRef.current && now - startedAt.current > 35000) { leaveDvr('DVR startup timed out'); return }
+        if (v && detach.current) {
+          const buffering = v.readyState < 3 && !v.paused
+          if (buffering && bufferingSince.current === 0) bufferingSince.current = now
+          else if (!buffering) bufferingSince.current = 0
+          if (bufferingSince.current > 0 && now - bufferingSince.current > 25000) { leaveDvr('DVR playback stalled'); return }
+          if (v.ended) { leaveDvr('DVR stream ended'); return }
+        }
+        setTick(t => t + 1)
+      } finally {
+        polling = false
       }
-      if (!next.healthy) { leaveDvr(next.failure); return }
-      if (!detach.current && next.ready && v) {
-        setPlayerOpen(true)
-        detach.current = attachHls(v, next.playlistUrl, {
-          live: true, liveSyncSeconds: LIVE_SYNC_S,
-          onError: details => leaveDvr(`DVR playback failed (${details})`),
-          onFirstFrame: () => {
-            setFirstFrame(true)
-            void api.putDiagnostic('shiftTiming', `Continuous DVR first frame: ${Math.round(performance.now() - startedAt.current)} ms`)
-            setLabel('DVR playback · Muted')
-          }
-        })
-      }
-      if (!firstFrameRef.current && now - startedAt.current > 35000) { leaveDvr('DVR startup timed out'); return }
-      if (v && detach.current) {
-        const buffering = v.readyState < 3 && !v.paused
-        if (buffering && bufferingSince.current === 0) bufferingSince.current = now
-        else if (!buffering) bufferingSince.current = 0
-        if (bufferingSince.current > 0 && now - bufferingSince.current > 25000) { leaveDvr('DVR playback stalled'); return }
-        if (v.ended) { leaveDvr('DVR stream ended'); return }
-      }
-      setTick(t => t + 1)
     }, 1000)
     return () => window.clearInterval(timer)
   }, [dvrEnabled, leaveDvr])
@@ -209,15 +216,20 @@ export function Single(props: Props): React.JSX.Element {
     // SD: the dashboard's quality. An HD camera page starts on it and upgrades (LiveVideo).
     if (next && next.key !== camera.key) void api.prewarm(next.key, false, app.transcode)
   }
+  const prewarmRef = useRef(prewarm)
+  prewarmRef.current = prewarm
   // The previous and next cameras stay warm while this one is open, so Prev/Next (mouse or
   // keyboard) switches almost instantly. Starts after this camera has had time to connect.
   useEffect(() => {
     if (notificationOnly || dvrEnabled || !app.windowVisible) return
-    const warm = (): void => { if (document.visibilityState === 'visible') { prewarm(1); prewarm(-1) } }
+    const warm = (): void => { if (document.visibilityState === 'visible') { prewarmRef.current(1); prewarmRef.current(-1) } }
     const first = window.setTimeout(warm, 2000)
     const timer = window.setInterval(warm, 8000)
     return () => { window.clearTimeout(first); window.clearInterval(timer) }
-  }, [camera.key, dvrEnabled, notificationOnly, app.windowVisible]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [camera.key, dvrEnabled, notificationOnly, app.windowVisible, app.transcode])
+
+  // Sync fullscreen state if the OS exits fullscreen externally (e.g. Win+Down / Alt+Tab).
+  useEffect(() => api.on('window:fullscreen', on => { if (!on) setFullscreen(false) }), [])
 
   // ---- Full screen with auto-hiding controls ----
   // Hide the global command bar before paint; always release it when leaving this camera.
@@ -282,34 +294,36 @@ export function Single(props: Props): React.JSX.Element {
     app.go({ name: 'single', camera, hd: liveHd, audio: !props.audio, dvr: false, returnTo: props.returnTo, fullscreen })
   }
 
-  useEffect(() => {
-    const key = (e: KeyboardEvent): void => {
-      if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
-      if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
-      if (e.key === 'Escape' || e.key === 'BrowserBack') { if (fullscreen) setFullscreen(false); else app.leaveSingle(props.returnTo); return }
-      if (e.key === 'F11') { e.preventDefault(); setFullscreen(v => !v); return }
-      if (e.ctrlKey || e.altKey || e.metaKey) return
-      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); setFullscreen(v => !v); return }
-      if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
-      if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
-      if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
-      if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
-      if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleAudio(); return }
-      if ((e.key === 'h' || e.key === 'H') && canSwitchQuality) { e.preventDefault(); toggleQuality(); return }
-      if ((e.key === 'd' || e.key === 'D') && !notificationOnly && dvrSupported) { e.preventDefault(); toggleDvr(); return }
-      if ((e.key === 'p' || e.key === 'P') && !notificationOnly) { e.preventDefault(); popout(); return }
-      if (!dvrEnabled) {
-        if (e.key === 'ArrowLeft' && !notificationOnly) { e.preventDefault(); step(-1) }
-        else if (e.key === 'ArrowRight' && !notificationOnly) { e.preventDefault(); step(1) }
-        return
-      }
-      if (e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); togglePause() }
-      else if (e.key === 'MediaRewind' || e.key === 'j' || (e.key === 'ArrowLeft' && !(e.target instanceof HTMLInputElement))) { e.preventDefault(); moveBehind(e.shiftKey || e.key === 'MediaRewind' ? 30000 : 10000) }
-      else if (e.key === 'MediaFastForward' || e.key === 'l' || (e.key === 'ArrowRight' && !(e.target instanceof HTMLInputElement))) { e.preventDefault(); moveBehind(e.shiftKey || e.key === 'MediaFastForward' ? -30000 : -10000) }
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  keyHandlerRef.current = (e: KeyboardEvent): void => {
+    if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
+    if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
+    if (e.key === 'Escape' || e.key === 'BrowserBack') { if (fullscreen) setFullscreen(false); else app.leaveSingle(props.returnTo); return }
+    if (e.key === 'F11') { e.preventDefault(); setFullscreen(v => !v); return }
+    if (e.ctrlKey || e.altKey || e.metaKey) return
+    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); setFullscreen(v => !v); return }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
+    if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
+    if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
+    if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
+    if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleAudio(); return }
+    if ((e.key === 'h' || e.key === 'H') && canSwitchQuality) { e.preventDefault(); toggleQuality(); return }
+    if ((e.key === 'd' || e.key === 'D') && !notificationOnly && dvrSupported) { e.preventDefault(); toggleDvr(); return }
+    if ((e.key === 'p' || e.key === 'P') && !notificationOnly) { e.preventDefault(); popout(); return }
+    if (!dvrEnabled) {
+      if (e.key === 'ArrowLeft' && !notificationOnly) { e.preventDefault(); step(-1) }
+      else if (e.key === 'ArrowRight' && !notificationOnly) { e.preventDefault(); step(1) }
+      return
     }
+    if (e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); togglePause() }
+    else if (e.key === 'MediaRewind' || e.key === 'j' || (e.key === 'ArrowLeft' && !(e.target instanceof HTMLInputElement))) { e.preventDefault(); moveBehind(e.shiftKey || e.key === 'MediaRewind' ? 30000 : 10000) }
+    else if (e.key === 'MediaFastForward' || e.key === 'l' || (e.key === 'ArrowRight' && !(e.target instanceof HTMLInputElement))) { e.preventDefault(); moveBehind(e.shiftKey || e.key === 'MediaFastForward' ? -30000 : -10000) }
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => keyHandlerRef.current(e)
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  })
+  }, [])
 
   const dvrLabel = dvrEnabled ? (ready ? 'DVR: On' : 'DVR: Starting') : dvrFailure ? 'DVR: Retry' : 'DVR: Off'
   const toggleDvr = (): void => {

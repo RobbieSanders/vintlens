@@ -36,6 +36,7 @@ interface AppLockData {
 export class AppLockVault {
   private readonly storage = new Mutex()
   private cache: AppLockData | null | undefined = undefined
+  private clearGen = 0
 
   constructor(private readonly file: string, private readonly box: SecretBox, private readonly now: () => number = Date.now) {}
 
@@ -80,6 +81,7 @@ export class AppLockVault {
   }
 
   clear(): void {
+    this.clearGen++
     this.cache = null
     try { rmSync(this.file, { force: true }) } catch { /* ignore */ }
     try { rmSync(this.file + '.tmp', { force: true }) } catch { /* ignore */ }
@@ -103,6 +105,7 @@ export class AppLockVault {
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Choose a six-digit PIN.')
     const salt = randomBytes(24)
     const id = randomBytes(24)
+    const gen = this.clearGen
     const verifier = await AppLockVault.hash(pin, salt)
     try {
       const now = this.now()
@@ -116,7 +119,7 @@ export class AppLockVault {
         verifiedAt: now,
         manualLock: false
       }
-      await this.storage.run(() => { this.write(data) })
+      await this.storage.run(() => { if (gen !== this.clearGen) return; this.write(data) })
       return now + SecurityPolicy.SESSION_MS
     } finally {
       verifier.fill(0)
@@ -158,11 +161,13 @@ export class AppLockVault {
 
   async changePin(oldPin: string, newPin: string): Promise<number> {
     if (!/^[0-9]{6}$/.test(newPin)) throw new SafeError('Choose a six-digit PIN.')
+    const gen = this.clearGen
     const until = await this.checkPin(oldPin)
     const salt = randomBytes(24)
     const verifier = await AppLockVault.hash(newPin, salt)
     try {
       await this.storage.run(() => {
+        if (gen !== this.clearGen) throw new SafeError('Vault cleared.')
         const data = this.current()
         data.salt = salt.toString('base64')
         data.pin = verifier.toString('base64')
@@ -214,13 +219,14 @@ export class AppLockVault {
 
   revokeAccess(): void {
     if (!this.exists()) return
+    const gen = this.clearGen
     try {
       const d = this.current()
       d.verifiedAt = 0
       d.manualLock = true
       this.cache = { ...d }
       void this.storage.run(() => {
-        if (!this.exists()) return
+        if (gen !== this.clearGen || !this.exists()) return
         try {
           const latest = this.readFromDisk()
           latest.verifiedAt = 0
@@ -274,6 +280,7 @@ function cloneSource(record: SourceRecord): SourceRecord {
 export class SourceVault {
   private readonly storage = new Mutex()
   private cache: SourceRecord[] | null = null
+  private clearGen = 0
 
   constructor(private readonly file: string, private readonly box: SecretBox, private readonly now: () => number = Date.now) {}
 
@@ -336,7 +343,9 @@ export class SourceVault {
   }
 
   upsert(record: SourceRecord): Promise<SourceRecord> {
+    const gen = this.clearGen
     return this.storage.run(() => {
+      if (gen !== this.clearGen) throw new SafeError('Vault cleared.')
       const all = this.exists() ? this.readAllFromDisk() : []
       const now = this.now()
       const next = cloneSource({
@@ -353,7 +362,9 @@ export class SourceVault {
   }
 
   update(instanceId: string, mutator: (record: SourceRecord) => SourceRecord | void): Promise<SourceRecord | null> {
+    const gen = this.clearGen
     return this.storage.run(() => {
+      if (gen !== this.clearGen) return null
       const all = this.exists() ? this.readAllFromDisk() : []
       const idx = all.findIndex(s => s.instanceId === instanceId)
       if (idx < 0) return null
@@ -369,7 +380,9 @@ export class SourceVault {
   }
 
   remove(instanceId: string): Promise<boolean> {
+    const gen = this.clearGen
     return this.storage.run(() => {
+      if (gen !== this.clearGen) return false
       if (!this.exists()) {
         this.cache = []
         return false
@@ -384,12 +397,14 @@ export class SourceVault {
   }
 
   clearSync(): void {
+    this.clearGen++
     this.cache = []
     try { rmSync(this.file, { force: true }) } catch { /* ignore */ }
     try { rmSync(this.file + '.tmp', { force: true }) } catch { /* ignore */ }
   }
 
   clear(): Promise<void> {
+    this.clearGen++
     return this.storage.run(() => { this.clearSync() })
   }
 
@@ -415,6 +430,60 @@ export class SourceVault {
         if (!updated) throw new SafeError('Camera source not found.')
       }
     }
+  }
+}
+
+// ---- 4. WebhookSecretVault (DPAPI-encrypted webhook URL & secret header storage) ----
+
+export interface WebhookSecrets {
+  url: string
+  secret: string
+}
+
+export class WebhookSecretVault {
+  private cache: WebhookSecrets | null = null
+
+  constructor(private readonly file: string, private readonly box: SecretBox) {}
+
+  get(): WebhookSecrets {
+    if (this.cache) return { ...this.cache }
+    if (!existsSync(this.file) || !this.box.available()) return { url: '', secret: '' }
+    try {
+      const parsed = JSON.parse(this.box.decrypt(readFileSync(this.file))) as Partial<WebhookSecrets>
+      this.cache = {
+        url: typeof parsed?.url === 'string' ? parsed.url : '',
+        secret: typeof parsed?.secret === 'string' ? parsed.secret : ''
+      }
+      return { ...this.cache }
+    } catch {
+      return { url: '', secret: '' }
+    }
+  }
+
+  set(patch: Partial<WebhookSecrets>): void {
+    const next: WebhookSecrets = {
+      url: patch.url !== undefined ? patch.url : this.get().url,
+      secret: patch.secret !== undefined ? patch.secret : this.get().secret
+    }
+    this.cache = { ...next }
+    if (!next.url && !next.secret) {
+      this.clear()
+      return
+    }
+    if (!this.box.available()) return
+    mkdirSync(dirname(this.file), { recursive: true })
+    const temp = `${this.file}.${randomUUID().slice(0, 8)}.tmp`
+    try {
+      writeFileSync(temp, this.box.encrypt(JSON.stringify(next)))
+      renameSync(temp, this.file)
+    } catch {
+      try { rmSync(temp, { force: true }) } catch { /* ignore */ }
+    }
+  }
+
+  clear(): void {
+    this.cache = { url: '', secret: '' }
+    try { rmSync(this.file, { force: true }) } catch { /* ignore */ }
   }
 }
 

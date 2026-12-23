@@ -8,7 +8,12 @@ import { createRequire } from 'node:module'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = resolve(__dirname, '..')
-const esbuild = createRequire(join(root, 'package.json'))('esbuild')
+let esbuild
+try {
+  esbuild = createRequire(join(root, 'package.json'))('esbuild')
+} catch {
+  esbuild = createRequire(resolve(root, '..', '..', 'desktop', 'package.json'))('esbuild')
+}
 const stage = mkdtempSync(join(tmpdir(), 'vivint-plugin-test-'))
 const outFile = join(stage, 'vivint.test.cjs')
 

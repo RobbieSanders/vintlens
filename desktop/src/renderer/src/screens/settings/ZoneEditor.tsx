@@ -51,6 +51,8 @@ const MIDPOINT_MIN_EDGE_PX = 34
 const DEL_OFFSET_PX = 24
 const isTyping = (t: EventTarget | null): boolean =>
   t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+const isInteractive = (t: EventTarget | null): boolean =>
+  t instanceof HTMLElement && t.closest('button, a, [role="button"], [role="radio"], [role="checkbox"], summary') !== null
 
 const clonePoly = (poly: ZonePolygon): ZonePolygon => poly.map(p => ({ x: p.x, y: p.y }))
 const cloneShapes = (shapes: ZonePolygon[]): ZonePolygon[] => shapes.map(clonePoly)
@@ -62,14 +64,28 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     return { mode: parsed.mode, shapes: zoneShapes(parsed) }
   })
   const [mode, setModeState] = useState<Mode>(initial.mode)
-  const [shapes, setShapes] = useState<ZonePolygon[]>(initial.shapes)
+  const [shapes, setShapesState] = useState<ZonePolygon[]>(initial.shapes)
   const [history, setHistory] = useState<Snapshot[]>([])
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
   const [frame, setFrame] = useState<{ width: number; height: number; pixels: Uint8Array } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState<ZonePolygon | null>(null)
+  const [draft, setDraftState] = useState<ZonePolygon | null>(null)
   const [activeVertex, setActiveVertex] = useState<{ index: number; vertex: number } | null>(null)
+  const modeRef = useRef<Mode>(initial.mode)
+  const shapesRef = useRef<ZonePolygon[]>(initial.shapes)
+  const draftRef = useRef<ZonePolygon | null>(null)
+  const spaceHeldRef = useRef(false)
+  const setModeLive = (next: Mode): void => { modeRef.current = next; setModeState(next) }
+  const setShapes = (next: ZonePolygon[] | ((prev: ZonePolygon[]) => ZonePolygon[])): void => {
+    const resolved = typeof next === 'function' ? next(shapesRef.current) : next
+    shapesRef.current = resolved
+    setShapesState(resolved)
+  }
+  const setDraft = (next: ZonePolygon | null): void => {
+    draftRef.current = next
+    setDraftState(next)
+  }
   const bgCanvas = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -143,19 +159,20 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     const prev = history[history.length - 1]
     if (!prev) return
     setHistory(history.slice(0, -1))
-    setModeState(prev.mode)
+    setModeLive(prev.mode)
     setShapes(prev.shapes)
     setSelectedIndex(i => (i !== null && i < prev.shapes.length ? i : null))
   }
 
   const removeShape = (index: number): void => {
-    pushHistory({ mode, shapes })
-    setShapes(shapes.filter((_, j) => j !== index))
+    const cur = shapesRef.current
+    pushHistory({ mode: modeRef.current, shapes: cur })
+    setShapes(cur.filter((_, j) => j !== index))
     setSelectedIndex(null)
   }
   const removeSelectedRef = useRef<() => void>(() => undefined)
   removeSelectedRef.current = () => {
-    if (selectedIndex !== null && mode !== 'full' && shapes[selectedIndex] && !dragRef.current) removeShape(selectedIndex)
+    if (selectedIndex !== null && modeRef.current !== 'full' && shapesRef.current[selectedIndex] && !dragRef.current) removeShape(selectedIndex)
   }
 
   // Keyboard: + / = zoom in, - zoom out, 0 reset, hold Space to pan, Delete removes the selected area.
@@ -165,15 +182,22 @@ export function ZoneEditor(props: Props): React.JSX.Element {
       if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); zoomIn() }
       else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); zoomOut() }
       else if (ev.key === '0') { ev.preventDefault(); resetZoom() }
-      else if (ev.key === ' ' && viewRef.current.zoom > MIN_ZOOM) { ev.preventDefault(); setSpaceHeld(true) }
+      else if (ev.key === ' ' && viewRef.current.zoom > MIN_ZOOM && !isInteractive(ev.target)) {
+        ev.preventDefault()
+        spaceHeldRef.current = true
+        setSpaceHeld(true)
+      }
       else if (ev.key === 'Delete' || ev.key === 'Backspace') { removeSelectedRef.current() }
     }
     const up = (ev: KeyboardEvent): void => {
       if (ev.key !== ' ') return
-      if (viewRef.current.zoom > MIN_ZOOM && !isTyping(ev.target)) ev.preventDefault()
-      setSpaceHeld(false)
+      if (spaceHeldRef.current) {
+        ev.preventDefault()
+        spaceHeldRef.current = false
+        setSpaceHeld(false)
+      }
     }
-    const blur = (): void => setSpaceHeld(false)
+    const blur = (): void => { spaceHeldRef.current = false; setSpaceHeld(false) }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     window.addEventListener('blur', blur)
@@ -241,7 +265,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   }
 
   const wantsPan = (e: PointerEvent): boolean =>
-    viewRef.current.zoom > MIN_ZOOM && (e.button === 1 || e.button === 2 || (e.button === 0 && spaceHeld))
+    viewRef.current.zoom > MIN_ZOOM && (e.button === 1 || e.button === 2 || (e.button === 0 && spaceHeldRef.current))
 
   const capture = (el: Element | null | undefined, pointerId: number): void => {
     try { el?.setPointerCapture(pointerId) } catch { /* ignore */ }
@@ -276,44 +300,48 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     // Let pan gestures bubble up to the stage instead of grabbing the shape.
     if (e.button !== 0 || wantsPan(e)) return
     e.stopPropagation()
-    const poly = shapes[index]
+    const cur = shapesRef.current
+    const poly = cur[index]
     if (!poly) return
-    beginEdit(e, 'move', index, -1, poly, shapes, false, stageRef.current)
+    beginEdit(e, 'move', index, -1, poly, cur, false, stageRef.current)
   }
 
   const onVertexDown = (e: PointerEvent<HTMLElement>, index: number, vertex: number): void => {
     if (e.button !== 0 || wantsPan(e)) return
     e.stopPropagation()
-    const poly = shapes[index]
+    const cur = shapesRef.current
+    const poly = cur[index]
     if (!poly) return
     // Capture on the dot itself so a double-click still lands on it.
-    beginEdit(e, 'vertex', index, vertex, poly, shapes, false, e.currentTarget)
+    beginEdit(e, 'vertex', index, vertex, poly, cur, false, e.currentTarget)
   }
 
   const onMidpointDown = (e: PointerEvent, index: number, edge: number): void => {
     if (e.button !== 0 || wantsPan(e)) return
     e.stopPropagation()
     e.preventDefault()
-    const poly = shapes[index]
+    const cur = shapesRef.current
+    const poly = cur[index]
     if (!poly || poly.length >= MAX_POLYGON_POINTS) return
     const a = poly[edge], b = poly[(edge + 1) % poly.length]
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
     const inserted = [...poly.slice(0, edge + 1), mid, ...poly.slice(edge + 1)]
-    const next = shapes.map((s, i) => (i === index ? inserted : s))
-    pushHistory({ mode, shapes })
+    const next = cur.map((s, i) => (i === index ? inserted : s))
+    pushHistory({ mode: modeRef.current, shapes: cur })
     setShapes(next)
     // Same gesture: keep dragging the freshly inserted point to bend the edge.
-    beginEdit(e, 'vertex', index, edge + 1, inserted, shapes, true, stageRef.current)
+    beginEdit(e, 'vertex', index, edge + 1, inserted, cur, true, stageRef.current)
   }
 
   const onVertexDoubleClick = (e: React.MouseEvent, index: number, vertex: number): void => {
     e.stopPropagation()
-    const poly = shapes[index]
+    const cur = shapesRef.current
+    const poly = cur[index]
     if (!poly || poly.length <= 3) return
     const trimmed = poly.filter((_, j) => j !== vertex)
     if (!normalizePolygon(trimmed)) return // would collapse the area
-    pushHistory({ mode, shapes })
-    setShapes(shapes.map((s, i) => (i === index ? trimmed : s)))
+    pushHistory({ mode: modeRef.current, shapes: cur })
+    setShapes(cur.map((s, i) => (i === index ? trimmed : s)))
     setSelectedIndex(index)
   }
 
@@ -322,7 +350,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     if (e.button === 1) e.preventDefault() // no autoscroll widget
     if (e.button !== 0) return
     setSelectedIndex(null)
-    if (!drawable || shapes.length >= MAX_ZONE_SHAPES) return
+    if (!drawable || shapesRef.current.length >= MAX_ZONE_SHAPES) return
     const p = pointOf(e)
     if (!p) return
     capture(stageRef.current, e.pointerId)
@@ -354,7 +382,7 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     if (!drag.pushed) {
       if (dx === 0 && dy === 0) return
       drag.pushed = true
-      pushHistory({ mode, shapes: drag.before })
+      pushHistory({ mode: modeRef.current, shapes: drag.before })
     }
     const o = drag.origin
     let next: ZonePolygon
@@ -384,17 +412,20 @@ export function ZoneEditor(props: Props): React.JSX.Element {
     setActiveVertex(null)
     release(e)
     if (drag.kind === 'draw') {
-      const rect = draft ? normalizeRect({ left: draft[0].x, top: draft[0].y, right: draft[2].x, bottom: draft[2].y }) : null
-      if (rect && shapes.length < MAX_ZONE_SHAPES) {
-        pushHistory({ mode, shapes })
-        setShapes([...shapes, rectToPolygon(rect)])
-        setSelectedIndex(shapes.length)
+      const curDraft = draftRef.current
+      const curShapes = shapesRef.current
+      const rect = curDraft ? normalizeRect({ left: curDraft[0].x, top: curDraft[0].y, right: curDraft[2].x, bottom: curDraft[2].y }) : null
+      if (rect && curShapes.length < MAX_ZONE_SHAPES) {
+        pushHistory({ mode: modeRef.current, shapes: curShapes })
+        setShapes([...curShapes, rectToPolygon(rect)])
+        setSelectedIndex(curShapes.length)
       }
       setDraft(null)
       return
     }
     if (!drag.pushed) return
-    const clean = shapes[drag.index] ? normalizePolygon(shapes[drag.index]) : null
+    const curShapes = shapesRef.current
+    const clean = curShapes[drag.index] ? normalizePolygon(curShapes[drag.index]) : null
     if (clean) {
       setShapes(s => s.map((poly, i) => (i === drag.index ? clean : poly)))
     } else {
@@ -405,21 +436,21 @@ export function ZoneEditor(props: Props): React.JSX.Element {
   }
 
   const setMode = (next: Mode): void => {
-    if (next === mode) return
-    pushHistory({ mode, shapes })
+    if (next === modeRef.current) return
+    pushHistory({ mode: modeRef.current, shapes: shapesRef.current })
     // Preserve drawn areas in state when toggling to 'full' so an accidental click is reversible before saving.
-    setModeState(next)
+    setModeLive(next)
     if (next === 'full') setSelectedIndex(null)
   }
 
   const clearAreas = (): void => {
-    pushHistory({ mode, shapes })
+    pushHistory({ mode: modeRef.current, shapes: shapesRef.current })
     setShapes([])
     setSelectedIndex(null)
   }
 
   const save = (): void => {
-    props.onSave(serializeZone({ mode, rects: [], polygons: shapes }))
+    props.onSave(serializeZone({ mode: modeRef.current, rects: [], polygons: shapesRef.current }))
     props.onClose()
   }
 

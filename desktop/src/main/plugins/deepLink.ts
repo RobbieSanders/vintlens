@@ -62,8 +62,8 @@ export function parsePluginIntent(raw: string): PendingPluginInstall | null {
     }
   }
 
-  // Never mistake another URL scheme (e.g. http:// or file://) for a local .avplugin path.
-  if (SCHEME_RE.test(clean)) return null
+  // Never mistake another URL scheme (e.g. http:// or file://) or a Windows UNC share (\\host\share) for a local .avplugin path.
+  if (SCHEME_RE.test(clean) || /^\\\\|^\/\//.test(clean)) return null
   if (!AVPLUGIN_EXT_RE.test(clean)) return null
 
   const filename = sanitizeFilename(fileBaseName(clean))

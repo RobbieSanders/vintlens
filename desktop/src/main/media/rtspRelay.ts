@@ -3,8 +3,11 @@
 // so camera credentials never appear on a process command line. Tokens are single use and
 // expire quickly; RTSP-over-TCP interleaved media passes through untouched.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { createServer, connect, type Server, type Socket } from 'node:net'
+import { createServer, connect, isIP, type Server, type Socket } from 'node:net'
+import { connect as tlsConnect } from 'node:tls'
 import type { Stream } from '../core/provider'
+import { isLocalLanHost } from './ffmpeg'
+import { ChunkQueue } from './liveStreams'
 
 const TOKEN_TTL_MS = 30000
 const MAX_HEADER = 64 * 1024
@@ -14,34 +17,39 @@ interface Target { stream: Stream; expires: number }
 
 interface Message { head: string; body: Buffer }
 
-/** Splits a byte stream into RTSP messages and interleaved ($) binary frames. */
+/** Zero-copy chunk-queued parser splitting a byte stream into RTSP messages and interleaved ($) binary frames. */
 class RtspParser {
-  private buffer: Buffer = Buffer.alloc(0)
+  private queue = new ChunkQueue()
   private stopped = false
   constructor(private readonly onMessage: (m: Message) => void, private readonly onBinary: (b: Buffer) => void, private readonly onError: () => void) {}
-  stop(): void { this.stopped = true; this.buffer = Buffer.alloc(0) }
+  stop(): void { this.stopped = true; this.queue.clear() }
   push(chunk: Buffer): void {
     if (this.stopped) return
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk
+    this.queue.push(chunk)
     for (;;) {
-      if (this.stopped || !this.buffer.length) return
-      if (this.buffer[0] === 0x24) {
-        if (this.buffer.length < 4) return
-        const size = 4 + this.buffer.readUInt16BE(2)
-        if (this.buffer.length < size) return
-        const frame = this.buffer.subarray(0, size)
-        this.buffer = this.buffer.subarray(size)
+      if (this.stopped || !this.queue.length) return
+      if (this.queue.peekByte() === 0x24) {
+        if (this.queue.length < 4) return
+        const size = 4 + this.queue.peekUInt16BE(2)
+        if (this.queue.length < size) return
+        const frame = this.queue.take(size)
         this.onBinary(frame)
         continue
       }
-      const end = this.buffer.indexOf('\r\n\r\n')
-      if (end < 0) { if (this.buffer.length > MAX_HEADER) this.onError(); return }
-      const head = this.buffer.toString('latin1', 0, end)
+      const end = this.queue.indexOfCrlfCrlf(MAX_HEADER + 4)
+      if (end < 0) { if (this.queue.length > MAX_HEADER) this.onError(); return }
+      const headBuf = this.queue.take(end + 4)
+      const head = headBuf.toString('latin1', 0, end)
       const length = Number(/\r\ncontent-length:\s*(\d+)/i.exec(head)?.[1] ?? 0)
       if (!Number.isFinite(length) || length < 0 || length > MAX_BODY) { this.onError(); return }
-      if (end + 4 + length > this.buffer.length) return
-      const body = Buffer.from(this.buffer.subarray(end + 4, end + 4 + length))
-      this.buffer = this.buffer.subarray(end + 4 + length)
+      if (this.queue.length < length) {
+        // Put header back ahead of remaining chunks until full body arrives.
+        const rest = this.queue.length ? this.queue.take(this.queue.length) : Buffer.alloc(0)
+        this.queue.push(headBuf)
+        if (rest.length) this.queue.push(rest)
+        return
+      }
+      const body = length > 0 ? this.queue.take(length) : Buffer.alloc(0)
       this.onMessage({ head, body })
     }
   }
@@ -99,8 +107,11 @@ export class RtspRelay {
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = createServer(socket => this.accept(socket))
-      server.on('error', reject)
+      const onStartError = (err: Error): void => reject(err)
+      server.once('error', onStartError)
       server.listen(0, '127.0.0.1', () => {
+        server.removeListener('error', onStartError)
+        server.on('error', () => { this.port = 0; this.server = null })
         const address = server.address()
         this.port = typeof address === 'object' && address ? address.port : 0
         this.server = server
@@ -133,7 +144,7 @@ export class RtspRelay {
     client.setNoDelay(true)
     let camera: Socket | null = null
     let target: Stream | null = null
-    let proxyBase = '', cameraBase = '', cameraHost = '', cameraPort = 554
+    let proxyBase = '', cameraBase = '', cameraHost = '', cameraPort = 554, cameraTls = false
     let challenge: string | null = null
     let nc = 0
     const MAX_BACKLOG_BYTES = 8 * 1024 * 1024
@@ -151,19 +162,32 @@ export class RtspRelay {
       this.sockets.delete(client)
     }
 
+    const pausedSources = new WeakSet<Socket>()
     const writeWithBackpressure = (dest: Socket, src: Socket | null, data: Buffer): void => {
       if (closed || dest.destroyed || !dest.writable) return
       if (dest.writableLength > MAX_BACKLOG_BYTES) { closeAll(); return }
-      if (!dest.write(data) && src && !src.destroyed) {
+      if (!dest.write(data) && src && !src.destroyed && !pausedSources.has(src)) {
+        pausedSources.add(src)
         src.pause()
-        dest.once('drain', () => { if (!closed && !src.destroyed) src.resume() })
+        dest.once('drain', () => {
+          pausedSources.delete(src)
+          if (!closed && !src.destroyed) src.resume()
+        })
       }
     }
 
     // Many embedded RTSP servers close the TCP connection after a 401 or between setup
     // requests; reconnect and resend unanswered requests until playback starts.
     const openCamera = (): void => {
-      const socket = connect({ host: cameraHost, port: cameraPort })
+      const socket: Socket = cameraTls
+        ? tlsConnect({
+            host: cameraHost,
+            port: cameraPort,
+            // Local LAN NVRs commonly use self-signed certificates; enforce full TLS verification on public hosts.
+            rejectUnauthorized: !isLocalLanHost(cameraHost),
+            ...(isIP(cameraHost) === 0 ? { servername: cameraHost } : {})
+          })
+        : connect({ host: cameraHost, port: cameraPort })
       camera = socket
       const parser = new RtspParser(
         message => onCameraMessage(message),
@@ -173,7 +197,11 @@ export class RtspRelay {
       cameraParser = parser
       socket.setNoDelay(true)
       socket.setTimeout(15000, () => { this.onEvent?.('camera did not respond'); closeAll() })
-      socket.once('connect', () => { socket.setTimeout(0); this.onEvent?.(`camera connected${reconnects ? ` (reconnect ${reconnects})` : ''}`) })
+      socket.once(cameraTls ? 'secureConnect' : 'connect', () => {
+        // Keep an active idle timeout after connect so stalled/half-open cameras don't hang forever.
+        socket.setTimeout(30000)
+        this.onEvent?.(`camera connected${cameraTls ? ' (TLS)' : ''}${reconnects ? ` (reconnect ${reconnects})` : ''}`)
+      })
       socket.on('data', chunk => { if (camera === socket) parser.push(chunk) })
       socket.on('error', (e: NodeJS.ErrnoException) => {
         this.onEvent?.(`camera connection error ${e.code ?? 'unknown'}`)
@@ -282,11 +310,14 @@ export class RtspRelay {
         target = entry.stream
         proxyBase = `rtsp://127.0.0.1:${this.port}/${token}`
         const parsed = new URL(target.address)
+        cameraTls = parsed.protocol === 'rtsps:'
+        if (cameraTls && parsed.searchParams.has('enableSrtp')) parsed.searchParams.delete('enableSrtp')
         parsed.username = ''
         parsed.password = ''
         cameraBase = parsed.toString()
-        cameraHost = parsed.hostname
-        cameraPort = Number(parsed.port || 554)
+        // Strip IPv6 brackets because net.connect()/tls.connect() expect a bare address (e.g. "fe80::1").
+        cameraHost = parsed.hostname.replace(/^\[|\]$/g, '')
+        cameraPort = Number(parsed.port || (cameraTls ? 322 : 554))
         // Writes made while connecting are buffered by the socket.
         openCamera()
       }

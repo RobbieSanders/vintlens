@@ -5,6 +5,7 @@ import { closeSync, mkdirSync, openSync, readSync, rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { History } from './core/provider'
+import { isPrivateOrLoopbackHost, pinnedHttpsFetch } from './plugins/manager'
 import type { SourceManager } from './sources'
 
 const MAX_CLIP_BYTES = 50 * 1024 * 1024
@@ -12,11 +13,12 @@ const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
 export type Allowed = () => boolean
 
-/** Validates a provider-resolved clip URL (HTTPS only, default port, no embedded credentials or fragments). */
+/** Validates a provider-resolved clip URL (public HTTPS only, default port, no embedded credentials or fragments). */
 export function trustedClipUrl(raw: string): string | null {
   try {
     const u = new URL(raw.trim())
     if (u.protocol !== 'https:' || u.username || u.password || u.hash || (u.port && u.port !== '443')) return null
+    if (isPrivateOrLoopbackHost(u.hostname)) return null
     return u.toString()
   } catch {
     return null
@@ -109,7 +111,7 @@ export async function download(raw: string, directory: string, allowed: Allowed)
   const result = join(directory, `event-${randomUUID()}.mp4`)
   let complete = false
   try {
-    const response = await fetch(url, { headers: { Accept: 'video/mp4, application/octet-stream' }, redirect: 'manual', signal: AbortSignal.timeout(45000) })
+    const response = await pinnedHttpsFetch(new URL(url), { headers: { Accept: 'video/mp4, application/octet-stream' }, timeoutMs: 45000 })
     if (!response.ok) { await response.body?.cancel(); throw new Error(`Clip HTTP ${response.status}`) }
     const length = Number(response.headers.get('content-length') ?? '-1')
     if (!response.body || length > MAX_CLIP_BYTES) { await response.body?.cancel().catch(() => {}); throw new Error('Clip unavailable or too large') }

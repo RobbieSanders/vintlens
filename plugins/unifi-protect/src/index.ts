@@ -1,8 +1,8 @@
 // Standalone, free, community Ubiquiti UniFi Protect connector plugin for ArgusView (apiVersion: 1).
 // Runs in an isolated background utilityProcess — no UI code, no raw secret disk writes.
 // Supports Official UniFi Protect Integration API v1 (API Key, Protect 5.x+) AND Classic Local UniFi OS accounts.
-import { UniFiProtectClient, normalizeConsoleUrl, type SecretStore, type UniFiCamera } from './client'
-import { UniFiEventsSubscriber } from './eventsWs'
+import { UniFiProtectClient, clearSharedSession, normalizeConsoleUrl, sanitizeApiKey, type SecretStore, type UniFiCamera } from './client'
+import { UniFiEventsSubscriber, UniFiLocalUpdatesSubscriber } from './eventsWs'
 
 interface PushEmitter {
   onAlert(alert: unknown): void
@@ -16,14 +16,14 @@ interface HistoryLike {
   sourceId?: string
 }
 
-const subscriptions = new Map<string, UniFiEventsSubscriber>()
+const subscriptions = new Map<string, UniFiEventsSubscriber | UniFiLocalUpdatesSubscriber>()
 const cameraNameCache = new Map<string, Map<string, string>>()
 
 function makeKey(instanceId: string, camId: string): string {
   return `unifi-protect:${instanceId}:${camId}`
 }
 
-function clientFromSecrets(secrets: SecretStore): UniFiProtectClient {
+function clientFromSecrets(instanceId: string, secrets: SecretStore): UniFiProtectClient {
   const host = secrets.get('host') ?? ''
   if (!host) throw new Error('SESSION_EXPIRED: UniFi Protect connection details missing. Reconnect in Settings.')
   return new UniFiProtectClient(
@@ -32,7 +32,9 @@ function clientFromSecrets(secrets: SecretStore): UniFiProtectClient {
     secrets.get('username') ?? '',
     secrets.get('password') ?? '',
     secrets.get('cookie') ?? '',
-    secrets.get('csrf') ?? ''
+    secrets.get('csrf') ?? '',
+    instanceId,
+    secrets.get('certFingerprint') ?? ''
   )
 }
 
@@ -40,6 +42,7 @@ async function persistSession(client: UniFiProtectClient, secrets: SecretStore):
   const updates: Record<string, string> = {}
   if (client.sessionCookie && client.sessionCookie !== secrets.get('cookie')) updates.cookie = client.sessionCookie
   if (client.sessionCsrf && client.sessionCsrf !== secrets.get('csrf')) updates.csrf = client.sessionCsrf
+  if (client.certFingerprint && !secrets.get('certFingerprint')) updates.certFingerprint = client.certFingerprint
   if (Object.keys(updates).length) await secrets.setMany(updates)
 }
 
@@ -89,15 +92,17 @@ const unifiProtectPlugin = {
     }
 
     let baseUrl: URL
+    let cleanKey = ''
     try {
       baseUrl = normalizeConsoleUrl(rawHost)
+      if (apiKey) cleanKey = sanitizeApiKey(apiKey)
     } catch (e) {
       return { status: 'error', message: e instanceof Error ? e.message : 'Invalid UniFi Console address.' }
     }
 
-    const client = new UniFiProtectClient(baseUrl.toString(), apiKey, username, password)
+    const client = new UniFiProtectClient(baseUrl.toString(), cleanKey, username, password, '', '', instanceId)
     try {
-      if (apiKey) {
+      if (cleanKey) {
         await client.verifyApiKey()
       }
       if (username && password) {
@@ -105,7 +110,7 @@ const unifiProtectPlugin = {
       }
       // Verify we can actually list at least one RTSP(S)-capable camera.
       let cams: UniFiCamera[]
-      if (apiKey) {
+      if (cleanKey) {
         cams = await client.listCamerasViaApiKey()
       } else {
         const boot = await client.fetchBootstrap()
@@ -114,22 +119,26 @@ const unifiProtectPlugin = {
       if (!cams.length) {
         return {
           status: 'error',
-          message: apiKey
+          message: cleanKey
             ? 'Connected to UniFi Protect, but no cameras with RTSPS streams were found.'
             : 'Connected to UniFi Protect, but no cameras have RTSPS enabled yet. Enable RTSPS in Protect → Camera → Settings → Advanced, or use a Protect 5.x+ API Key to enable it automatically.'
         }
       }
 
       const toStore: Record<string, string> = { host: baseUrl.toString() }
-      if (apiKey) toStore.apiKey = apiKey
+      if (cleanKey) toStore.apiKey = cleanKey
       if (username && password) {
         toStore.username = username
         toStore.password = password
       }
       if (client.sessionCookie) toStore.cookie = client.sessionCookie
       if (client.sessionCsrf) toStore.csrf = client.sessionCsrf
+      if (client.certFingerprint) toStore.certFingerprint = client.certFingerprint
+      // Clear stale keys from a previous auth mode before storing the new credentials.
+      await secrets.clear()
       await secrets.setMany(toStore)
       cameraNameCache.set(instanceId, new Map(cams.map(c => [c.id, c.name])))
+      subscriptions.get(instanceId)?.wakeNow()
       return { status: 'connected' }
     } catch (e) {
       return { status: 'error', message: e instanceof Error && e.message ? e.message : 'Could not connect to UniFi Protect.' }
@@ -137,7 +146,7 @@ const unifiProtectPlugin = {
   },
 
   async listCameras(instanceId: string, secrets: SecretStore, label?: string) {
-    const client = clientFromSecrets(secrets)
+    const client = clientFromSecrets(instanceId, secrets)
     const sourceName = label || 'UniFi Protect'
     const cams = client.hasApiKey
       ? await client.listCamerasViaApiKey()
@@ -146,10 +155,10 @@ const unifiProtectPlugin = {
     return mapCameras(instanceId, cams, sourceName, client.hasLocalCreds, client.hasApiKey)
   },
 
-  async fetchSnapshot(_instanceId: string, cameraKey: string, secrets: SecretStore): Promise<string | null> {
+  async fetchSnapshot(instanceId: string, cameraKey: string, secrets: SecretStore): Promise<string | null> {
     const camId = cameraKey.split(':').slice(2).join(':')
     if (!camId) return null
-    const client = clientFromSecrets(secrets)
+    const client = clientFromSecrets(instanceId, secrets)
     const snap = client.hasApiKey
       ? await client.fetchSnapshotViaApiKey(camId)
       : await client.fetchSnapshotLocal(camId)
@@ -158,9 +167,9 @@ const unifiProtectPlugin = {
   },
 
   async fetchOverview(instanceId: string, _localTime: boolean, secrets: SecretStore, label?: string) {
-    const client = clientFromSecrets(secrets)
+    const client = clientFromSecrets(instanceId, secrets)
     if (!client.hasLocalCreds) {
-      return { arm: 'Unknown', dvr: false, historyAvailable: false, events: [] }
+      return { arm: 'Always', dvr: false, historyAvailable: false, events: [] }
     }
     const sourceName = label || 'UniFi Protect'
     let names = cameraNameCache.get(instanceId)
@@ -172,7 +181,7 @@ const unifiProtectPlugin = {
     const rawEvents = await client.fetchEventsLocal(Date.now() - 24 * 3600000, 80, names)
     await persistSession(client, secrets)
     return {
-      arm: 'Disarmed',
+      arm: 'Always',
       dvr: false,
       historyAvailable: true,
       report: `UniFi Protect local events: ${rawEvents.length}`,
@@ -199,9 +208,13 @@ const unifiProtectPlugin = {
   },
 
   async pollAlerts(instanceId: string, _localTime: boolean, secrets: SecretStore, label?: string) {
-    const client = clientFromSecrets(secrets)
+    const client = clientFromSecrets(instanceId, secrets)
     if (!client.hasLocalCreds) {
-      return { cameraArms: {}, events: [], historyResponses: 0, historyFailures: 0, report: '' }
+      // API-Key-only mode delivers alerts over WebSocket push; return a healthy neutral response so AlertService never backs off.
+      const cameraArms: Record<string, string> = {}
+      const cached = cameraNameCache.get(instanceId)
+      if (cached) for (const camId of cached.keys()) cameraArms[makeKey(instanceId, camId)] = 'Always'
+      return { cameraArms, events: [], historyResponses: 1, historyFailures: 0, report: 'UniFi Protect real-time push mode (API Key)' }
     }
     const sourceName = label || 'UniFi Protect'
     let names = cameraNameCache.get(instanceId)
@@ -213,7 +226,7 @@ const unifiProtectPlugin = {
     const rawEvents = await client.fetchEventsLocal(Date.now() - 10 * 60000, 30, names)
     await persistSession(client, secrets)
     const cameraArms: Record<string, string> = {}
-    for (const camId of names.keys()) cameraArms[makeKey(instanceId, camId)] = 'Disarmed'
+    for (const camId of names.keys()) cameraArms[makeKey(instanceId, camId)] = 'Always'
     return {
       cameraArms,
       historyResponses: 1,
@@ -225,7 +238,7 @@ const unifiProtectPlugin = {
           key: `unifi-protect:${instanceId}:${e.id}`,
           camera: e.cameraName,
           kind: e.kind,
-          arm: 'Disarmed',
+          arm: 'Always',
           time: e.time,
           sourceId: instanceId,
           cameraKey: camKey,
@@ -253,8 +266,8 @@ const unifiProtectPlugin = {
     }
   },
 
-  async fetchThumbnail(_instanceId: string, event: HistoryLike, secrets: SecretStore): Promise<string | null> {
-    const client = clientFromSecrets(secrets)
+  async fetchThumbnail(instanceId: string, event: HistoryLike, secrets: SecretStore): Promise<string | null> {
+    const client = clientFromSecrets(instanceId, secrets)
     if (!client.hasLocalCreds || !event?.historyId) return null
     const data = await client.fetchEventThumbnailLocal(event.historyId)
     await persistSession(client, secrets)
@@ -263,26 +276,59 @@ const unifiProtectPlugin = {
 
   async subscribeEvents(instanceId: string, secrets: SecretStore, emitter: PushEmitter, _label?: string): Promise<void> {
     subscriptions.get(instanceId)?.close()
-    const client = clientFromSecrets(secrets)
-    if (!client.hasApiKey) return
-    const sub = new UniFiEventsSubscriber(client.baseUrl, secrets.get('apiKey') ?? '', {
-      onStatus: msg => emitter.onStatus?.(msg),
-      onEvent: ev => {
-        const camKey = makeKey(instanceId, ev.cameraId)
-        const camName = cameraNameCache.get(instanceId)?.get(ev.cameraId) ?? ev.cameraId
-        emitter.onCameraHint(camKey, ev.time)
-        emitter.onAlert({
-          key: `unifi-protect:${instanceId}:${ev.id}`,
-          camera: camName,
-          kind: ev.kind,
-          arm: 'Disarmed',
-          time: ev.time,
-          sourceId: instanceId,
-          cameraKey: camKey,
-          history: null
-        })
+    const client = clientFromSecrets(instanceId, secrets)
+    const emitEvent = (ev: { id: string; cameraId: string; kind: string; time: number; alertKeySuffix?: string }): void => {
+      const camKey = makeKey(instanceId, ev.cameraId)
+      const camName = cameraNameCache.get(instanceId)?.get(ev.cameraId) ?? ev.cameraId
+      emitter.onCameraHint(camKey, ev.time)
+      emitter.onAlert({
+        key: `unifi-protect:${instanceId}:${ev.id}${ev.alertKeySuffix ? ':' + ev.alertKeySuffix : ''}`,
+        camera: camName,
+        kind: ev.kind,
+        arm: 'Always',
+        time: ev.time,
+        sourceId: instanceId,
+        cameraKey: camKey,
+        history: null
+      })
+    }
+
+    if (!client.hasApiKey) {
+      if (!client.hasLocalCreds) {
+        emitter.onStatus?.('Push events unavailable (missing credentials)')
+        return
       }
-    })
+      // Classic local-account mode: decode binary push events from /proxy/protect/ws/updates.
+      const sub = new UniFiLocalUpdatesSubscriber(client.baseUrl, async () => {
+        const fresh = clientFromSecrets(instanceId, secrets)
+        const boot = await fresh.fetchBootstrap()
+        cameraNameCache.set(instanceId, boot.cameraNameById)
+        await persistSession(fresh, secrets)
+        return {
+          cookie: fresh.sessionCookie,
+          lastUpdateId: boot.lastUpdateId,
+          certFingerprint: fresh.certFingerprint || (secrets.get('certFingerprint') ?? '')
+        }
+      }, {
+        onStatus: msg => emitter.onStatus?.(msg),
+        onEvent: emitEvent
+      })
+      subscriptions.set(instanceId, sub)
+      sub.start()
+      return
+    }
+
+    // Populate cameraNameCache after worker restarts so per-camera mute toggles & UI names resolve properly.
+    if (!cameraNameCache.get(instanceId)?.size) {
+      try {
+        const cams = await client.listCamerasViaApiKey()
+        cameraNameCache.set(instanceId, new Map(cams.map(c => [c.id, c.name])))
+      } catch { /* fallback to camera id until listCameras runs */ }
+    }
+    const sub = new UniFiEventsSubscriber(client.baseUrl, () => secrets.get('apiKey') ?? '', {
+      onStatus: msg => emitter.onStatus?.(msg),
+      onEvent: emitEvent
+    }, () => secrets.get('certFingerprint') ?? '')
     subscriptions.set(instanceId, sub)
     sub.start()
   },
@@ -296,6 +342,7 @@ const unifiProtectPlugin = {
     subscriptions.get(instanceId)?.close()
     subscriptions.delete(instanceId)
     cameraNameCache.delete(instanceId)
+    clearSharedSession(instanceId)
   }
 }
 

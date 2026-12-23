@@ -13,7 +13,7 @@ export async function testNotification(app: AppContext, delayed: boolean, camera
     app.setStatus(delayed ? 'Scheduling test…' : 'Testing notification and popup…')
     const result = await api.testAlert(delayed, cameraKey)
     app.setStatus(result)
-    if (!delayed) for (let i = 1; i <= 5; i++) window.setTimeout(() => { void api.testResult().then(r => app.setStatus(r)) }, i * 1000)
+    if (!delayed) for (let i = 1; i <= 5; i++) window.setTimeout(() => { void api.testResult().then(r => app.setStatus(r), () => {}) }, i * 1000)
   } catch (e) { app.setStatus(message(e)) }
 }
 

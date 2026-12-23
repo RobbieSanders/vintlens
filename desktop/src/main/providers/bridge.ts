@@ -60,6 +60,35 @@ function humanizeName(raw: string): string {
     .trim() || raw
 }
 
+const MAX_BRIDGE_JSON_BYTES = 8 * 1024 * 1024
+
+async function readJsonLimited<T>(res: Response, label: string): Promise<T> {
+  if (!res.body) throw new SafeError(`Empty response from ${label}.`)
+  const len = Number(res.headers.get('content-length') ?? '0')
+  if (len > MAX_BRIDGE_JSON_BYTES) {
+    await res.body.cancel().catch(() => {})
+    throw new SafeError(`${label} returned an unexpectedly large response.`)
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const reader = res.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.length
+    if (total > MAX_BRIDGE_JSON_BYTES) {
+      await reader.cancel().catch(() => {})
+      throw new SafeError(`${label} returned an unexpectedly large response.`)
+    }
+    chunks.push(value)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks, total).toString('utf8')) as T
+  } catch {
+    throw new SafeError(`Unexpected response from ${label}.`)
+  }
+}
+
 /** Queries a go2rtc, Frigate, or Home Assistant bridge and returns discovered camera names (no secrets). */
 export async function inspectBridge(
   kind: BridgeKind,
@@ -74,9 +103,9 @@ export async function inspectBridge(
 
   if (kind === 'go2rtc') {
     const res = await fetch(`${baseUrl}/api/streams`, { headers, redirect: 'manual', signal: AbortSignal.timeout(8000) })
-    if (res.status === 401 || res.status === 403) throw new SafeError('go2rtc authentication failed.')
-    if (!res.ok) throw new SafeError(`go2rtc returned HTTP ${res.status}. Check the URL and port (default 1984).`)
-    const data = await res.json() as Record<string, unknown>
+    if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new SafeError('go2rtc authentication failed.') }
+    if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new SafeError(`go2rtc returned HTTP ${res.status}. Check the URL and port (default 1984).`) }
+    const data = await readJsonLimited<Record<string, unknown>>(res, 'go2rtc /api/streams')
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new SafeError('Unexpected response from go2rtc /api/streams.')
     const names = Object.keys(data).filter(Boolean).sort()
     if (!names.length) throw new SafeError('Connected to go2rtc, but no streams are configured yet.')
@@ -90,9 +119,9 @@ export async function inspectBridge(
 
   if (kind === 'frigate') {
     const res = await fetch(`${baseUrl}/api/config`, { headers, redirect: 'manual', signal: AbortSignal.timeout(8000) })
-    if (res.status === 401 || res.status === 403) throw new SafeError('Frigate authentication failed.')
-    if (!res.ok) throw new SafeError(`Frigate returned HTTP ${res.status}. Check the URL and port (default 5000).`)
-    const data = await res.json() as { cameras?: Record<string, unknown>; go2rtc?: { streams?: Record<string, unknown> } }
+    if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new SafeError('Frigate authentication failed.') }
+    if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new SafeError(`Frigate returned HTTP ${res.status}. Check the URL and port (default 5000).`) }
+    const data = await readJsonLimited<{ cameras?: Record<string, unknown>; go2rtc?: { streams?: Record<string, unknown> } }>(res, 'Frigate /api/config')
     const camNames = new Set<string>([
       ...Object.keys(data?.cameras ?? {}),
       ...Object.keys(data?.go2rtc?.streams ?? {})
@@ -110,9 +139,9 @@ export async function inspectBridge(
   // Home Assistant
   if (!token) throw new SafeError('Enter a Home Assistant Long-Lived Access Token.')
   const res = await fetch(`${baseUrl}/api/states`, { headers, redirect: 'manual', signal: AbortSignal.timeout(10000) })
-  if (res.status === 401 || res.status === 403) throw new SafeError('Home Assistant token was rejected (HTTP 401).')
-  if (!res.ok) throw new SafeError(`Home Assistant returned HTTP ${res.status}. Check the URL and port (default 8123).`)
-  const states = await res.json() as Array<{ entity_id?: string; attributes?: { friendly_name?: string } }>
+  if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new SafeError('Home Assistant token was rejected (HTTP 401).') }
+  if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new SafeError(`Home Assistant returned HTTP ${res.status}. Check the URL and port (default 8123).`) }
+  const states = await readJsonLimited<Array<{ entity_id?: string; attributes?: { friendly_name?: string } }>>(res, 'Home Assistant /api/states')
   if (!Array.isArray(states)) throw new SafeError('Unexpected response from Home Assistant /api/states.')
   const cameras = states
     .filter(s => typeof s?.entity_id === 'string' && s.entity_id.startsWith('camera.'))
@@ -289,6 +318,9 @@ export class BridgeProvider implements CameraProvider {
     try {
       const res = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(8000) })
       if (!res.ok || !res.body) { await res.body?.cancel().catch(() => {}); return null }
+      const ct = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+      const mime = ct === 'image/png' ? 'image/png' : ct === 'image/webp' ? 'image/webp' : (ct === 'image/jpeg' || ct === 'image/jpg') ? 'image/jpeg' : ''
+      if (!mime) { await res.body.cancel().catch(() => {}); return null }
       const len = Number(res.headers.get('content-length') ?? '0')
       if (len > 2 * 1024 * 1024) { await res.body.cancel().catch(() => {}); return null }
       const chunks: Uint8Array[] = []
@@ -303,8 +335,6 @@ export class BridgeProvider implements CameraProvider {
       }
       if (!total) return null
       const buf = Buffer.concat(chunks, total)
-      const ct = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0].trim().toLowerCase()
-      const mime = ct === 'image/png' || ct === 'image/webp' ? ct : 'image/jpeg'
       return `data:${mime};base64,${buf.toString('base64')}`
     } catch {
       return null

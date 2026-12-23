@@ -33,6 +33,52 @@ export class ChunkQueue {
     this.length += chunk.length
   }
 
+  peekByte(): number {
+    return this.length > 0 ? this.chunks[0][0] : -1
+  }
+
+  peekUInt16BE(offset: number): number {
+    if (this.length < offset + 2) return 0
+    if (this.chunks[0].length >= offset + 2) return this.chunks[0].readUInt16BE(offset)
+    const tmp = Buffer.allocUnsafe(2)
+    let skip = offset, filled = 0
+    for (const c of this.chunks) {
+      if (skip >= c.length) { skip -= c.length; continue }
+      const n = Math.min(c.length - skip, 2 - filled)
+      c.copy(tmp, filled, skip, skip + n)
+      skip = 0
+      filled += n
+      if (filled === 2) break
+    }
+    return tmp.readUInt16BE(0)
+  }
+
+  indexOfCrlfCrlf(maxScan = 65536): number {
+    let seen = 0
+    let match = 0
+    const seq = [0x0d, 0x0a, 0x0d, 0x0a]
+    for (const c of this.chunks) {
+      const limit = Math.min(c.length, maxScan - seen)
+      for (let i = 0; i < limit; i++) {
+        const b = c[i]
+        if (b === seq[match]) {
+          match++
+          if (match === 4) return seen + i - 3
+        } else {
+          match = b === seq[0] ? 1 : 0
+        }
+      }
+      seen += limit
+      if (seen >= maxScan) break
+    }
+    return -1
+  }
+
+  clear(): void {
+    this.chunks = []
+    this.length = 0
+  }
+
   peekUInt32BE(): number {
     if (this.length < 4) return 0
     if (this.chunks[0].length >= 4) return this.chunks[0].readUInt32BE(0)
@@ -123,11 +169,13 @@ interface Source {
   queue: ChunkQueue
   init: Buffer[]
   initDone: boolean
+  videoTrackId: number | null
   moof: Buffer | null
   gop: Buffer[]
   gopBytes: number
   gopValid: boolean
   consumers: Set<Consumer>
+  prewarmOwner: number | null
   linger: NodeJS.Timeout | null
   exited: boolean
   host: string
@@ -144,53 +192,81 @@ interface Source {
   frameBytes: number
 }
 
-/** True when the first sample of the fragment's first track is a sync (key) frame. */
-export function fragmentStartsWithKeyframe(moof: Buffer): boolean {
-  const boxes = (start: number, end: number): { type: string; start: number; end: number }[] => {
-    const out: { type: string; start: number; end: number }[] = []
-    let o = start
-    while (o + 8 <= end) {
-      const size = moof.readUInt32BE(o)
-      if (size < 8 || o + size > end) break
-      out.push({ type: moof.toString('latin1', o + 4, o + 8), start: o, end: o + size })
-      o += size
+function mp4Boxes(buf: Buffer, start: number, end: number): { type: string; start: number; end: number }[] {
+  const out: { type: string; start: number; end: number }[] = []
+  let o = start
+  while (o + 8 <= end) {
+    const size = buf.readUInt32BE(o)
+    if (size < 8 || o + size > end) break
+    out.push({ type: buf.toString('latin1', o + 4, o + 8), start: o, end: o + size })
+    o += size
+  }
+  return out
+}
+
+/** Extracts the video track_ID from a moov init box (trak -> mdia/hdlr === 'vide' -> tkhd). */
+export function parseVideoTrackId(moov: Buffer): number | null {
+  if (moov.length < 8) return null
+  for (const trak of mp4Boxes(moov, 8, moov.length)) {
+    if (trak.type !== 'trak') continue
+    const children = mp4Boxes(moov, trak.start + 8, trak.end)
+    const mdia = children.find(b => b.type === 'mdia')
+    if (!mdia) continue
+    const hdlr = mp4Boxes(moov, mdia.start + 8, mdia.end).find(b => b.type === 'hdlr')
+    // FullBox: 8 (header) + 4 (version/flags) + 4 (pre_defined) + 4 (handler_type)
+    if (!hdlr || hdlr.start + 20 > hdlr.end) continue
+    if (moov.toString('latin1', hdlr.start + 16, hdlr.start + 20) !== 'vide') continue
+    const tkhd = children.find(b => b.type === 'tkhd')
+    if (!tkhd || tkhd.start + 24 > tkhd.end) continue
+    const version = moov[tkhd.start + 8]
+    const idOffset = tkhd.start + (version === 1 ? 28 : 20)
+    if (idOffset + 4 <= tkhd.end) return moov.readUInt32BE(idOffset)
+  }
+  return null
+}
+
+/** True when the fragment's video track (or first track when videoTrackId is unspecified) starts with a sync (key) frame. */
+export function fragmentStartsWithKeyframe(moof: Buffer, videoTrackId?: number | null): boolean {
+  const trafs = mp4Boxes(moof, 8, moof.length).filter(b => b.type === 'traf')
+  for (const traf of trafs) {
+    const children = mp4Boxes(moof, traf.start + 8, traf.end)
+    let defaultFlags: number | null = null
+    const tfhd = children.find(b => b.type === 'tfhd')
+    if (tfhd && tfhd.start + 16 <= tfhd.end) {
+      const trackId = moof.readUInt32BE(tfhd.start + 12)
+      if (videoTrackId !== undefined && videoTrackId !== null && trackId !== videoTrackId) continue
+      const flags = moof.readUInt32BE(tfhd.start + 8) & 0xffffff
+      let o = tfhd.start + 16
+      if (flags & 0x1) o += 8
+      if (flags & 0x2) o += 4
+      if (flags & 0x8) o += 4
+      if (flags & 0x10) o += 4
+      if ((flags & 0x20) && o + 4 <= tfhd.end) defaultFlags = moof.readUInt32BE(o)
+    } else if (videoTrackId !== undefined && videoTrackId !== null) {
+      continue
     }
-    return out
+    const trun = children.find(b => b.type === 'trun')
+    if (!trun || trun.start + 16 > trun.end) return false
+    const flags = moof.readUInt32BE(trun.start + 8) & 0xffffff
+    const sampleCount = moof.readUInt32BE(trun.start + 12)
+    if (sampleCount === 0) return false
+    let o = trun.start + 16
+    if (flags & 0x1) o += 4
+    let sampleFlags: number | null = null
+    if (flags & 0x4) {
+      if (o + 4 > trun.end) return false
+      sampleFlags = moof.readUInt32BE(o)
+    } else if (flags & 0x400) {
+      let p = o
+      if (flags & 0x100) p += 4
+      if (flags & 0x200) p += 4
+      if (p + 4 > trun.end) return false
+      sampleFlags = moof.readUInt32BE(p)
+    } else sampleFlags = defaultFlags
+    if (sampleFlags === null) return false
+    return (sampleFlags & 0x10000) === 0
   }
-  const traf = boxes(8, moof.length).find(b => b.type === 'traf')
-  if (!traf) return false
-  const children = boxes(traf.start + 8, traf.end)
-  let defaultFlags: number | null = null
-  const tfhd = children.find(b => b.type === 'tfhd')
-  if (tfhd && tfhd.start + 16 <= tfhd.end) {
-    const flags = moof.readUInt32BE(tfhd.start + 8) & 0xffffff
-    let o = tfhd.start + 16
-    if (flags & 0x1) o += 8
-    if (flags & 0x2) o += 4
-    if (flags & 0x8) o += 4
-    if (flags & 0x10) o += 4
-    if ((flags & 0x20) && o + 4 <= tfhd.end) defaultFlags = moof.readUInt32BE(o)
-  }
-  const trun = children.find(b => b.type === 'trun')
-  if (!trun || trun.start + 16 > trun.end) return false
-  const flags = moof.readUInt32BE(trun.start + 8) & 0xffffff
-  const sampleCount = moof.readUInt32BE(trun.start + 12)
-  if (sampleCount === 0) return false
-  let o = trun.start + 16
-  if (flags & 0x1) o += 4
-  let sampleFlags: number | null = null
-  if (flags & 0x4) {
-    if (o + 4 > trun.end) return false
-    sampleFlags = moof.readUInt32BE(o)
-  } else if (flags & 0x400) {
-    let p = o
-    if (flags & 0x100) p += 4
-    if (flags & 0x200) p += 4
-    if (p + 4 > trun.end) return false
-    sampleFlags = moof.readUInt32BE(p)
-  } else sampleFlags = defaultFlags
-  if (sampleFlags === null) return false
-  return (sampleFlags & 0x10000) === 0
+  return false
 }
 
 export class LiveStreamHub {
@@ -202,18 +278,30 @@ export class LiveStreamHub {
     return [stream.address, stream.username, options.audio, options.transcode, !!options.decode].join('|') + rawPart
   }
 
-  private limits = new Map<string, number>()
-  private limitFor(host: string): number { return this.limits.get(host) ?? DEFAULT_PER_HOST }
+  private static readonly LIMIT_TTL_MS = 15 * 60 * 1000
+  private limits = new Map<string, { limit: number; until: number }>()
+  private limitFor(host: string): number {
+    const entry = this.limits.get(host)
+    if (!entry) return DEFAULT_PER_HOST
+    if (entry.until < Date.now()) { this.limits.delete(host); return DEFAULT_PER_HOST }
+    return entry.limit
+  }
 
   constructor() {
     onCameraRefused((host, status) => this.refused(host, status))
   }
 
-  /** A camera refused a session: remember the lower limit and release idle connections. */
+  /** A camera refused a session: remember the lower limit (with TTL recovery) and release idle connections. */
   private refused(host: string, status: string): void {
     const open = [...this.sources.values()].filter(s => s.host === host && !s.exited).length
-    const limit = Math.max(MIN_PER_HOST, Math.min(this.limitFor(host), open - 1))
-    if (limit < this.limitFor(host)) { this.limits.set(host, limit); this.note(`camera refused a session (RTSP ${status}); limit now ${limit}`) }
+    const cur = this.limitFor(host)
+    const limit = Math.max(MIN_PER_HOST, Math.min(cur, open - 1))
+    if (limit < cur) {
+      this.limits.set(host, { limit, until: Date.now() + LiveStreamHub.LIMIT_TTL_MS })
+      this.note(`camera refused a session (RTSP ${status}); limit now ${limit}`)
+    } else if (this.limits.has(host)) {
+      this.limits.set(host, { limit: cur, until: Date.now() + LiveStreamHub.LIMIT_TTL_MS })
+    }
     this.trim(host, '', limit)
   }
 
@@ -244,9 +332,11 @@ export class LiveStreamHub {
   }
   /** Connection summary for safe reports (counts only, no addresses). */
   summary(): string {
+    const now = Date.now()
+    for (const [h, e] of this.limits) if (e.until < now) this.limits.delete(h)
     const sources = [...this.sources.values()].filter(s => !s.exited)
     const watched = sources.filter(s => s.consumers.size).length
-    const learned = [...this.limits.values()]
+    const learned = [...this.limits.values()].map(v => v.limit)
     return `Open: ${sources.length} (${watched} watched, ${sources.length - watched} warm) · sessions per system: ${learned.length ? `${Math.min(...learned)} (learned)` : `${DEFAULT_PER_HOST} (default)`}`
       + (this.events.length ? '\n' + this.events.join('\n') : '')
   }
@@ -306,12 +396,13 @@ export class LiveStreamHub {
       // for streams Chromium's player cannot start (no keyframes, unusual formats). Pictures go
       // to the window as raw YUV frames (YUV4MPEG). Grid tiles scale down & cap FPS to save CPU/RAM.
       const maxW = options.maxWidth && options.maxWidth > 0 ? Math.round(options.maxWidth) : 1920
-      const maxFps = options.maxFps && options.maxFps > 0 ? Math.round(options.maxFps) : 0
-      const vf = maxFps > 0
-        ? `fps=${maxFps},scale='min(${maxW},iw)':-2:flags=fast_bilinear`
-        : `scale='min(${maxW},iw)':-2:flags=fast_bilinear`
+      // Cap raw YUV compatibility fallback at 24 fps by default to avoid 90+ MB/s IPC churn on 4K/60 cameras.
+      const maxFps = options.maxFps && options.maxFps > 0 ? Math.round(options.maxFps) : 24
+      // Clamp both width and height (e.g. portrait doorbells) so raw frames stay well under MAX_CONSUMER_BACKLOG.
+      const scaleFilter = `scale='min(${maxW},iw)':'min(${maxW},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear`
+      const vf = `fps=${maxFps},${scaleFilter}`
       args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.hardware, realtime: true }), '-map', '0:v:0', '-an',
-        '-vf', vf, '-pix_fmt', 'yuv420p', '-fps_mode', maxFps > 0 ? 'cfr' : 'passthrough', '-f', 'yuv4mpegpipe', 'pipe:1']
+        '-vf', vf, '-pix_fmt', 'yuv420p', '-fps_mode', 'cfr', '-f', 'yuv4mpegpipe', 'pipe:1']
     } else {
       args = [...rtspInput(stream, { lowLatency: options.lowLatency, deepProbe: options.deepProbe, hardware: options.transcode && options.hardware, realtime: true }), '-map', '0:v:0']
       if (options.transcode) args.push(...videoEncoderArgs('live'))
@@ -321,8 +412,8 @@ export class LiveStreamHub {
       args.push('-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', '-flush_packets', '1', 'pipe:1')
     }
     const source: Source = {
-      key, process: new FfmpegProcess(args, { stdout: true }), queue: new ChunkQueue(), init: [], initDone: false, moof: null,
-      gop: [], gopBytes: 0, gopValid: false, consumers: new Set(), linger: null, exited: false,
+      key, process: new FfmpegProcess(args, { stdout: true }), queue: new ChunkQueue(), init: [], initDone: false, videoTrackId: null, moof: null,
+      gop: [], gopBytes: 0, gopValid: false, consumers: new Set(), prewarmOwner: null, linger: null, exited: false,
       host: hostOf(stream), camera, idleSince: Date.now(), keepUntil: 0, startedAt: Date.now(), initAt: 0, videoAt: 0, stopping: false,
       raw: !!options.decode, frameBytes: 0
     }
@@ -359,14 +450,18 @@ export class LiveStreamHub {
       const type = box.toString('latin1', 4, 8)
       if (!source.initDone && (type === 'ftyp' || type === 'moov')) {
         source.init.push(box)
-        if (type === 'moov') { source.initDone = true; source.initAt = Date.now() }
+        if (type === 'moov') {
+          source.videoTrackId = parseVideoTrackId(box)
+          source.initDone = true
+          source.initAt = Date.now()
+        }
         this.broadcast(source, box)
       } else if (type === 'moof') {
         source.moof = box
       } else if (type === 'mdat' && source.moof) {
         const fragment = Buffer.concat([source.moof, box])
         if (!source.videoAt) source.videoAt = Date.now()
-        const isKey = fragmentStartsWithKeyframe(source.moof)
+        const isKey = fragmentStartsWithKeyframe(source.moof, source.videoTrackId)
         if (isKey) { source.gop = []; source.gopBytes = 0; source.gopValid = true }
         source.moof = null
         if (source.gopValid) {
@@ -419,7 +514,9 @@ export class LiveStreamHub {
     const controller = consumer.controller
     if (!controller || consumer.closed) return
     // Raw pictures: a viewer that falls behind skips pictures instead (always shows the latest).
-    if (!initial && consumer.source.raw && consumer.source.initDone && data !== consumer.source.init[0] && (controller.desiredSize ?? 0) < -2 * consumer.source.frameBytes) return
+    // Cap the skip threshold below MAX_CONSUMER_BACKLOG so large portrait frames skip instead of disconnecting.
+    const rawSkipLimit = Math.min(2 * consumer.source.frameBytes, Math.floor(MAX_CONSUMER_BACKLOG / 2))
+    if (!initial && consumer.source.raw && consumer.source.initDone && data !== consumer.source.init[0] && (controller.desiredSize ?? 0) < -rawSkipLimit) return
     // A viewer that cannot keep up is disconnected rather than slowing the shared camera feed.
     if (!initial && (controller.desiredSize ?? 0) < -MAX_CONSUMER_BACKLOG) { this.close(consumer.id); return }
     try { controller.enqueue(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) } catch { this.close(consumer.id) }
@@ -430,6 +527,7 @@ export class LiveStreamHub {
     const key = this.sourceKey(stream, options)
     let source = this.sources.get(key)
     if (!source || source.exited) source = this.spawn(stream, options, key, camera)
+    source.prewarmOwner = null
     if (source.linger) { clearTimeout(source.linger); source.linger = null }
     const id = randomUUID()
     const consumer: Consumer = {
@@ -458,6 +556,7 @@ export class LiveStreamHub {
     const existing = this.sources.get(key)
     const host = hostOf(stream)
     if (existing && !existing.exited) {
+      if (!existing.consumers.size) existing.prewarmOwner = owner
       if (keep) existing.keepUntil = Date.now() + KEEP_MS
       if (!existing.consumers.size && existing.linger) {
         clearTimeout(existing.linger)
@@ -473,7 +572,9 @@ export class LiveStreamHub {
     const open = [...this.sources.values()].filter(s => s.host === host && !s.exited)
     if (open.length >= this.limitFor(host) && (!keep || !open.some(s => !s.consumers.size))) return
     const id = this.open(stream, options, owner, camera)
-    if (keep) this.consumers.get(id)!.source.keepUntil = Date.now() + KEEP_MS
+    const src = this.consumers.get(id)!.source
+    src.prewarmOwner = owner
+    if (keep) src.keepUntil = Date.now() + KEEP_MS
     this.close(id)
   }
 
@@ -533,6 +634,7 @@ export class LiveStreamHub {
   /** Security release (lock, sign-out, window gone): no lingering connections. */
   closeOwner(owner: number): void {
     for (const consumer of [...this.consumers.values()]) if (consumer.owner === owner) this.close(consumer.id, false)
+    for (const source of [...this.sources.values()]) if (!source.consumers.size && source.prewarmOwner === owner) this.stopSource(source)
   }
 
   closeAll(): void {

@@ -33,6 +33,8 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
 
   const reset = useCallback(() => {
     stopDrag()
+    zoomRef.current = MIN_ZOOM
+    panRef.current = { x: 0, y: 0 }
     setZoom(MIN_ZOOM)
     setPan({ x: 0, y: 0 })
     setDragging(false)
@@ -40,6 +42,24 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
 
   useEffect(() => { reset() }, [resetKey, reset])
   useEffect(() => () => stopDrag(), [stopDrag])
+
+  // Re-clamp pan when the stage resizes (window resize, entering/exiting fullscreen) so video never slips off-screen.
+  useEffect(() => {
+    const el = stage.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      const z = zoomRef.current
+      if (z <= MIN_ZOOM) return
+      const r = el.getBoundingClientRect()
+      const clamped = clampPan(panRef.current, z, r.width, r.height)
+      if (clamped.x !== panRef.current.x || clamped.y !== panRef.current.y) {
+        panRef.current = clamped
+        setPan(clamped)
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [stage, resetKey])
 
   const applyZoom = useCallback((nextZoom: number, focal?: { cx: number; cy: number; width: number; height: number }) => {
     const z = clampZoom(nextZoom)
@@ -50,8 +70,12 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
       return { cx: 0, cy: 0, width: r?.width ?? 0, height: r?.height ?? 0 }
     })()
     if (z <= MIN_ZOOM) {
+      stopDrag()
+      zoomRef.current = MIN_ZOOM
+      panRef.current = { x: 0, y: 0 }
       setZoom(MIN_ZOOM)
       setPan({ x: 0, y: 0 })
+      setDragging(false)
       return
     }
     const ratio = z / oldZoom
@@ -59,9 +83,11 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
       { x: rect.cx - (rect.cx - oldPan.x) * ratio, y: rect.cy - (rect.cy - oldPan.y) * ratio },
       z, rect.width, rect.height
     )
+    zoomRef.current = z
+    panRef.current = nextPan
     setZoom(z)
     setPan(nextPan)
-  }, [stage])
+  }, [stage, stopDrag])
 
   const zoomIn = useCallback(() => applyZoom(zoomRef.current * 1.3), [applyZoom])
   const zoomOut = useCallback(() => applyZoom(zoomRef.current / 1.3), [applyZoom])
@@ -92,7 +118,9 @@ export function useZoomPan(stage: RefObject<HTMLElement | null>, resetKey: strin
       const dx = ev.clientX - startX, dy = ev.clientY - startY
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragged.current = true
       const r = stage.current?.getBoundingClientRect()
-      setPan(clampPan({ x: origin.x + dx, y: origin.y + dy }, zoomRef.current, r?.width ?? 0, r?.height ?? 0))
+      const nextPan = clampPan({ x: origin.x + dx, y: origin.y + dy }, zoomRef.current, r?.width ?? 0, r?.height ?? 0)
+      panRef.current = nextPan
+      setPan(nextPan)
     }
     const onUp = (): void => {
       setDragging(false)

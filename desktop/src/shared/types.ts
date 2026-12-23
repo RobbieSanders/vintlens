@@ -162,7 +162,7 @@ export interface OnvifAddInput {
   groupLabel?: string
 }
 
-export type PluginCapability = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg' | 'history' | 'pushEvents'
+export type PluginCapability = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg' | 'history' | 'pushEvents' | 'panelLess'
 
 export interface PluginSetupField {
   name: string

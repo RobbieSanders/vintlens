@@ -148,7 +148,20 @@ jobs:
           }
       - name: Mark older releases as outdated
         if: ${{ github.event_name == 'push' || inputs.publish }}
+        shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: python ../.github/scripts/mark-old-releases.py
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+          BRIDGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ vars.ARGUSVIEW_UPDATE_REPO || github.repository }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          $env:GH_TOKEN = $env:RELEASES_TOKEN
+          $env:GH_REPO = $env:TARGET_REPO
+          python ../.github/scripts/mark-old-releases.py
+          if ($LASTEXITCODE -ne 0) { throw "Failed to mark old releases in $env:TARGET_REPO" }
+          if ($env:TARGET_REPO -ne $env:SOURCE_REPO) {
+            $env:GH_TOKEN = $env:BRIDGE_TOKEN
+            $env:GH_REPO = $env:SOURCE_REPO
+            python ../.github/scripts/mark-old-releases.py
+            if ($LASTEXITCODE -ne 0) { throw "Failed to mark old releases in $env:SOURCE_REPO" }
+          }

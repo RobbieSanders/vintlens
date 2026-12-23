@@ -21,7 +21,7 @@ const INVOKE = new Set([
 ])
 const SEND = new Set(['access:screen', 'access:touch', 'popup:height'])
 const EVENTS = new Set([
-  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'sources:updated', 'plugins:updated', 'plugins:pending-install', 'update:status',
+  'access:expired', 'access:suspended', 'access:resume', 'access:settings-expired', 'access:notification-entry', 'access:renew-prompt', 'window:visibility', 'window:fullscreen', 'alert:camera', 'toast', 'clip:status', 'cameras:updated', 'sources:updated', 'plugins:updated', 'plugins:pending-install', 'update:status',
   'popup:payload', 'popup:stop-preview', 'popup:local-clip', 'popup:status'
 ])
 

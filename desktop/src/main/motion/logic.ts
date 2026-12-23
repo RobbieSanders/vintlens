@@ -1,6 +1,6 @@
 // Ports of LocalMotionDetector, PersonPresence, PersonValidation and LocalClipHandoff.
 // Frames are 8-bit RGB (3 bytes per pixel).
-import { boxAllowedByZone, parseZone } from '../../shared/zones'
+import { boxAllowedByZone, parseZone, pointInPolygon, zoneShapeCount } from '../../shared/zones'
 
 export const WIDTH = 640
 export const HEIGHT = 360
@@ -38,8 +38,7 @@ export class LocalMotionDetector {
   }
 }
 
-function downsampleLuma(rgb: Uint8Array, width: number, height: number, gw: number, gh: number): Uint8Array {
-  const out = new Uint8Array(gw * gh)
+function downsampleLumaInto(rgb: Uint8Array, width: number, height: number, gw: number, gh: number, out: Uint8Array): Uint8Array {
   const sx = width / gw, sy = height / gh
   for (let gy = 0; gy < gh; gy++) {
     const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.min(height, Math.floor((gy + 1) * sy)))
@@ -59,8 +58,8 @@ function downsampleLuma(rgb: Uint8Array, width: number, height: number, gw: numb
   return out
 }
 
-function medianShift(curr: Uint8Array, ref: Float32Array | Uint8Array): number {
-  const hist = new Int32Array(511)
+function medianShiftWithHist(curr: Uint8Array, ref: Float32Array | Uint8Array, hist: Int32Array): number {
+  hist.fill(0)
   for (let i = 0; i < curr.length; i++) {
     const d = Math.max(-255, Math.min(255, Math.round(curr[i] - ref[i])))
     hist[d + 255]++
@@ -79,6 +78,8 @@ function medianShift(curr: Uint8Array, ref: Float32Array | Uint8Array): number {
  * Suppresses stationary false positives (TVs, lamps, furniture, parked cars) that sit in the
  * learned static background without foreground difference or pixel motion, while preserving
  * real people who walk into view and then stand or sit still.
+ * Reuses preallocated typed arrays to avoid per-frame GC churn, and supports zone-aware masking
+ * so motion inside masked areas never wakes ONNX or triggers ROI zoom.
  */
 export interface PreparedSceneFrame {
   gw: number
@@ -91,6 +92,12 @@ export interface PreparedSceneFrame {
 export class SceneBackground {
   private bg: Float32Array | null = null
   private prev: Uint8Array | null = null
+  private currBuf: Uint8Array | null = null
+  private alphaBuf: Float32Array | null = null
+  private readonly histBuf = new Int32Array(511)
+  private zoneRaw = ''
+  private zoneMask: Uint8Array | null = null
+  private zoneMaskDim = ''
   private gw = 0
   private gh = 0
 
@@ -99,6 +106,47 @@ export class SceneBackground {
     this.prev = null
     this.gw = 0
     this.gh = 0
+  }
+
+  /** Configures the camera's active/masked detection zone so checkActivity() and motionRegion() ignore masked areas. */
+  setZone(zoneRaw: string): void {
+    const clean = zoneRaw || 'Full frame'
+    if (clean === this.zoneRaw) return
+    this.zoneRaw = clean
+    this.zoneMask = null
+    this.zoneMaskDim = ''
+  }
+
+  private getZoneMask(gw: number, gh: number): Uint8Array | null {
+    if (!this.zoneRaw || this.zoneRaw === 'Full frame') return null
+    const dim = `${gw}x${gh}`
+    if (this.zoneMask && this.zoneMaskDim === dim) return this.zoneMask
+    const parsed = parseZone(this.zoneRaw)
+    if (parsed.mode === 'full' || !zoneShapeCount(parsed)) {
+      this.zoneMask = null
+      this.zoneMaskDim = dim
+      return null
+    }
+    const mask = new Uint8Array(gw * gh)
+    for (let y = 0; y < gh; y++) {
+      const ny = (y + 0.5) / gh
+      const row = y * gw
+      for (let x = 0; x < gw; x++) {
+        const nx = (x + 0.5) / gw
+        const hitRect = parsed.rects.some(r => nx >= r.left && nx <= r.right && ny >= r.top && ny <= r.bottom)
+        const hitPoly = !hitRect && (parsed.polygons?.some(poly => pointInPolygon(nx, ny, poly)) ?? false)
+        const hit = hitRect || hitPoly
+        mask[row + x] = (parsed.mode === 'include' ? hit : !hit) ? 1 : 0
+      }
+    }
+    this.zoneMask = mask
+    this.zoneMaskDim = dim
+    return mask
+  }
+
+  private commitPrev(curr: Uint8Array): void {
+    if (!this.prev || this.prev.length !== curr.length) this.prev = new Uint8Array(curr.length)
+    this.prev.set(curr)
   }
 
   /**
@@ -110,7 +158,9 @@ export class SceneBackground {
     if (width <= 0 || height <= 0 || rgb.length < width * height * 3) return null
     const gw = Math.min(width, 160)
     const gh = Math.min(height, 90)
-    const curr = downsampleLuma(rgb, width, height, gw, gh)
+    const total = gw * gh
+    if (!this.currBuf || this.currBuf.length !== total) this.currBuf = new Uint8Array(total)
+    const curr = downsampleLumaInto(rgb, width, height, gw, gh, this.currBuf)
     if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) {
       return { gw, gh, curr, bgShift: 0, prevShift: 0 }
     }
@@ -118,8 +168,8 @@ export class SceneBackground {
       gw,
       gh,
       curr,
-      bgShift: medianShift(curr, this.bg),
-      prevShift: medianShift(curr, this.prev)
+      bgShift: medianShiftWithHist(curr, this.bg, this.histBuf),
+      prevShift: medianShiftWithHist(curr, this.prev, this.histBuf)
     }
   }
 
@@ -130,15 +180,17 @@ export class SceneBackground {
     if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return true
     const bg = this.bg
     const prev = this.prev
+    const mask = this.getZoneMask(gw, gh)
     const total = gw * gh
     let fg = 0, mot = 0
     for (let i = 0; i < total; i++) {
+      if (mask && mask[i] === 0) continue
       if (Math.abs(curr[i] - bg[i] - bgShift) >= 18) fg++
       if (Math.abs(curr[i] - prev[i] - prevShift) >= 16) mot++
       if (fg >= 8 || mot >= 8) return true
     }
     for (let i = 0; i < total; i++) bg[i] += 0.05 * (curr[i] - bg[i])
-    this.prev = curr
+    this.commitPrev(curr)
     return false
   }
 
@@ -153,11 +205,13 @@ export class SceneBackground {
     if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) return null
     const bg = this.bg
     const prev = this.prev
+    const mask = this.getZoneMask(gw, gh)
     let minX = gw, minY = gh, maxX = -1, maxY = -1, count = 0
     for (let y = 0; y < gh; y++) {
       const row = y * gw
       for (let x = 0; x < gw; x++) {
         const i = row + x
+        if (mask && mask[i] === 0) continue
         if (Math.abs(curr[i] - prev[i] - prevShift) >= 16 || Math.abs(curr[i] - bg[i] - bgShift) >= 22) {
           count++
           if (x < minX) minX = x
@@ -181,6 +235,26 @@ export class SceneBackground {
     }
   }
 
+  /**
+   * Seeds or smoothly adapts the background without rejecting detections (used when ignoreStatic is off
+   * so Motion-ROI zoom still works cleanly).
+   */
+  updateBackground(prepared: PreparedSceneFrame | null): void {
+    if (!prepared) return
+    const { gw, gh, curr } = prepared
+    if (!this.bg || !this.prev || this.gw !== gw || this.gh !== gh) {
+      this.gw = gw
+      this.gh = gh
+      this.bg = Float32Array.from(curr)
+      this.commitPrev(curr)
+      return
+    }
+    const bg = this.bg
+    const total = gw * gh
+    for (let i = 0; i < total; i++) bg[i] += 0.05 * (curr[i] - bg[i])
+    this.commitPrev(curr)
+  }
+
   evaluate(
     rgb: Uint8Array,
     width: number,
@@ -200,7 +274,7 @@ export class SceneBackground {
       this.gw = gw
       this.gh = gh
       this.bg = Float32Array.from(curr)
-      this.prev = curr
+      this.commitPrev(curr)
       return { active: [], keptIndices: [], staticRejected: boxes.length }
     }
 
@@ -219,8 +293,8 @@ export class SceneBackground {
       if (Math.abs(curr[i] - prev[i] - prevShift) >= 16) globalMot++
     }
     if (!keepPresent && rawGlobalFg / totalCells > 0.78 && globalFg / totalCells >= 0.4 && globalMot / totalCells >= 0.4) {
-      this.bg = Float32Array.from(curr)
-      this.prev = curr
+      this.bg.set(curr)
+      this.commitPrev(curr)
       return { active: [], keptIndices: [], staticRejected: boxes.length }
     }
 
@@ -259,7 +333,8 @@ export class SceneBackground {
 
     // Adapt background outside active detections; freeze inside active boxes so a person who
     // walks in and sits still remains foreground.
-    const alphaMap = new Float32Array(totalCells)
+    if (!this.alphaBuf || this.alphaBuf.length !== totalCells) this.alphaBuf = new Float32Array(totalCells)
+    const alphaMap = this.alphaBuf
     alphaMap.fill(0.05)
     for (const r of boxRegions) {
       const a = r.freeze ? 0 : 0.004
@@ -274,41 +349,69 @@ export class SceneBackground {
       const a = alphaMap[i]
       if (a > 0) bg[i] += a * (curr[i] - bg[i])
     }
-    this.prev = curr
+    this.commitPrev(curr)
     return { active, keptIndices, staticRejected }
   }
 }
 
+export type PresenceLabel = 'person' | 'vehicle' | 'animal'
+
+interface PresenceSlot {
+  present: boolean
+  presentSince: number
+  lingerFired: boolean
+  absentSince: number
+  absentFrames: number
+}
+
+const emptySlot = (): PresenceSlot => ({ present: false, presentSince: -1, lingerFired: false, absentSince: -1, absentFrames: 0 })
+
 export class PersonPresence {
-  private present = false
-  private presentSince = -1
-  private lingerFired = false
-  private absentSince = -1
-  private absentFrames = 0
-  observe(person: boolean, now: number): boolean {
-    if (person) {
-      const entered = !this.present
-      if (entered) { this.presentSince = now; this.lingerFired = false }
-      this.present = true; this.absentSince = -1; this.absentFrames = 0
+  private readonly slots: Record<PresenceLabel, PresenceSlot> = {
+    person: emptySlot(),
+    vehicle: emptySlot(),
+    animal: emptySlot()
+  }
+
+  observe(present: boolean, now: number, label: PresenceLabel = 'person'): boolean {
+    const slot = this.slots[label]
+    if (present) {
+      const entered = !slot.present
+      if (entered) { slot.presentSince = now; slot.lingerFired = false }
+      slot.present = true; slot.absentSince = -1; slot.absentFrames = 0
       return entered
     }
-    if (!this.present) return false
-    if (this.absentSince < 0) this.absentSince = now
-    this.absentFrames++
-    if (this.absentFrames >= 3 && now - this.absentSince >= 8000) {
-      this.present = false; this.presentSince = -1; this.lingerFired = false; this.absentSince = -1; this.absentFrames = 0
+    if (!slot.present) return false
+    if (slot.absentSince < 0) slot.absentSince = now
+    slot.absentFrames++
+    if (slot.absentFrames >= 3 && now - slot.absentSince >= 8000) {
+      this.slots[label] = emptySlot()
     }
     return false
   }
-  /** Fires once per presence episode when someone remains continuously present for >= lingerMs. */
-  checkLingering(now: number, lingerMs: number): boolean {
-    if (!this.present || this.lingerFired || lingerMs <= 0 || this.presentSince < 0) return false
-    if (now - this.presentSince >= lingerMs) { this.lingerFired = true; return true }
+
+  /** Fires once per presence episode when `label` (default 'person') remains continuously present for >= lingerMs. */
+  checkLingering(now: number, lingerMs: number, label: PresenceLabel = 'person'): boolean {
+    const slot = this.slots[label]
+    if (!slot.present || slot.lingerFired || lingerMs <= 0 || slot.presentSince < 0) return false
+    if (now - slot.presentSince >= lingerMs) { slot.lingerFired = true; return true }
     return false
   }
-  isPresent(): boolean { return this.present }
-  pause(): void { this.absentSince = -1; this.absentFrames = 0 }
-  reset(): void { this.present = false; this.presentSince = -1; this.lingerFired = false; this.pause() }
+
+  isPresent(label?: PresenceLabel): boolean {
+    if (label) return this.slots[label].present
+    return this.slots.person.present || this.slots.vehicle.present || this.slots.animal.present
+  }
+
+  pause(): void {
+    for (const slot of Object.values(this.slots)) { slot.absentSince = -1; slot.absentFrames = 0 }
+  }
+
+  reset(): void {
+    this.slots.person = emptySlot()
+    this.slots.vehicle = emptySlot()
+    this.slots.animal = emptySlot()
+  }
 }
 
 export interface Box { left: number; top: number; right: number; bottom: number; confidence: number; label?: 'person' | 'vehicle' | 'animal' }
@@ -334,8 +437,23 @@ export function reject(b: Box, zone: string): string | null {
   const maxAspect = b.label === 'vehicle' || b.label === 'animal' ? 3.6 : highConf ? 2.4 : 1.8
   if (f(f(w * 320) / f(h * 180)) > f(maxAspect)) return 'Rejected wide box'
   const parsed = parseZone(zone)
-  if (!boxAllowedByZone(b, parsed)) return parsed.mode === 'include' ? 'Outside active zone' : 'Inside masked zone'
+  // For include (active) zones, accept either the box center or ground-plane feet anchor so tall people
+  // standing on a porch/driveway aren't rejected when their torso extends above the upper zone edge.
+  const allowed = parsed.mode === 'include'
+    ? (boxAllowedByZone(b, parsed, 'ground') || boxAllowedByZone(b, parsed, 'center'))
+    : boxAllowedByZone(b, parsed, 'center')
+  if (!allowed) return parsed.mode === 'include' ? 'Outside active zone' : 'Inside masked zone'
   return null
+}
+
+function pairScore(a: Box, b: Box): number {
+  if (!related(a, b)) return -1
+  const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+  const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+  const inter = w * h, union = width(a) * height(a) + width(b) * height(b) - inter
+  const iou = union > 0 ? inter / union : 0
+  const dist = Math.hypot(cx(a) - cx(b), cy(a) - cy(b))
+  return iou + Math.max(0, 1 - dist) * 0.1
 }
 
 export function related(a: Box, b: Box): boolean {
@@ -364,21 +482,46 @@ export class Tracker {
     const next: { box: Box; mask: number }[] = []
     this.best = 0
     const strict = mode === 'Strict'
-    for (const b of boxes) {
-      let mask = 1
-      for (const t of this.tracks) if (related(t.box, b)) {
-        const candidate = ((t.mask << 1) & 31) | 1
-        if (bitCount(candidate) > bitCount(mask)) mask = candidate
+    // Greedy 1-to-1 IoU/proximity assignment so multiple concurrent objects keep distinct tracks.
+    const candidates: Array<{ ti: number; bi: number; score: number }> = []
+    for (let ti = 0; ti < this.tracks.length; ti++) {
+      for (let bi = 0; bi < boxes.length; bi++) {
+        const s = pairScore(this.tracks[ti].box, boxes[bi])
+        if (s >= 0) candidates.push({ ti, bi, score: s })
       }
-      next.push({ box: b, mask })
+    }
+    candidates.sort((a, b) => b.score - a.score)
+    const matchedTrack = new Set<number>()
+    const matchedBox = new Map<number, number>()
+    for (const c of candidates) {
+      if (matchedTrack.has(c.ti) || matchedBox.has(c.bi)) continue
+      matchedTrack.add(c.ti)
+      matchedBox.set(c.bi, c.ti)
+    }
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const ti = matchedBox.get(bi)
+      const mask = ti !== undefined ? (((this.tracks[ti].mask << 1) & 31) | 1) : 1
+      next.push({ box: boxes[bi], mask })
       this.best = Math.max(this.best, Math.min(Tracker.required(mode), bitCount(mask)))
     }
-    if (!strict) for (const t of this.tracks) {
-      const shifted = (t.mask << 1) & 31
-      if (shifted !== 0 && !boxes.some(b => related(t.box, b))) next.push({ box: t.box, mask: shifted })
+    if (!strict) {
+      for (let ti = 0; ti < this.tracks.length; ti++) {
+        if (matchedTrack.has(ti)) continue
+        const shifted = (this.tracks[ti].mask << 1) & 31
+        if (shifted !== 0) next.push({ box: this.tracks[ti].box, mask: shifted })
+      }
     }
     this.tracks = next
     return this.best >= Tracker.required(mode)
+  }
+  /** Labels that were observed on the latest frame and have reached the required hit count. */
+  confirmedLabels(mode = 'Strict'): Set<PresenceLabel> {
+    const req = Tracker.required(mode)
+    const out = new Set<PresenceLabel>()
+    for (const t of this.tracks) {
+      if ((t.mask & 1) === 1 && bitCount(t.mask) >= req) out.add(t.box.label ?? 'person')
+    }
+    return out
   }
   streak(): number { return this.best }
   reset(): void { this.tracks = []; this.last = -1; this.best = 0 }

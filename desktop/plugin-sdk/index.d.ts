@@ -3,7 +3,7 @@
 // and persist all tokens/secrets through the core app's encrypted DPAPI SecretStore.
 
 export type StreamTransport = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg'
-export type PluginCapability = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg' | 'history' | 'pushEvents'
+export type PluginCapability = 'rtsp' | 'hls' | 'webrtc' | 'mjpeg' | 'history' | 'pushEvents' | 'panelLess'
 
 export interface PluginManifest {
   /** Lowercase letters, numbers, and hyphens (2-41 chars). Cannot be 'rtsp', 'onvif', or 'bridge'. */

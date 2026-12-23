@@ -1,6 +1,7 @@
 // IPC surface for renderer windows. Every camera, recording and settings operation is gated
 // by the AccessController; popups get a separate, narrower set of handlers.
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { copyFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BrowserWindow, app, clipboard, dialog, ipcMain, shell, webContents, type IpcMainInvokeEvent } from 'electron'
 import { buildSafeReport } from './safeReport'
@@ -9,7 +10,7 @@ import type { AccessController } from './access'
 import { cameraView } from './access'
 import type { AlertExtras, AlertPreferences } from './alertPrefs'
 import type { AlertService } from './alertService'
-import { cameraKey, panel } from './core/alertLogic'
+import { panel } from './core/alertLogic'
 import { SafeError, safe } from './core/errors'
 import { selectFfmpegStream, selectStream } from './core/provider'
 import type { LiveStreamHub } from './media/liveStreams'
@@ -31,6 +32,7 @@ import type { Stores } from './store'
 import type { AppLockVault, SessionVault } from './vault'
 import type { AiHardwareProfile, DiagnosticsSnapshot, DvrStatus, ImportedRecording, PendingPluginInstall, PrefScope, PrefValue, PrefsSnapshot, StreamHandle, StreamRequest } from '../shared/types'
 import { addMaskedBox } from '../shared/zones'
+import { prefValueMaxLength } from '../shared/prefKeys'
 
 export interface IpcDeps {
   access: AccessController
@@ -90,6 +92,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   let dvrStartGen = 0
   let hdCheck: { camera: string; check: HdCheck } | null = null
   let hdCheckPending = false
+  let hdCheckGen = 0
 
   const fromMain = (event: IpcMainInvokeEvent | Electron.IpcMainEvent): boolean => event.sender.id === deps.mainWindowId()
   const fromPopup = (event: IpcMainInvokeEvent | Electron.IpcMainEvent): boolean => event.sender.id === deps.popupId()
@@ -110,6 +113,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   const str = (v: unknown, max = 512): string => { if (typeof v !== 'string' || v.length > max) throw new SafeError('Invalid request.'); return v }
 
   const releaseMainMedia = (target?: number | 'all'): void => {
+    hdCheckGen++
     if (hdCheck) { hdCheck.check.cancel(); hdCheck = null }
     hdCheckPending = false
     if (target === 'all') {
@@ -147,6 +151,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const keySet = new Set(cameraKeys)
     if (!keySet.size) return
     if (closePopouts) deps.closePopoutsForCameras?.(keySet)
+    hdCheckGen++
     if (hdCheck && keySet.has(hdCheck.camera)) { hdCheck.check.cancel(); hdCheck = null }
     for (const [id, entry] of [...recorders]) {
       if (keySet.has(entry.camera)) {
@@ -166,12 +171,16 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   handle('access:verify-settings', (_e, pin: unknown) => access.verifySettings(str(pin, 6)))
   handle('access:change-pin', (_e, oldPin: unknown, newPin: unknown) => access.changePin(str(oldPin, 6), str(newPin, 6)))
   handle('access:lock', (_e, message: unknown) => { releaseMainMedia(); sources.cancelAuth(); access.lock(typeof message === 'string' ? message.slice(0, 200) : '') })
-  handle('access:sign-out', () => {
+  handle('access:sign-out', async () => {
     access.signOut()
     deps.closePopouts()
     deps.clearSavedPopouts()
     releaseMainMedia('all')
     sources.cancelAuth()
+    plugins.stopAllWorkers()
+    snapshots.clear()
+    options.clearWebhookSecrets()
+    await vault.sources.clear()
     session.clear()
     deps.localEvents.clear()
     deps.applyLoginItem()
@@ -420,21 +429,17 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const installed = await plugins.installFromZip(targetPath)
     return { installed, plugins: plugins.list() }
   })
-  handle('plugins:install-folder', async (event, maybePath?: unknown) => {
+  handle('plugins:install-folder', async event => {
     access.requireSettings()
-    let targetPath = typeof maybePath === 'string' && maybePath.trim() ? str(maybePath, 1024) : ''
-    if (!targetPath) {
-      const win = BrowserWindow.fromWebContents(event.sender)
-      const opts: Electron.OpenDialogOptions = {
-        title: 'Import camera plugin folder',
-        properties: ['openDirectory']
-      }
-      const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-      if (res.canceled || !res.filePaths.length) return null
-      access.requireSettings()
-      targetPath = res.filePaths[0]
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Import camera plugin folder',
+      properties: ['openDirectory']
     }
-    const installed = await plugins.installFromFolder(targetPath)
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || !res.filePaths.length) return null
+    access.requireSettings()
+    const installed = await plugins.installFromFolder(res.filePaths[0])
     return { installed, plugins: plugins.list() }
   })
   handle('plugins:install-url', async (_e, rawUrl: unknown, maybeSha256?: unknown) => {
@@ -538,7 +543,9 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     if (!access.canView()) return
     // "Keep connected" only applies while the main window is on screen.
     if (keep && (!fromMain(event) || !access.visible())) return
-    const camera = session.camera(str(cameraKey, 256))
+    const key = str(cameraKey, 256)
+    if (access.notificationOnly && (!access.notificationTarget || key !== access.notificationTarget)) return
+    const camera = session.camera(key)
     const stream = camera && camera.capabilities.continuousStream ? selectFfmpegStream(camera.streams, !!hd) : null
     const decoded = !!stream && shouldDecode(stream)
     if (stream && live.count() < 8) live.prewarm(stream, { audio: false, transcode: !decoded && !!transcode, decode: decoded, ...(decoded ? { maxWidth: 960, maxFps: 15 } : {}), lowLatency: true, hardware: true }, event.sender.id, camera!.key, !!keep)
@@ -551,16 +558,18 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   handle('stream:timing', (_e, id: unknown) => { access.requireView(); return live.timing(str(id, 64)) }, 'viewer')
   // The renderer received this stream but could not show it: convert it from now on.
   handle('stream:needs-conversion', (_e, cameraKey: unknown, hd: unknown) => {
-    access.requireView()
-    const camera = session.camera(str(cameraKey, 256))
+    const key = str(cameraKey, 256)
+    access.requireCameraView(key)
+    const camera = session.camera(key)
     const stream = camera && selectStream(camera.streams, !!hd)
     if (stream) markConversion(stream)
   }, 'viewer')
   handle('stream:clear-fixes', () => { access.requireSettings(); clearStreamFixes(); hdTried.clear(); notifyCameras() })
   // HD failed in the normal player and TV-style: hide HD for this camera (remembered 30 days).
   handle('stream:hd-unavailable', (_e, cameraKey: unknown) => {
-    access.requireView()
-    const camera = session.camera(str(cameraKey, 256))
+    const key = str(cameraKey, 256)
+    access.requireCameraView(key)
+    const camera = session.camera(key)
     const hd = camera ? selectStream(camera.streams, true) : null
     if (!camera || !hd || !hd.label.startsWith('HD')) return null
     setHdStatus(hd, 'unavailable')
@@ -569,7 +578,9 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   // True when this camera's stream is already connected (the camera page can start on it instantly).
   handle('stream:is-open', (_e, cameraKey: unknown, hd: unknown, transcode: unknown) => {
     if (!access.canView()) return false
-    const camera = session.camera(str(cameraKey, 256))
+    const key = str(cameraKey, 256)
+    if (access.notificationOnly && (!access.notificationTarget || key !== access.notificationTarget)) return false
+    const camera = session.camera(key)
     const stream = camera && selectStream(camera.streams, !!hd)
     const decoded = !!stream && shouldDecode(stream)
     return !!stream && live.isOpen(stream, { audio: false, transcode: !decoded && !!transcode, decode: decoded, lowLatency: true, hardware: true })
@@ -589,7 +600,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return null
     access.requireView()
-    writeFileSync(result.filePath, Buffer.from(m[1], 'base64'))
+    await writeFile(result.filePath, Buffer.from(m[1], 'base64'))
     return basename(result.filePath)
   }, 'viewer')
   handle('dvr:save-clip', async (event, id: unknown, seconds: unknown, cameraName: unknown) => {
@@ -677,9 +688,10 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
       hdTried.add(camera.key)
       hdCheckPending = true
       const key = camera.key
+      const gen = hdCheckGen
       void live.releaseCamera(key, -1).then(() => {
         hdCheckPending = false
-        if (hdCheck || !access.canView() || access.notificationOnly || live.watched(key) || live.cameraBusy(key)) { hdTried.delete(key); return }
+        if (gen !== hdCheckGen || hdCheck || !access.canView() || access.notificationOnly || live.watched(key) || live.cameraBusy(key)) { hdTried.delete(key); return }
         const check = checkHdStream(hd)
         hdCheck = { camera: key, check }
         void check.result.then(status => {
@@ -795,10 +807,10 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const d = stores.diagnostics
     const timings: string[] = []
     try {
-      const url = await Recordings.link(sources, () => vault.sessionMarker(), history, () => request === clipRequest && access.canView(),
-        label => { d.set('clipRequestState', label); event.sender.send('clip:status', label) },
+      const url = await Recordings.link(sources, () => vault.sessionMarker(), history, () => request === clipRequest && access.canView() && !event.sender.isDestroyed(),
+        label => { d.set('clipRequestState', label); if (!event.sender.isDestroyed()) event.sender.send('clip:status', label) },
         line => { timings.push(line); d.set('clipTiming', timings.join('\n')) })
-      if (request !== clipRequest || !access.canView()) throw new Error('Playback canceled')
+      if (request !== clipRequest || !access.canView() || event.sender.isDestroyed()) throw new Error('Playback canceled')
       const token = media.registerRemote(url, event.sender.id)
       return { url: media.remoteUrl(token), token, timings: timings.join('\n') }
     } catch (e) {
@@ -813,10 +825,10 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const timings: string[] = []
     const began = performance.now()
     try {
-      const file = await Recordings.load(sources, () => vault.sessionMarker(), history, join(deps.cacheRoot, 'event-clips'), () => request === clipRequest && access.canView(),
-        label => { d.set('clipRequestState', label); event.sender.send('clip:status', label) },
+      const file = await Recordings.load(sources, () => vault.sessionMarker(), history, join(deps.cacheRoot, 'event-clips'), () => request === clipRequest && access.canView() && !event.sender.isDestroyed(),
+        label => { d.set('clipRequestState', label); if (!event.sender.isDestroyed()) event.sender.send('clip:status', label) },
         line => { timings.push(line); d.set('clipTiming', timings.join('\n')) })
-      if (request !== clipRequest || !access.canView()) { rmSync(file, { force: true }); throw new Error('Playback canceled') }
+      if (request !== clipRequest || !access.canView() || event.sender.isDestroyed()) { rmSync(file, { force: true }); throw new Error('Playback canceled') }
       d.set('clipRequestState', `Recording retrieved in ${Math.round(performance.now() - began)} ms`)
       const token = media.registerFile(file, event.sender.id)
       files.set(token, { path: file, temporary: true, eventId: str(id, 64) })
@@ -838,14 +850,14 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     if (result.canceled || !result.filePath) return null
     access.requireFullView()
     const existing = typeof token === 'string' ? files.get(token) : undefined
-    if (existing && (!existing.eventId || existing.eventId === eventId) && statSync(existing.path, { throwIfNoEntry: false })?.isFile()) {
-      copyFileSync(existing.path, result.filePath)
+    if (existing && existing.eventId === eventId && statSync(existing.path, { throwIfNoEntry: false })?.isFile()) {
+      await copyFile(existing.path, result.filePath)
       return basename(result.filePath)
     }
     let temp: string | null = null
     try {
       temp = await Recordings.load(sources, () => vault.sessionMarker(), history, join(deps.cacheRoot, 'event-clips'), () => access.canView(), () => {}, () => {})
-      copyFileSync(temp, result.filePath)
+      await copyFile(temp, result.filePath)
       return basename(result.filePath)
     } catch (e) {
       throw new SafeError(Recordings.safeClipError(e))
@@ -896,7 +908,13 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   const snapshot = (): PrefsSnapshot => {
     if (!access.canView()) return { alerts: {}, security: {}, layout: {}, app: {} }
     const alertsAll = stores.alerts.all()
-    if (!access.canSettings()) {
+    if (access.canSettings()) {
+      const wh = options.webhookSecrets()
+      if (wh.url) alertsAll.webhookUrl = wh.url
+      else delete alertsAll.webhookUrl
+      if (wh.secret) alertsAll.webhookSecret = wh.secret
+      else delete alertsAll.webhookSecret
+    } else {
       delete alertsAll.webhookSecret
       delete alertsAll.webhookUrl
     }
@@ -905,14 +923,18 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   handle('prefs:get', () => snapshot(), 'viewer')
   handle('prefs:set', (_e, scope: PrefScope, key: unknown, value: PrefValue) => {
     const k = str(key, 300)
-    const maxLen = k.startsWith('localDetectionZone') ? 4096 : k === 'webhookUrl' ? 2048 : 1024
+    const maxLen = prefValueMaxLength(k)
     if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > maxLen)) throw new SafeError('Invalid request.')
     if (scope === 'layout' && VIEW_LAYOUT_KEYS.test(k)) access.requireView()
     else if (scope === 'app' && VIEW_APP_KEYS.test(k)) access.requireView()
     else if (['alerts', 'security', 'layout', 'app'].includes(scope)) access.requireSettings()
     else throw new SafeError('Invalid request.')
     if (scope === 'alerts' && k === 'enabled' && value === true && !appLock.exists()) throw new SafeError('Set up your PIN first.')
-    stores[scope].set(k, value)
+    if (scope === 'alerts' && (k === 'webhookUrl' || k === 'webhookSecret')) {
+      options.setWebhookSecrets(k === 'webhookUrl' ? { url: String(value) } : { secret: String(value) })
+    } else {
+      stores[scope].set(k, value)
+    }
     if (scope === 'alerts' && EVENT_TOGGLE_KEYS.has(k)) stores.alerts.set('profile', 'Custom')
     if (scope === 'alerts' && (k === 'enabled' || k === 'startWithWindows')) deps.applyLoginItem()
     if (scope === 'alerts' && k === 'globalHotkeys') deps.applyGlobalHotkeys()
@@ -927,17 +949,23 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     if (viewOnlyLayout) access.requireView()
     else access.requireSettings()
     const clean: Record<string, PrefValue> = {}
+    const webhookPatch: { url?: string; secret?: string } = {}
     for (const [key, value] of entries) {
       const k = str(key, 300)
-      const maxLen = k.startsWith('localDetectionZone') ? 4096 : k === 'webhookUrl' ? 2048 : 1024
+      const maxLen = prefValueMaxLength(k)
       if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > maxLen)) throw new SafeError('Invalid request.')
       if (scope === 'alerts' && k === 'enabled' && value === true && !appLock.exists()) throw new SafeError('Set up your PIN first.')
+      if (scope === 'alerts' && k === 'webhookUrl') { webhookPatch.url = String(value); continue }
+      if (scope === 'alerts' && k === 'webhookSecret') { webhookPatch.secret = String(value); continue }
       clean[k] = value as PrefValue
+    }
+    if (scope === 'alerts' && (webhookPatch.url !== undefined || webhookPatch.secret !== undefined)) {
+      options.setWebhookSecrets(webhookPatch)
     }
     if (scope === 'alerts' && !('profile' in clean) && Object.keys(clean).some(k => EVENT_TOGGLE_KEYS.has(k))) {
       clean.profile = 'Custom'
     }
-    stores[scope].setMany(clean)
+    if (Object.keys(clean).length) stores[scope].setMany(clean)
     if (scope === 'alerts' && ('enabled' in clean || 'startWithWindows' in clean)) deps.applyLoginItem()
     if (scope === 'alerts' && 'globalHotkeys' in clean) deps.applyGlobalHotkeys()
     if (scope === 'security' && ('mode' in clean || 'hours' in clean)) access.regrant()
@@ -966,14 +994,14 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   })
   handle('prefs:alert-cameras', () => {
     access.requireSettings()
-    return session.cameras.map(c => ({ key: c.key, name: c.name, enabled: options.cameraEnabled(panel(c.key), c.name) }))
+    return session.cameras.map(c => ({ key: c.key, name: c.name, enabled: options.cameraEnabled(panel(c.key), c.name, c.key) }))
   })
   handle('prefs:set-alert-cameras', (_e, values: unknown) => {
     access.requireSettings()
     if (!values || typeof values !== 'object') throw new SafeError('Invalid request.')
     for (const c of session.cameras) {
       const v = (values as Record<string, unknown>)[c.key]
-      if (typeof v === 'boolean') options.put(cameraKey(panel(c.key), c.name), v)
+      if (typeof v === 'boolean') options.setCameraEnabled(c.key, panel(c.key), c.name, v)
     }
     return snapshot()
   })
@@ -1080,7 +1108,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const result = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
     if (result.canceled || !result.filePath) return null
     access.requireFullView()
-    copyFileSync(path, result.filePath)
+    await copyFile(path, result.filePath)
     return basename(result.filePath)
   })
   handle('local-events:delete', (_e, id: unknown) => { access.requireFullView(); deps.localEvents.remove(str(id, 64)) })

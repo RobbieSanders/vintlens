@@ -23,7 +23,7 @@ import { extractPluginIntentFromArgv, parsePluginIntent } from './plugins/deepLi
 import { PluginManager } from './plugins/manager'
 import { SourceManager } from './sources'
 import { openStores } from './store'
-import { AppLockVault, SessionVault, SourceVault } from './vault'
+import { AppLockVault, SessionVault, SourceVault, WebhookSecretVault } from './vault'
 import { loadWindowBounds, nextPopoutBounds } from './windowBounds'
 import type { PendingPluginInstall } from '../shared/types'
 
@@ -88,14 +88,15 @@ app.whenReady().then(async () => {
   TimeShiftRecorder.clearStale(cacheRoot)
   try { rmSync(join(cacheRoot, 'event-clips'), { recursive: true, force: true }) } catch { /* best effort */ }
   const stores = openStores(join(userData, 'preferences'))
-  const options = new AlertPreferences(stores.alerts)
-  const extras = new AlertExtras(stores.alertHistory)
-  const localEvents = new LocalEventStore(cacheRoot, stores.app.str('localEventsDir', ''))
   const box = {
     available: () => safeStorage.isEncryptionAvailable(),
     encrypt: (plain: string) => safeStorage.encryptString(plain),
     decrypt: (data: Buffer) => safeStorage.decryptString(data)
   }
+  const webhookVault = new WebhookSecretVault(join(userData, 'webhook_vault.bin'), box)
+  const options = new AlertPreferences(stores.alerts, webhookVault)
+  const extras = new AlertExtras(stores.alertHistory)
+  const localEvents = new LocalEventStore(cacheRoot, stores.app.str('localEventsDir', ''))
   const appLock = new AppLockVault(join(userData, 'app_lock_vault.bin'), box)
   const sourceVault = new SourceVault(join(userData, 'sources_vault.bin'), box)
   const vault = new SessionVault(appLock, sourceVault)
@@ -130,6 +131,13 @@ app.whenReady().then(async () => {
 
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   electronSession.defaultSession.setPermissionCheckHandler(() => false)
+  // Dev-only Vite HMR WebSocket allowance via onHeadersReceived; packaged production HTML has zero ws://localhost:*.
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
+    const devCsp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: vlmedia:; connect-src 'self' vlmedia: ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    electronSession.defaultSession.webRequest.onHeadersReceived({ urls: ['http://localhost:*/*', 'http://127.0.0.1:*/*'] }, (details, callback) => {
+      callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [devCsp] } })
+    })
+  }
   protocol.handle(SCHEME, request => media.handle(request))
 
   const send = (channel: string, payload?: unknown): void => {
@@ -195,7 +203,14 @@ app.whenReady().then(async () => {
     startAlerts: () => { if (sources.hasAnyEnabledSource()) alerts.start() },
     stopAlerts: () => alerts.stop(),
     alertsEnabled: () => options.enabled(),
-    clearSources: () => { sources.cancelAuth(); sourceVault.clearSync(); sources.invalidateInventory() },
+    clearSources: () => {
+      sources.cancelAuth()
+      plugins.stopAllWorkers()
+      snapshots.clear()
+      options.clearWebhookSecrets()
+      sourceVault.clearSync()
+      sources.invalidateInventory()
+    },
     clearAlertHistory: () => extras.clear(),
     disableAlerts: () => stores.alerts.set('enabled', false),
     onCamerasLoaded: cameras => appSession.setCameras(cameras),
@@ -349,12 +364,13 @@ app.whenReady().then(async () => {
     getAiHardware: () => loadAiHardware()
   }))
 
-  let updateNotifiedVersion = ''
+  let updateNotifiedKey = ''
   updates.onChange = status => {
     updateTray(trayText)
     if (status.state === 'available' || status.state === 'ready') {
-      if (status.version && status.version !== updateNotifiedVersion && Notification.isSupported() && !windowShown()) {
-        updateNotifiedVersion = status.version
+      const notifyKey = `${status.state}:${status.version}`
+      if (status.version && notifyKey !== updateNotifiedKey && Notification.isSupported() && !windowShown()) {
+        updateNotifiedKey = notifyKey
         const n = new Notification({
           title: status.state === 'ready' ? `ArgusView ${status.version} is ready` : `ArgusView ${status.version} is available`,
           body: status.state === 'ready' ? 'Click to open ArgusView and restart to install.' : 'Click to open ArgusView and download the update.',
@@ -402,7 +418,7 @@ app.whenReady().then(async () => {
     else if (!on && awakeBlocker !== null) { powerSaveBlocker.stop(awakeBlocker); awakeBlocker = null }
   }
   ipcMain.on('popup:height', (event, height: unknown) => {
-    if (event.sender.id === popups.webContentsId && typeof height === 'number') popups.resize(height)
+    if (event.sender.id === popups.webContentsId && typeof height === 'number' && Number.isFinite(height)) popups.resize(height)
   })
 
   let trayText: string | null = null
@@ -475,6 +491,8 @@ app.whenReady().then(async () => {
     win.on('move', scheduleBounds)
     win.on('maximize', scheduleBounds)
     win.on('unmaximize', scheduleBounds)
+    win.on('leave-full-screen', () => send('window:fullscreen', false))
+    win.on('enter-full-screen', () => send('window:fullscreen', true))
     win.once('ready-to-show', () => {
       mainWindowReady = true
       if (!hidden) {

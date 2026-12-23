@@ -1,6 +1,6 @@
 // Renew one source's time-limited sign-in while unlocked; the PIN, other sources and settings are kept.
 // Fully declarative: the form is generated from the source's connector plugin `setupSchema`.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import { Button, Heading, Hint, Progress } from '../components/ui'
 import { Icon } from '../components/Icon'
@@ -35,6 +35,8 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const [status, setStatus] = useState(props.message || (props.step === 'mfa' ? 'Enter the verification code you were just sent.' : `Sign in again to renew ${props.label}.`))
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   const val = (name: string): string => values[name] ?? ''
   const problems = fields.map(f => fieldInvalid(f, val(f.name)))
@@ -46,10 +48,10 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
     setTouched(t => Object.fromEntries(Object.entries(t).filter(([k]) => !secret(k))))
   }
 
-  const leave = (): void => {
-    if (props.returnTo === 'settings') { app.setSettingsCategory('Sources'); app.go({ name: 'settings' }) } else app.go({ name: 'grid' })
+  const leave = (nextStatus = ''): void => {
+    if (props.returnTo === 'settings') { app.setSettingsCategory('Sources'); app.go({ name: 'settings' }, nextStatus) } else app.go({ name: 'grid' }, nextStatus)
   }
-  const back = (): void => { void api.cancelSourceAuth(); leave() }
+  const back = (): void => { void api.cancelSourceAuth().catch(() => {}); leave() }
   const submit = async (): Promise<void> => {
     if (!canSubmit) { if (props.step === 'login') setTouched(Object.fromEntries(fields.map(f => [f.name, true]))); return }
     setBusy(true); setFailed(false); setStatus(`Connecting to ${providerName}…`)
@@ -57,6 +59,7 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
       const result = props.step === 'login'
         ? await api.renewPluginSource(props.instanceId, Object.fromEntries(fields.map(f => [f.name, isSecret(f) ? val(f.name) : val(f.name).trim()]).filter(([, v]) => v !== '')))
         : await api.renewVerifyPluginSource(props.instanceId, code.trim())
+      if (!alive.current) return
       clearSecrets(); setCode('')
       if (result.status === 'mfa_required') {
         app.go({ name: 'renew', instanceId: props.instanceId, label: props.label, step: 'mfa', message: result.prompt, returnTo: props.returnTo })
@@ -64,10 +67,11 @@ export function Renew(props: { instanceId: string; label: string; step: 'login' 
       }
       app.setAllCameras(result.cameras)
       void app.refreshSources()
-      leave()
       const label = result.source.label || props.label
-      window.setTimeout(() => { app.setStatus(`${label} renewed.`); app.toast(`✓ ${label} renewed.`) }, 0)
+      leave(`${label} renewed.`)
+      app.toast(`✓ ${label} renewed.`)
     } catch (e) {
+      if (!alive.current) return
       clearSecrets(); setCode(''); setBusy(false); setFailed(true); setStatus(message(e))
     }
   }

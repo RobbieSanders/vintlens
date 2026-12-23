@@ -74,8 +74,8 @@ export function App(): React.JSX.Element {
   screenRef.current = screen
   const generation = useRef(0)
 
-  const go = useCallback((next: Screen) => { setStatus(''); setScreen(next) }, [])
-  useEffect(() => { api.screen(screen.name); if (['grid', 'settings'].includes(screen.name)) refreshAccess() }, [screen, refreshAccess])
+  const go = useCallback((next: Screen, nextStatus = '') => { generation.current++; setStatus(nextStatus); setScreen(next) }, [])
+  useEffect(() => { api.screen(screen.name); if (['grid', 'settings'].includes(screen.name)) refreshAccess() }, [screen.name, refreshAccess])
 
   const refreshPrefs = useCallback(async (): Promise<PrefsSnapshot> => {
     try {
@@ -129,10 +129,10 @@ export function App(): React.JSX.Element {
   }, [go, refreshPrefs, refreshSources])
 
   const entry = useCallback((text: string) => {
-    const gen = ++generation.current
     clearStills()
     setOverview(null); setOverviewAt(0); setNotificationOnly(false)
     go({ name: 'loading', message: 'Opening your cameras…' })
+    const gen = generation.current
     const ensurePrefs = prefsLoadedRef.current ? Promise.resolve(prefsRef.current) : refreshPrefs()
     Promise.all([api.entry(text), ensurePrefs]).then(([result, loadedPrefs]) => { if (gen === generation.current) applyEntry(result, loadedPrefs) },
       e => { if (gen === generation.current) go({ name: 'pin', message: message(e) }) })
@@ -140,8 +140,10 @@ export function App(): React.JSX.Element {
 
   // The main process answers with access:expired, which re-enters the PIN flow.
   const lock = useCallback((text: string) => {
-    generation.current++
     clearStills()
+    setRecentAlert(null)
+    setPendingInstall(null)
+    if (alertClearTimer.current) { window.clearTimeout(alertClearTimer.current); alertClearTimer.current = null }
     go({ name: 'loading', message: '' })
     api.lock(text).catch(() => entry(text))
   }, [entry, go])
@@ -153,14 +155,25 @@ export function App(): React.JSX.Element {
     const off = [
       api.on('access:expired', payload => {
         const p = payload as { message: string; exit: boolean }
-        generation.current++
         overviewLoading.current = null
         clearStills()
         setNotificationOnly(false)
+        setRecentAlert(null)
+        setPendingInstall(null)
+        if (alertClearTimer.current) { window.clearTimeout(alertClearTimer.current); alertClearTimer.current = null }
         if (p.exit) go({ name: 'blank' })
         else entry(p.message)
       }),
-      api.on('access:suspended', () => { generation.current++; overviewLoading.current = null; clearStills(); setNotificationOnly(false); setWindowVisible(true); go({ name: 'blank' }) }),
+      api.on('access:suspended', () => {
+        overviewLoading.current = null
+        clearStills()
+        setNotificationOnly(false)
+        setRecentAlert(null)
+        setPendingInstall(null)
+        if (alertClearTimer.current) { window.clearTimeout(alertClearTimer.current); alertClearTimer.current = null }
+        setWindowVisible(true)
+        go({ name: 'blank' })
+      }),
       api.on('access:resume', () => { setWindowVisible(true); if (screenRef.current.name === 'blank') entry('') }),
       api.on('window:visibility', visible => setWindowVisible(Boolean(visible))),
       api.on('alert:camera', payload => {
@@ -406,7 +419,7 @@ function ScreenView({ screen }: { screen: Screen }): React.JSX.Element {
     case 'refresh': return <Refresh from={screen.from} />
     case 'single': return <Single key={`${screen.camera.key}:${screen.hd}:${screen.audio}:${screen.dvr}`} {...screen} />
     case 'activity': return <Activity initialTab={screen.tab} />
-    case 'event': return <EventLoading key={screen.event.id + screen.download} event={screen.event} download={screen.download} />
+    case 'event': return <EventLoading key={screen.event.id + screen.download} event={screen.event} download={screen.download} fullscreen={screen.fullscreen} />
     case 'recorded': return <Recorded key={screen.token} {...screen} />
     case 'recordings': return <Recordings from={screen.from} />
     case 'settings': return <Settings />

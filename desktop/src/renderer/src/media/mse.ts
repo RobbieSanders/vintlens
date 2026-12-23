@@ -75,6 +75,7 @@ export interface MsePlayerEvents {
 
 export class MsePlayer {
   private abort = new AbortController()
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   private source: MediaSource | null = null
   private buffer: SourceBuffer | null = null
   private queue: Uint8Array[] = []
@@ -115,6 +116,7 @@ export class MsePlayer {
       return
     }
     const reader = response.body.getReader()
+    this.reader = reader
     let pending = new Uint8Array(0)
     let initialized = false
     try {
@@ -131,13 +133,24 @@ export class MsePlayer {
           if (!moov) { if (pending.length > 4 * 1024 * 1024) throw new Error('Invalid stream'); continue }
           const codecs = codecsFromInit(pending.subarray(0, moov.end))
           if (!codecs) throw new Error('Unrecognized video format')
-          const mime = `video/mp4; codecs="${codecs.join(',')}"`
+          // Prefer exact codec string, then try canonical HEVC hardware-passthrough profiles on Windows Chromium
+          // before falling back to expensive raw YUV compatibility decode for 4K H.265 cameras.
+          let mime = `video/mp4; codecs="${codecs.join(',')}"`
+          if (!MediaSource.isTypeSupported(mime) && codecs.some(c => c.startsWith('hvc1.') || c.startsWith('hev1.'))) {
+            const audioCodecs = codecs.filter(c => !c.startsWith('hvc1.') && !c.startsWith('hev1.'))
+            for (const hevcAlt of ['hvc1.1.6.L120.90', 'hev1.1.6.L120.90', 'hvc1.1.6.L93.B0']) {
+              const candidateMime = `video/mp4; codecs="${[hevcAlt, ...audioCodecs].join(',')}"`
+              if (MediaSource.isTypeSupported(candidateMime)) { mime = candidateMime; break }
+            }
+          }
           if (!MediaSource.isTypeSupported(mime)) { this.stop(); this.events.unsupported(mime); return }
           this.codecs = codecs
           await this.open(mime)
           if (this.stopped) return
           initialized = true
-          this.enqueue(pending)
+          const initialData = pending
+          pending = new Uint8Array(0)
+          this.enqueue(initialData)
           this.events.ready(codecs)
           continue
         }
@@ -146,6 +159,8 @@ export class MsePlayer {
       if (!this.stopped) this.events.ended()
     } catch (e) {
       if (!this.stopped) this.events.failed(e instanceof Error ? e.message : 'Stream failed')
+    } finally {
+      if (this.reader === reader) this.reader = null
     }
   }
 
@@ -202,26 +217,30 @@ export class MsePlayer {
     let offset = 0
     for (const c of this.queue) { data.set(c, offset); offset += c.length }
     this.queue = []
-    this.appended += data.length
     try {
       buffer.appendBuffer(data)
+      this.appended += data.length
     } catch (e) {
       if (e instanceof DOMException && e.name === 'QuotaExceededError') {
         const trimmed = this.trim(true)
         if (trimmed) {
           this.queue.unshift(data)
         } else if (!this.stopped) {
+          this.stop()
           this.events.failed('Playback buffer full')
         }
-      } else if (!this.stopped) this.events.failed('Playback buffer error')
+      } else if (!this.stopped) {
+        this.stop()
+        this.events.failed('Playback buffer error')
+      }
     }
   }
 
   private trim(force: boolean): boolean {
     const buffer = this.buffer
     if (!buffer || buffer.updating || !buffer.buffered.length) return false
-    const start = buffer.buffered.start(0), keep = this.video.currentTime - (force ? 5 : 20)
-    if (keep - start > (force ? 1 : 10)) {
+    const start = buffer.buffered.start(0), keep = this.video.currentTime - (force ? 1 : 20)
+    if (keep - start > (force ? 0.5 : 10)) {
       try { buffer.remove(start, keep); return true } catch { /* retried on next tick */ }
     }
     return false
@@ -260,6 +279,9 @@ export class MsePlayer {
     this.stopped = true
     this.cancelOpen?.()
     this.abort.abort()
+    const r = this.reader
+    this.reader = null
+    if (r) void r.cancel().catch(() => {})
     if (this.timer !== null) window.clearInterval(this.timer)
     this.timer = null
     try { if (this.source?.readyState === 'open') this.source.endOfStream() } catch { /* closing */ }

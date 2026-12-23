@@ -13,7 +13,7 @@ export type { PluginCapability }
 
 export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,40}$/
 export const RESERVED_PLUGIN_IDS = new Set(['rtsp', 'onvif', 'bridge'])
-const VALID_CAPABILITIES = new Set<string>(['rtsp', 'hls', 'webrtc', 'mjpeg', 'history', 'pushEvents'])
+const VALID_CAPABILITIES = new Set<string>(['rtsp', 'hls', 'webrtc', 'mjpeg', 'history', 'pushEvents', 'panelLess'])
 
 export interface PluginManifest {
   id: string

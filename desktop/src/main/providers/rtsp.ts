@@ -15,6 +15,7 @@ import {
   type StreamTransport
 } from '../core/provider'
 import { probeStream, validateStreamUrl } from '../core/streamProbe'
+import { resolveWhepUrl } from '../media/webrtcSignaling'
 import type { SourceRecord, SourceVault } from '../vault'
 import type { CameraUpdateInput, EditableCameraInfo, RtspCameraInput, StreamProbeResult } from '../../shared/types'
 
@@ -109,13 +110,40 @@ export class RtspProvider implements CameraProvider {
     })
   }
 
+  private async probeAnyStream(stream: Stream): Promise<StreamProbeResult> {
+    if (stream.transport !== 'webrtc') return probeStream(stream)
+    // WebRTC/WHEP signaling endpoints cannot be probed by FFmpeg; verify URL reachability via HTTP instead.
+    const started = performance.now()
+    const whepUrl = resolveWhepUrl(stream.address)
+    try {
+      const parsed = new URL(whepUrl)
+      const headers: Record<string, string> = {}
+      if (stream.username || stream.password) {
+        headers.Authorization = 'Basic ' + Buffer.from(`${stream.username}:${stream.password}`, 'utf8').toString('base64')
+      }
+      const res = await fetch(parsed.toString(), { method: 'OPTIONS', headers, redirect: 'manual', signal: AbortSignal.timeout(5000) })
+      await res.body?.cancel().catch(() => {})
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, latencyMs: Math.round(performance.now() - started), detail: 'WebRTC signaling endpoint rejected credentials (HTTP ' + res.status + ').' }
+      }
+      return {
+        ok: true,
+        codec: 'WebRTC',
+        latencyMs: Math.round(performance.now() - started),
+        detail: `WebRTC/WHEP server reachable (HTTP ${res.status}).`
+      }
+    } catch {
+      return { ok: false, latencyMs: Math.round(performance.now() - started), detail: 'Could not reach WebRTC/WHEP signaling server.' }
+    }
+  }
+
   async testConnection(input: RtspCameraInput): Promise<StreamProbeResult> {
     const hdStream = buildRtspStreamFromInput(input, false)
-    const hdRes = await probeStream(hdStream)
+    const hdRes = await this.probeAnyStream(hdStream)
     if (!hdRes.ok) return hdRes
     if (input.sdUrl?.trim()) {
       const sdStream = buildRtspStreamFromInput(input, true)
-      const sdRes = await probeStream(sdStream)
+      const sdRes = await this.probeAnyStream(sdStream)
       if (!sdRes.ok) {
         return {
           ...hdRes,
@@ -158,12 +186,12 @@ export class RtspProvider implements CameraProvider {
     }
 
     if (existing) {
-      const list = parseStoredRtspCameras(existing)
-      if (list.some(c => c.hdUrl.toLowerCase() === hd.address.toLowerCase())) {
-        throw new SafeError(`This camera stream URL is already in ${existing.label}. Edit it in Settings → Camera sources instead.`)
-      }
-      list.push(newEntry)
       const updated = await this.sourceVault.update(existing.instanceId, rec => {
+        const list = parseStoredRtspCameras(rec)
+        if (list.some(c => c.hdUrl.toLowerCase() === hd.address.toLowerCase())) {
+          throw new SafeError(`This camera stream URL is already in ${rec.label}. Edit it in Settings → Camera sources instead.`)
+        }
+        list.push(newEntry)
         rec.metadata.cameras = JSON.stringify(list)
         rec.metadata.status = 'connected'
         rec.metadata.error = ''
@@ -217,12 +245,6 @@ export class RtspProvider implements CameraProvider {
   }
 
   async updateCamera(instanceId: string, cameraId: string, input: Omit<CameraUpdateInput, 'instanceId' | 'cameraKey'>): Promise<SourceRecord> {
-    const existing = this.sourceVault.get(instanceId)
-    if (!existing) throw new SafeError('Camera source not found.')
-    const list = parseStoredRtspCameras(existing)
-    const idx = list.findIndex(c => c.id === cameraId)
-    if (idx < 0) throw new SafeError('Camera not found.')
-
     const name = input.name.trim()
     if (!name) throw new SafeError('Enter a camera name.')
     const hd = validateStreamUrl(input.hdUrl)
@@ -230,22 +252,22 @@ export class RtspProvider implements CameraProvider {
 
     const username = (input.username?.trim() || hd.embeddedUser || sd?.embeddedUser || '').slice(0, 256)
     const newPassword = (input.password || hd.embeddedPass || sd?.embeddedPass || '').slice(0, 512)
-    const hasAudio = input.audio !== undefined ? input.audio : list[idx].hasAudio
-
-    const updatedEntry: StoredRtspCamera = {
-      id: cameraId,
-      name: name.slice(0, 80),
-      hdUrl: hd.address,
-      ...(sd ? { sdUrl: sd.address } : {}),
-      transport: hd.transport,
-      ...(sd && sd.transport !== hd.transport ? { sdTransport: sd.transport } : {}),
-      hasAudio
-    }
-    const next = [...list]
-    next[idx] = updatedEntry
 
     const updated = await this.sourceVault.update(instanceId, rec => {
-      rec.metadata.cameras = JSON.stringify(next)
+      const list = parseStoredRtspCameras(rec)
+      const idx = list.findIndex(c => c.id === cameraId)
+      if (idx < 0) throw new SafeError('Camera not found.')
+      const hasAudio = input.audio !== undefined ? input.audio : list[idx].hasAudio
+      list[idx] = {
+        id: cameraId,
+        name: name.slice(0, 80),
+        hdUrl: hd.address,
+        ...(sd ? { sdUrl: sd.address } : {}),
+        transport: hd.transport,
+        ...(sd && sd.transport !== hd.transport ? { sdTransport: sd.transport } : {}),
+        hasAudio
+      }
+      rec.metadata.cameras = JSON.stringify(list)
       rec.metadata.status = 'connected'
       rec.metadata.error = ''
       if (username) rec.secrets[`cam:${cameraId}:user`] = username
@@ -253,24 +275,23 @@ export class RtspProvider implements CameraProvider {
       if (input.clearPassword) delete rec.secrets[`cam:${cameraId}:pass`]
       else if (newPassword) rec.secrets[`cam:${cameraId}:pass`] = newPassword
     })
-    if (!updated) throw new SafeError('Could not update camera.')
+    if (!updated) throw new SafeError('Camera source not found.')
     return updated
   }
 
   async removeCamera(instanceId: string, cameraId: string): Promise<'updated' | 'empty'> {
-    const existing = this.sourceVault.get(instanceId)
-    if (!existing) throw new SafeError('Camera source not found.')
-    const list = parseStoredRtspCameras(existing)
-    const next = list.filter(c => c.id !== cameraId)
-    if (next.length === list.length) throw new SafeError('Camera not found.')
-    if (next.length === 0) return 'empty'
+    let outcome: 'updated' | 'empty' = 'updated'
     const updated = await this.sourceVault.update(instanceId, rec => {
+      const list = parseStoredRtspCameras(rec)
+      const next = list.filter(c => c.id !== cameraId)
+      if (next.length === list.length) throw new SafeError('Camera not found.')
+      if (next.length === 0) { outcome = 'empty'; return }
       rec.metadata.cameras = JSON.stringify(next)
       delete rec.secrets[`cam:${cameraId}:user`]
       delete rec.secrets[`cam:${cameraId}:pass`]
     })
-    if (!updated) throw new SafeError('Could not update RTSP source.')
-    return 'updated'
+    if (!updated) throw new SafeError('Camera source not found.')
+    return outcome
   }
 
   async disconnect(): Promise<void> {

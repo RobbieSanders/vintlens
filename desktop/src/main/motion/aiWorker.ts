@@ -36,6 +36,7 @@ let session: ort.InferenceSession | null = null
 let sessionGpu = false
 let sessionModelPath = ''
 let activeProvider: 'cpu' | 'dml' = 'cpu'
+let dmlRuntimeFailed = false
 let modelPath = ''
 const input = new Float32Array(3 * PLANE)
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
@@ -50,7 +51,7 @@ async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
   // DirectML's GridSample operator corrupts D-FINE-M deformable-attention logits (producing ~6-15%
   // garbage scores instead of ~90%+); always run D-FINE-M on CPU while YOLOX-s uses DirectML GPU.
   const isDfineModel = basename(modelPath).toLowerCase().includes('dfine')
-  const effectiveGpu = wantGpu && !isDfineModel
+  const effectiveGpu = wantGpu && !isDfineModel && !dmlRuntimeFailed
   if (session && sessionGpu === effectiveGpu && sessionModelPath === modelPath) return session
   const prev = session
   session = null
@@ -60,13 +61,17 @@ async function initialize(wantGpu: boolean): Promise<ort.InferenceSession> {
   const threads = Math.min(isDfineModel ? 8 : 4, Math.max(2, Math.floor(cpus().length / 2)))
   let candidate: ort.InferenceSession | null = null
   if (effectiveGpu) {
-    try {
-      candidate = await ort.InferenceSession.create(modelPath, {
-        executionProviders: ['dml', 'cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all'
-      })
-      activeProvider = 'dml'
-    } catch {
-      candidate = null
+    // Try fastest available Windows GPU EP explicitly (CUDA if installed, then DirectML) without silent CPU fallback.
+    for (const ep of ['cuda', 'dml'] as const) {
+      try {
+        candidate = await ort.InferenceSession.create(modelPath, {
+          executionProviders: [ep], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all'
+        })
+        activeProvider = 'dml'
+        break
+      } catch {
+        candidate = null
+      }
     }
   }
   if (!candidate) {
@@ -150,11 +155,11 @@ async function runDfinePass(
 
   const boxes: Box[] = []
   let bestWeakBox: Box | null = null
-  const thresholdPct = Math.round(threshold * 100)
   for (const det of suppressed) {
     const mapped = mapToFull(det)
     if (!mapped) continue
-    if (det.confidence >= thresholdPct) boxes.push(mapped)
+    const rawScore = det.score ?? det.confidence / 100
+    if (rawScore >= threshold) boxes.push(mapped)
     else if (!bestWeakBox || det.confidence > bestWeakBox.confidence) bestWeakBox = mapped
   }
   return { boxes, peak: decoded.peak, bestWeakBox }
@@ -360,9 +365,22 @@ port.on('message', ({ data }) => {
       const result = await infer(data)
       port.postMessage({ id: data.id, result })
     } catch (error) {
+      const wasDml = activeProvider === 'dml'
       const prev = session
       session = null
       await releaseSession(prev)
+      if (wasDml && !dmlRuntimeFailed) {
+        // DirectML runtime failure (e.g. GPU TDR): permanently fall back to CPU for this worker session and retry once.
+        dmlRuntimeFailed = true
+        try {
+          const fallback = await infer({ ...data, gpu: false })
+          port.postMessage({ id: data.id, result: fallback })
+          return
+        } catch (cpuErr) {
+          port.postMessage({ id: data.id, error: 'Interpreter: ' + (cpuErr instanceof Error ? cpuErr.message : 'Error').slice(0, 120) })
+          return
+        }
+      }
       port.postMessage({ id: data.id, error: 'Interpreter: ' + (error instanceof Error ? error.message : 'Error').slice(0, 120) })
     }
   })

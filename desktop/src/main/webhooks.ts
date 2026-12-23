@@ -47,14 +47,14 @@ function safeHeaderValue(value: string): string {
     .slice(0, 512)
 }
 
-export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent): { headers: Record<string, string>; body: string | Uint8Array } {
+export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent): { headers: Record<string, string>; body: string | Uint8Array | FormData } {
   const headers: Record<string, string> = { 'User-Agent': 'ArgusView-Desktop' }
   const secret = safeHeaderValue(config.secret)
   if (secret) headers['X-ArgusView-Secret'] = secret
-  const iso = new Date(event.time).toISOString()
+  const safeTime = Number.isFinite(event.time) ? event.time : Date.now()
+  const iso = new Date(safeTime).toISOString()
 
   if (config.format === 'discord') {
-    headers['Content-Type'] = 'application/json'
     const color = event.kind === 'Doorbell pressed' ? 0xef4444
       : event.kind === 'Person lingering' ? 0xf97316
       : event.kind === 'Person seen' ? 0x38bdf8
@@ -66,6 +66,20 @@ export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent):
       { name: 'Source', value: event.source, inline: true }
     ]
     if (event.confidence && event.confidence > 0) fields.push({ name: 'Confidence', value: `${event.confidence}%`, inline: true })
+    const jpegMatch = config.includeSnapshot && event.snapshotDataUrl
+      ? /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(event.snapshotDataUrl)
+      : null
+    if (jpegMatch) {
+      const form = new FormData()
+      form.append('payload_json', JSON.stringify({
+        username: 'ArgusView',
+        embeds: [{ title: event.kind, color, timestamp: iso, fields, image: { url: 'attachment://detection.jpg' } }]
+      }))
+      const bytes = new Uint8Array(Buffer.from(jpegMatch[1], 'base64'))
+      form.append('files[0]', new Blob([bytes], { type: 'image/jpeg' }), 'detection.jpg')
+      return { headers, body: form }
+    }
+    headers['Content-Type'] = 'application/json'
     return {
       headers,
       body: JSON.stringify({
@@ -111,8 +125,8 @@ export function buildWebhookRequest(config: WebhookConfig, event: WebhookEvent):
 export async function sendWebhook(config: WebhookConfig, event: WebhookEvent): Promise<{ ok: boolean; status: number; detail: string }> {
   const url = validWebhookUrl(config.url)
   if (!url) return { ok: false, status: 0, detail: 'Invalid webhook URL (must start with http:// or https://).' }
-  const { headers, body } = buildWebhookRequest(config, event)
   try {
+    const { headers, body } = buildWebhookRequest(config, event)
     const res = await fetch(url.toString(), {
       method: 'POST',
       headers,

@@ -26,7 +26,8 @@ export class LocalEventPreview {
     if (!segment || size(segment) === 0) return new LocalEventPreview(key, session, pixels.slice(), boxes, null, 'Recording unavailable · Snapshot shown')
     const targetMs = Math.max(5000, Math.min(30000, (clipSeconds === 20 || clipSeconds === 30 ? clipSeconds : 10) * 1000))
     const maxDurationMs = targetMs + 4000
-    const maxSegs = clipSeconds === 30 ? 20 : clipSeconds === 20 ? 14 : 8
+    // Allow plenty of segments for 1 s GOP cameras; the cumulative duration loop below bounds the clip length.
+    const maxSegs = Math.max(40, Math.ceil(maxDurationMs / 1000) * 2)
     const deadline = performance.now() + Math.max(250, Math.min(2000, budgetMs))
     let folder: string | null = null
     try {

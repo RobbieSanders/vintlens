@@ -20,6 +20,16 @@ function tracePoly(ctx: CanvasRenderingContext2D, poly: ZonePolygon, W: number, 
   ctx.closePath()
 }
 
+let dimMaskCanvas: HTMLCanvasElement | null = null
+
+function getDimMaskCanvas(W: number, H: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null
+  if (!dimMaskCanvas) dimMaskCanvas = document.createElement('canvas')
+  if (dimMaskCanvas.width !== W) dimMaskCanvas.width = W
+  if (dimMaskCanvas.height !== H) dimMaskCanvas.height = H
+  return dimMaskCanvas
+}
+
 /** Draws active (green) or masked (red) user-defined detection zones onto a camera canvas. */
 export function drawZone(ctx: CanvasRenderingContext2D, zone: CameraZone): void {
   const shapes = zoneShapes(zone)
@@ -27,12 +37,29 @@ export function drawZone(ctx: CanvasRenderingContext2D, zone: CameraZone): void 
   const W = ctx.canvas.width, H = ctx.canvas.height
   ctx.save()
   if (zone.mode === 'include') {
-    // Dim everything outside the active polygons using evenodd fill so the video pixels inside remain visible.
-    ctx.beginPath()
-    ctx.rect(0, 0, W, H)
-    for (const poly of shapes) tracePoly(ctx, poly, W, H)
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
-    ctx.fill('evenodd')
+    // Dim everything outside the union of active polygons using an offscreen mask so overlapping
+    // include zones stay undimmed (matching ZoneEditor's SVG <mask>).
+    const mask = getDimMaskCanvas(W, H)
+    const mctx = mask?.getContext('2d')
+    if (mask && mctx) {
+      mctx.globalCompositeOperation = 'copy'
+      mctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
+      mctx.fillRect(0, 0, W, H)
+      mctx.globalCompositeOperation = 'destination-out'
+      mctx.fillStyle = '#000'
+      for (const poly of shapes) {
+        mctx.beginPath()
+        tracePoly(mctx, poly, W, H)
+        mctx.fill()
+      }
+      ctx.drawImage(mask, 0, 0)
+    } else {
+      ctx.beginPath()
+      ctx.rect(0, 0, W, H)
+      for (const poly of shapes) tracePoly(ctx, poly, W, H)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
+      ctx.fill('evenodd')
+    }
     ctx.strokeStyle = '#6ee787'
     ctx.fillStyle = 'rgba(110, 231, 135, 0.14)'
     ctx.lineWidth = Math.max(2, W / 240)

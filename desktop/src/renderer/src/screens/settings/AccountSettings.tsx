@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, message, type UpdateStatus } from '../../api'
 import { Button, ConfirmDialog, Hint, Section } from '../../components/ui'
 import { useApp } from '../../state'
@@ -9,9 +9,12 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [version, setVersion] = useState('')
   const [update, setUpdate] = useState<UpdateStatus | null>(app.update)
   const [confirm, setConfirm] = useState(false)
+  const alive = useRef(true)
   useEffect(() => {
-    api.version().then(setVersion, () => {})
-    api.updateStatus().then(setUpdate, () => {})
+    alive.current = true
+    api.version().then(v => { if (alive.current) setVersion(v) }, () => {})
+    api.updateStatus().then(u => { if (alive.current) setUpdate(u) }, () => {})
+    return () => { alive.current = false }
   }, [])
   useEffect(() => { if (app.update) setUpdate(app.update) }, [app.update])
   const due = app.sources.filter(s => s.status !== 'connected').length
@@ -33,15 +36,15 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
     <SettingsCard icon="download" title="Updates">
       <div className="hint">{update?.detail ?? 'Checking for updates…'}</div>
       {update && update.state !== 'not-configured' && <div className="action-row">
-        <Button disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => { void api.checkUpdates().then(setUpdate) }}>
+        <Button disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => { void api.checkUpdates().then(u => { if (alive.current) setUpdate(u) }, () => {}) }}>
           {update.state === 'checking' ? 'Checking…' : update.state === 'downloading' ? `Downloading ${update.version}${typeof update.percent === 'number' ? ` (${update.percent}%)` : ''}…` : 'Check for updates'}
         </Button>
-        {update.state === 'available' && <Button className="update-btn" onClick={() => { void api.downloadUpdate().then(setUpdate) }}>Download ArgusView {update.version}</Button>}
-        {update.state === 'ready' && <Button className="update-btn" onClick={() => void api.installUpdate()}>Restart and update to {update.version}</Button>}
+        {update.state === 'available' && <Button className="update-btn" onClick={() => { void api.downloadUpdate().then(u => { if (alive.current) setUpdate(u) }, () => {}) }}>Download ArgusView {update.version}</Button>}
+        {update.state === 'ready' && <Button className="update-btn" onClick={() => void api.installUpdate().catch(() => {})}>Restart and update to {update.version}</Button>}
       </div>}
     </SettingsCard>
     <SettingsCard icon="info" title="About ArgusView">
-      <About version={version} onLicenses={() => { void api.licenses().then(body => kit.showText('License notices', body)) }} />
+      <About version={version} onLicenses={() => { void api.licenses().then(body => { if (alive.current) kit.showText('License notices', body) }, e => app.setStatus(message(e))) }} />
     </SettingsCard>
     {confirm && <ConfirmDialog title="Reset ArgusView on this PC?" confirm="Reset app"
       message="ArgusView will stop watching your cameras, clear your local PIN and remove every saved camera source from this PC. You’ll create a new PIN and can add sources again. Your cameras and camera accounts themselves aren’t changed."
@@ -49,9 +52,10 @@ export function AccountSettings({ kit }: { kit: Kit }): React.JSX.Element {
       onConfirm={() => {
         setConfirm(false)
         api.signOut().then(() => {
+          if (!alive.current) return
           app.setAllCameras([]); app.setSources([])
           app.go({ name: 'setupPin', first: null, message: 'App reset. Create a new PIN.' })
-        }, e => app.setStatus(message(e)))
+        }, e => { if (alive.current) app.setStatus(message(e)) })
       }} />}
   </>
 }

@@ -33,6 +33,7 @@ module.exports = {
     'out/**',
     '!out/smoke-*/**',
     '!out/tools/**',
+    '!out/ui-preview/**',
     '!out/relay-debug.cjs',
     'package.json',
     '!**/*.map',

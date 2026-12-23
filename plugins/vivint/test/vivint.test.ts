@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as EventClip from '../src/eventClip.ts'
 import * as HistoryClipApi from '../src/historyClipApi.ts'
-import { isRefreshRejected } from '../src/index.ts'
+import { ensureFreshTokens, isRefreshRejected } from '../src/index.ts'
 import { activeFlag, crossSourceDuplicate, fresh, numericId, publishMillis } from '../src/realtime.ts'
 
 describe('Vivint EventClip', () => {
@@ -59,5 +59,71 @@ describe('Vivint refresh error classification', () => {
     assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 503 (temporarily_unavailable).')), false)
     assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 500 (server_error).')), false)
     assert.equal(isRefreshRejected(new Error('Token exchange: HTTP 429 (rate limited; stop and try later).')), false)
+  })
+
+  it('serializes concurrent 401 token refreshes so single-use refresh tokens are never burned twice', async () => {
+    const bag: Record<string, string> = {
+      access: 'old-access',
+      refresh: 'refresh-v1',
+      accessUntil: String(Date.now() + 300_000)
+    }
+    let cleared = false
+    const secrets = {
+      get: (k: string) => bag[k],
+      getAll: () => ({ ...bag }),
+      set: async (k: string, v: string) => { bag[k] = v },
+      setMany: async (vals: Record<string, string>) => { Object.assign(bag, vals) },
+      delete: async (k: string) => { delete bag[k] },
+      clear: async () => { cleared = true; for (const k of Object.keys(bag)) delete bag[k] }
+    }
+    let renewCalls = 0
+    const singleUseRenew = async (_access: string, refresh: string) => {
+      renewCalls++
+      await new Promise(r => setTimeout(r, 25))
+      if (refresh !== 'refresh-v1') throw new Error('Token exchange: HTTP 400 (invalid_grant).')
+      return { access: 'new-access', refresh: 'refresh-v2', accessUntil: Date.now() + 300_000 }
+    }
+    const [a, b, c] = await Promise.all([
+      ensureFreshTokens('vivint-race-1', secrets, 'old-access', singleUseRenew),
+      ensureFreshTokens('vivint-race-1', secrets, 'old-access', singleUseRenew),
+      ensureFreshTokens('vivint-race-1', secrets, 'old-access', singleUseRenew)
+    ])
+    assert.equal(renewCalls, 1)
+    assert.equal(cleared, false)
+    assert.equal(a.access, 'new-access')
+    assert.equal(b.access, 'new-access')
+    assert.equal(c.access, 'new-access')
+    assert.equal(bag.refresh, 'refresh-v2')
+  })
+
+  it('preserves saved refresh token when renew returns empty refresh_token', async () => {
+    const bag: Record<string, string> = {
+      access: 'a1',
+      refresh: 'keep-me',
+      accessUntil: '0'
+    }
+    const secrets = {
+      get: (k: string) => bag[k],
+      getAll: () => ({ ...bag }),
+      set: async (k: string, v: string) => { bag[k] = v },
+      setMany: async (vals: Record<string, string>) => { Object.assign(bag, vals) },
+      delete: async (k: string) => { delete bag[k] },
+      clear: async () => { for (const k of Object.keys(bag)) delete bag[k] }
+    }
+    const res = await ensureFreshTokens('vivint-empty-rt', secrets, undefined, async () => ({
+      access: 'a2', refresh: '', accessUntil: Date.now() + 300_000
+    }))
+    assert.equal(res.access, 'a2')
+    assert.equal(res.refresh, 'keep-me')
+    assert.equal(bag.refresh, 'keep-me')
+  })
+
+  it('skips 64-bit 10-byte Protobuf varints in HistoryClipApi response', () => {
+    const url = 'https://s3.wasabisys.com/example/movie.mp4?X-Amz-Credential=test&X-Amz-Signature=test'
+    const body = Buffer.from(url, 'utf8')
+    // Field 3 (tag 0x18, wire 0): 10-byte two's-complement negative int64 (-1), followed by field 2 (tag 0x12) URL
+    const negOne64 = Buffer.from([0x18, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01])
+    const resp = Buffer.concat([negOne64, Buffer.from([0x12, body.length]), body])
+    assert.equal(HistoryClipApi.response(resp), url)
   })
 })

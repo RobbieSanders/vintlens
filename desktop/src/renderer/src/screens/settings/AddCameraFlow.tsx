@@ -18,7 +18,7 @@ export const startForPlugin = (p: InstalledPluginInfo, banner?: string): FlowSta
 export const installedBanner = (p: InstalledPluginInfo): string => `✓ ${p.name} installed — sign in below to load your cameras.`
 
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
-const URL_RE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i
+const URL_RE = /^(?:rtsp|rtsps|http|https|webrtc|webrtcs):\/\/\S+$/i
 export const HTTP_RE = /^https?:\/\/[^\s/]+\S*$/i
 const HTTPS_RE = /^https:\/\/[^\s/]+\/\S*$/i
 const PLUGIN_FILE_RE = /\.(avplugin|zip)$/i
@@ -946,7 +946,7 @@ function OnvifForm(props: { onConnected: Connected }): React.JSX.Element {
         <div className="source-field-grid">
           <label className="source-field">
             <span>Username</span>
-            <input className="field" placeholder="admin" autoComplete="off" spellCheck={false} value={username} disabled={!!busy} autoFocus onChange={e => editCred(setUsername)(e.target.value)} />
+            <input className="field" placeholder="admin" autoComplete="off" spellCheck={false} value={username} disabled={!!busy} onChange={e => editCred(setUsername)(e.target.value)} />
           </label>
           <label className="source-field">
             <span>Password</span>

@@ -209,7 +209,7 @@ function Tile(props: {
     return () => window.clearInterval(t)
   }, [sleeping, app.windowVisible, isVisible, props.camera.key]) // eslint-disable-line react-hooks/exhaustive-deps
   // Motion / doorbell alerts wake the camera automatically.
-  useEffect(() => { if (onDemand && props.alertKind) setAwake(true) }, [onDemand, props.alertKind])
+  useEffect(() => { if (onDemand && props.alertKind) { setRemaining(sleepSeconds); setAwake(true) } }, [onDemand, props.alertKind, sleepSeconds])
   const wake = (): void => { setRemaining(sleepSeconds); setAwake(true) }
   const sleep = (): void => { forceNextSnap.current = true; setAwake(false); setLive(false); setCaption({ text: '', visible: false }) }
   useEffect(() => {
@@ -220,7 +220,9 @@ function Tile(props: {
   }, [onDemand, awake, sleepSeconds])
   useEffect(() => { if (onDemand && awake && remaining <= 0) sleep() }, [remaining]) // eslint-disable-line react-hooks/exhaustive-deps
   const clock = (s: number): string => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-  const snapTime = snap?.capturedAt ? new Date(snap.capturedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''
+  const snapTime = snap?.capturedAt ? new Date(snap.capturedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : ''
+  const focusPersistTimer = useRef<number | null>(null)
+  useEffect(() => () => { if (focusPersistTimer.current) window.clearTimeout(focusPersistTimer.current) }, [])
 
   const drag = props.drag
   const dragHint = drag ? ' · drag to reorder' : ''
@@ -234,10 +236,15 @@ function Tile(props: {
       onFocus={() => {
         if (app.selected !== props.camera.key) {
           app.setSelected(props.camera.key)
-          void app.setPref('layout', 'lastCamera', props.camera.key)
+          // Debounce lastCamera persistence so rapid Tab/arrow navigation doesn't write camera_layout.json on every focus.
+          if (focusPersistTimer.current) window.clearTimeout(focusPersistTimer.current)
+          focusPersistTimer.current = window.setTimeout(() => {
+            focusPersistTimer.current = null
+            void app.setPref('layout', 'lastCamera', props.camera.key)
+          }, 400)
         }
       }}
-      onKeyDown={e => { if (e.key === 'Enter') { if (sleeping && !e.altKey) wake(); else props.onOpen(e.altKey) } if (e.key === 'ContextMenu') props.onOptions(source(), sleeping) }}>
+      onKeyDown={e => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter') { if (sleeping && !e.altKey) wake(); else props.onOpen(e.altKey) } if (e.key === 'ContextMenu') props.onOptions(source(), sleeping) }}>
       <div className="frame" ref={frame}>
         {sleeping ? <>
           {snap?.image
@@ -271,7 +278,7 @@ function Tile(props: {
         )}
         {props.alertKind && <div className="tile-alert-pill"><span className="pill-dot" aria-hidden="true" />{props.alertKind}</div>}
         {!props.alertKind && props.snoozedUntil && props.snoozedUntil > Date.now() && (
-          <div className="tile-snooze-pill"><Icon name="bellOff" size={12} /> Snoozed until {new Date(props.snoozedUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div>
+          <div className="tile-snooze-pill"><Icon name="bellOff" size={12} /> Snoozed until {new Date(props.snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>
         )}
         <div className="tile-actions" onClick={stop} onDoubleClick={stop}>
           {props.canSpotlight && !props.isSpotlightMain && (
@@ -397,6 +404,7 @@ export function Grid(): React.JSX.Element {
   const [reconnects, setReconnects] = useState<Record<string, number>>({})
   const reconnectCam = (key: string): void => setReconnects(r => ({ ...r, [key]: (r[key] ?? 0) + 1 }))
   const [audioKey, setAudioKey] = useState<string>('')
+  useEffect(() => { setAudioKey('') }, [page, sourceFilter])
   const { patrolPaused, setPatrolPaused } = app
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [overKey, setOverKey] = useState<string | null>(null)

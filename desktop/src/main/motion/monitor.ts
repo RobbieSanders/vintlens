@@ -58,10 +58,11 @@ export class LocalMotionMonitor {
   private readonly tracking = new Tracker()
   private readonly scene = new SceneBackground()
   private previousAiConfig = ''
-  private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private liveRecordFailedAt = 0; private systemLowMemory = false
-  private accurateSlowFallback = false; private slowAccurateCount = 0
+  private hdFallback = false; private hdStallCount = 0; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private liveRecordFailedAt = 0; private systemLowMemory = false
   private generation = 0
   private aiCrashCount = 0
+  private gpuFallbackCpu = false
+  private lastWantedGpu = false
   private sessionAiFallback = false
   private memoryCheckedAt = 0; private statsAt = 0; private staleFrames = 0; private lastCpuAt = 0; private lastCpu = 0; private lastReceived = 0; private recordHealthAt = 0
   private sampleInterval = 900
@@ -176,13 +177,17 @@ export class LocalMotionMonitor {
   }
 
   private fallbackLive(reason: string, now: number): void {
-    // If HD stalled/failed on a camera that also has SD, mark HD unavailable and keep the fast Live engine on SD.
+    // If HD stalled/failed on a camera that also has SD, fall back to SD for this session;
+    // only mark HD permanently unavailable (30 days) after 3 repeated stalls so transient blips don't ban HD.
     const cam = this.camera
     const active = this.activeStream
     if (cam && active && active.label.startsWith('HD') && cam.streams.some(s => !s.label.startsWith('HD'))) {
       this.hdFallback = true
-      setHdStatus(active, 'unavailable')
-      this.ctx.onHdUnavailable?.()
+      this.hdStallCount++
+      if (this.hdStallCount >= 3) {
+        setHdStatus(active, 'unavailable')
+        this.ctx.onHdUnavailable?.()
+      }
       this.error(reason)
       this.pause('HD stream stalled · Recovering with SD')
       this.retryAt = now + 1000
@@ -237,7 +242,8 @@ export class LocalMotionMonitor {
       liveClipStage55: result.status, liveClipWait55: Math.round(Math.max(0, began - (this.pendingClipDeadline - 6000))),
       liveClipPrepare55: Math.round(performance.now() - began), liveClipBytes55: result.clipBytes, liveClipDuration55: result.clipDurationMs, liveClipSegments55: result.clipSegments
     })
-    this.pause('Paused · Local event preview')
+    // Keep TimeShiftRecorder and SceneBackground warm across alert popups to avoid a 5-15 s post-alert blind spot.
+    this.report('Warm · Local event preview active')
     return result
   }
 
@@ -260,7 +266,9 @@ export class LocalMotionMonitor {
     this.currentKey = key
     if (!test) clearTestSample()
     if (!key) { this.pause('Off · No camera selected'); return null }
-    if (blocked) { this.pause('Paused · ' + blocked); return null }
+    // Keep the rolling HLS buffer and SceneBackground warm while an alert popup is showing (only suppress duplicate alerts).
+    const popupActive = blocked === 'Another notification is active'
+    if (blocked && !popupActive) { this.pause('Paused · ' + blocked); return null }
     const rawMode = this.options.localDetectionModeFor(key)
     const personMode = rawMode === 'AI person' && !this.sessionAiFallback
     const mode = personMode ? 'AI person' : 'Basic motion'
@@ -283,8 +291,9 @@ export class LocalMotionMonitor {
     const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, ignoreStatic, sensitivity, wantLive, this.options.localPreviewMode(), modelMode, gpuMode, clipSec, this.options.saveLocalEvents()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
-        this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
-        this.accurateSlowFallback = false; this.slowAccurateCount = 0
+        this.hdFallback = false; this.hdStallCount = 0; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
+        this.gpuFallbackCpu = false
+        this.ai?.resetSlowFallback()
         this.pause('Detection settings changed')
         this.d.set('liveFallback54', 'None')
       }
@@ -294,9 +303,11 @@ export class LocalMotionMonitor {
       this.d.setMany({ aiConfirm52: 0, aiValidation52: 'Waiting for fresh frames' })
     }
     const hw = this.ctx.aiHardware?.() ?? null
-    const wantAccurate = modelMode === 'Accurate' || (modelMode === 'Auto' && !this.accurateSlowFallback && hw?.recommendedModel === 'accurate')
+    const sharedSlowFallback = this.ai?.isAccurateSlowFallback() ?? false
+    const wantAccurate = modelMode === 'Accurate' || (modelMode === 'Auto' && !sharedSlowFallback && hw?.recommendedModel === 'accurate')
     const aiTier: AiModelTier = wantAccurate && hasAccurateModel() ? 'accurate' : 'fast'
-    const useGpu = gpuMode === 'On' || (gpuMode === 'Auto' && !!hw?.recommendedGpu)
+    const useGpu = !this.gpuFallbackCpu && (gpuMode === 'On' || (gpuMode === 'Auto' && !!hw?.recommendedGpu))
+    this.lastWantedGpu = useGpu
     if (this.hdFallback) quality = 'SD'
     const usingLive = wantLive && !this.liveFallback
     if (!personMode && this.ai) { if (!this.ctx.acquireAi) this.ai.close(); this.ai = null }
@@ -330,7 +341,7 @@ export class LocalMotionMonitor {
         this.camera = inventory.find(c => c.key === key) ?? null
         if (!this.camera || !this.current(marker, key)) { this.pause('Selected camera unavailable or session changed'); this.retryAt = now + 15000; return null }
         if (!this.camera.capabilities.localAiSupported) { this.pause('Camera does not support 24/7 local AI'); return null }
-        if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), this.camera.name)) { this.pause('Camera notifications disabled'); return null }
+        if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), this.camera.name, key)) { this.pause('Camera notifications disabled'); return null }
         const stream = this.selectStream(this.camera, quality)
         if (!stream) { this.pause('No compatible stream for selected camera'); this.retryAt = now + 30000; return null }
         this.activeStream = stream
@@ -371,7 +382,7 @@ export class LocalMotionMonitor {
       return null
     }
     const camera = this.camera!
-    if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), camera.name)) { this.pause('Camera notifications disabled'); return null }
+    if (!test && !this.options.cameraEnabled(AlertLogic.panel(key), camera.name, key)) { this.pause('Camera notifications disabled'); return null }
     let latest: string | null = null
     let frames: Uint8Array[]
     let liveFrame: LiveFrame | null = null
@@ -453,6 +464,7 @@ export class LocalMotionMonitor {
       : (sensitivity === 'Very high' ? 2 : sensitivity === 'High' ? 4 : sensitivity === 'Low' ? 15 : 8)
     const prefix = personMode ? 'ai51' : 'basic51'
     let triggerFrame: Uint8Array | null = null, triggerResult: DetectionResult | null = null
+    let triggerLabel: DetectionLabel | null = null
     let detected = false, lingering = false, peak = 0, people = 0, unique = 0, repeated = 0, inference = 0
     const lingerMs = personMode ? this.options.cameraLingerSeconds(key) * 1000 : 0
     let display = frames[frames.length - 1]
@@ -466,8 +478,11 @@ export class LocalMotionMonitor {
           const inferenceStart = performance.now()
           if (!usingLive && this.lastInferenceAt !== 0 && inferenceStart - this.lastInferenceAt < 500) continue
           const preparedScene = this.scene.prepareFrame(frame, WIDTH, HEIGHT)
+          this.scene.setZone(zone)
           // Motion-first AI pre-gate: skip YOLOX inference on dead-still rooms when nobody is present.
           if (ignoreStatic && !test && !this.presence.isPresent() && this.tracking.streak() === 0 && !this.scene.checkActivity(frame, WIDTH, HEIGHT, preparedScene)) {
+            // Advance tracker on still frames so any non-strict shifted 1-hit track ages out cleanly.
+            this.tracking.observe([], inferenceStart, confirmation)
             this.d.setMany({ aiValidation52: 'Scene still · AI sleeping (CPU/GPU saved)', aiConfirm52: 0 })
             display = frame
             continue
@@ -480,15 +495,11 @@ export class LocalMotionMonitor {
           if (gen !== this.generation || !this.recorder) return null
           this.aiCrashCount = 0
           if (modelMode === 'Auto' && aiTier === 'accurate') {
-            if (rawResult.elapsedMs > 1100) {
-              this.slowAccurateCount++
-              if (this.slowAccurateCount >= 3) this.accurateSlowFallback = true
-            } else {
-              this.slowAccurateCount = 0
-            }
+            ai.recordAccurateTiming(rawResult.elapsedMs)
           }
           const rawCandidates: Box[] = rawResult.boxes.map(b => ({ left: b.left / WIDTH, top: b.top / HEIGHT, right: b.right / WIDTH, bottom: b.bottom / HEIGHT, confidence: b.confidence, label: b.label }))
           const bg = ignoreStatic ? this.scene.evaluate(frame, WIDTH, HEIGHT, rawCandidates, this.presence.isPresent(), preparedScene) : null
+          if (!ignoreStatic) this.scene.updateBackground(preparedScene)
           const candidates = bg ? bg.active : rawCandidates
           const staticRejected = bg ? bg.staticRejected : 0
           const activeBoxes = bg ? bg.keptIndices.map(i => rawResult.boxes[i]) : rawResult.boxes
@@ -498,7 +509,9 @@ export class LocalMotionMonitor {
             rejected: rawResult.rejected + staticRejected,
             validation: activeBoxes.length ? `${rawResult.validation} · ${staticRejected} static rejected` : 'Rejected static background object'
           } : rawResult
-          const confirmed = this.tracking.observe(candidates, performance.now(), confirmation)
+          const nowMs = performance.now()
+          const confirmed = this.tracking.observe(candidates, nowMs, confirmation)
+          const confirmedSet = this.tracking.confirmedLabels(confirmation)
           const required = Tracker.required(confirmation)
           const topLabel = candidates.slice().sort((a, b) => b.confidence - a.confidence)[0]?.label ?? 'person'
           const labelName = topLabel === 'vehicle' ? 'Vehicle' : topLabel === 'animal' ? 'Animal' : 'Person'
@@ -509,16 +522,34 @@ export class LocalMotionMonitor {
           })
           if (!this.ctx.visible()) this.decision(confirmed ? `${labelName} confirmed` : `${result.validation} · ${this.tracking.streak()}/${required}`)
           const modelLabel = result.model === 'accurate' ? 'D-FINE-M' : 'YOLOX-s'
-          this.d.set('personRuntimeStatus', `${modelLabel} AI (${result.provider === 'dml' ? 'GPU DirectML' : 'CPU'}) · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms${this.accurateSlowFallback ? ' · Auto stepped down to Fast' : ''}`)
+          this.d.set('personRuntimeStatus', `${modelLabel} AI (${result.provider === 'dml' ? 'GPU DirectML' : 'CPU'}) · ${WIDTH}×${HEIGHT} · ${result.elapsedMs} ms${ai.isAccurateSlowFallback() ? ' · Auto stepped down to Fast' : ''}`)
           inference = result.elapsedMs
           this.lastInferenceMs = inference
           best = result; display = frame; people = result.boxes.length
           peak = Math.max(peak, result.confidence)
-          const nowMs = performance.now()
-          const entered = this.presence.observe(confirmed || (this.presence.isPresent() && candidates.length > 0), nowMs)
+          // Maintain independent presence/linger state per detection label so a vehicle or animal
+          // never suppresses a newly arriving person or starts the person-lingering timer.
+          const enteredLabels = new Set<DetectionLabel>()
+          for (const lbl of ['person', 'vehicle', 'animal'] as const) {
+            const seen = candidates.some(b => (b.label ?? 'person') === lbl)
+            const lblConfirmed = confirmedSet.has(lbl)
+            if (this.presence.observe(lblConfirmed || (this.presence.isPresent(lbl) && seen), nowMs, lbl)) {
+              enteredLabels.add(lbl)
+            }
+          }
+          const entered = enteredLabels.size > 0
           const hasPerson = candidates.some(b => (b.label ?? 'person') === 'person')
-          const lingered = !entered && lingerMs > 0 && hasPerson && this.presence.checkLingering(nowMs, lingerMs)
-          if ((entered || lingered) && !triggerFrame) { triggerFrame = frame; triggerResult = result }
+          const lingered = !enteredLabels.has('person') && lingerMs > 0 && hasPerson && this.presence.checkLingering(nowMs, lingerMs, 'person')
+          if ((entered || lingered) && !triggerFrame) {
+            triggerFrame = frame
+            triggerResult = result
+            if (lingered && !entered) triggerLabel = 'person'
+            else if (enteredLabels.has('person')) triggerLabel = 'person'
+            else {
+              const bestEntered = result.boxes.filter(b => enteredLabels.has((b.label ?? 'person') as DetectionLabel)).sort((a, b) => b.confidence - a.confidence)[0]
+              triggerLabel = (bestEntered?.label as DetectionLabel | undefined) ?? [...enteredLabels][0] ?? 'person'
+            }
+          }
           if (lingered) lingering = true
           detected ||= entered || lingered
           if ((entered || lingered) && !test) break
@@ -558,7 +589,7 @@ export class LocalMotionMonitor {
       if (detected) this.decision((personMode ? `Test ${testLabel} detected` : 'Test movement detected') + (suppression ? ' · Normal alerts blocked: ' + suppression : ' · Test mode, no popup'))
       return null
     }
-    if (!detected) return null
+    if (!detected || popupActive) return null
     const cooldownSec = this.options.cameraCooldownSeconds(key, personMode)
     if (!lingering && cooldownSec > 0 && this.lastAlert !== 0 && now - this.lastAlert < cooldownSec * 1000) {
       this.decision(`Detection suppressed · ${cooldownSec}-second camera cooldown`)
@@ -567,8 +598,9 @@ export class LocalMotionMonitor {
     const eventWall = usingLive && liveFrame ? liveFrame.wallTime : wall
     if (usingLive && liveFrame) this.d.set('liveSampleToConfirm54', Math.round(Math.max(0, performance.now() - liveFrame.receivedAt)))
     const topBox = triggerResult?.boxes.slice().sort((a, b) => b.confidence - a.confidence)[0]
-    const aiKind = lingering ? 'Person lingering' : topBox?.label === 'vehicle' ? 'Vehicle seen' : topBox?.label === 'animal' ? 'Animal seen' : 'Person seen'
-    const aiLabel = lingering ? 'Person lingering' : topBox?.label === 'vehicle' ? 'Vehicle detected' : topBox?.label === 'animal' ? 'Animal detected' : 'Person detected'
+    const chosenLabel = triggerLabel ?? topBox?.label ?? 'person'
+    const aiKind = lingering ? 'Person lingering' : chosenLabel === 'vehicle' ? 'Vehicle seen' : chosenLabel === 'animal' ? 'Animal seen' : 'Person seen'
+    const aiLabel = lingering ? 'Person lingering' : chosenLabel === 'vehicle' ? 'Vehicle detected' : chosenLabel === 'animal' ? 'Animal detected' : 'Person detected'
     const event: Alert = { key: `${key}:local-motion:${wall}`, camera: camera.name, kind: personMode ? aiKind : 'Motion detected', arm: effectiveArm!, time: eventWall, history: null }
     if (!this.options.localMotionMatches(event, marker)) { this.decision('Detection · Notification preferences blocked alert'); return null }
     if (triggerFrame && (this.options.localPreviewMode() !== 'Text only' || this.options.saveLocalEvents()) && !this.options.get('lowMemory', false) && this.current(marker, key)) {
@@ -598,6 +630,16 @@ export class LocalMotionMonitor {
   private fallbackAi(e: unknown): void {
     let detail = e instanceof Error && e.message ? e.message : (e as Error)?.name ?? 'Error'
     if (detail.length > 200) detail = detail.substring(0, 200)
+    // If GPU DirectML crashed at runtime (e.g. GPU TDR), fall back to CPU automatically before disabling AI.
+    if (this.lastWantedGpu && !this.gpuFallbackCpu && !detail.includes('not installed')) {
+      this.gpuFallbackCpu = true
+      this.aiCrashCount = 0
+      this.d.setMany({ personRuntimeStatus: `GPU acceleration failed (${detail}) · Switching to CPU`, personCount: 0, personInferenceMs: 0 })
+      this.error(`GPU AI failed · Switching to CPU`)
+      this.pause('GPU AI failed · Restarting on CPU')
+      this.retryAt = performance.now() + 1500
+      return
+    }
     this.aiCrashCount++
     // Allow up to 3 automatic AI worker restarts before falling back to Basic motion for this session
     // (never permanently overwrite the user's saved localDetectionMode preference on a transient crash).

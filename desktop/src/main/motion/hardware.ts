@@ -120,13 +120,17 @@ export async function detectAiHardware(hasAccurateModel: boolean, gpuInfoProvide
   const totalRamGb = totalmem() / 1073741824
   let gpuDevices: GpuDeviceHint[] = []
   let glRenderer = ''
+  let gpuInfoResolved = !gpuInfoProvider
   if (gpuInfoProvider) {
     try {
       const info = (await gpuInfoProvider()) as { gpuDevice?: GpuDeviceHint[]; auxAttributes?: { glRenderer?: string } } | null
       if (Array.isArray(info?.gpuDevice)) gpuDevices = info.gpuDevice
       if (typeof info?.auxAttributes?.glRenderer === 'string') glRenderer = info.auxAttributes.glRenderer
-    } catch { /* fall back to CPU-only classification */ }
+      if (gpuDevices.length > 0 || glRenderer.length > 0) gpuInfoResolved = true
+    } catch { /* fall back to CPU-only classification without caching permanently */ }
   }
-  cachedProfile = classifyAiHardware({ cpuModel, cpuThreads, totalRamGb, gpuDevices, glRenderer, hasAccurateModel })
-  return cachedProfile
+  const profile = classifyAiHardware({ cpuModel, cpuThreads, totalRamGb, gpuDevices, glRenderer, hasAccurateModel })
+  // Only cache once GPU info actually succeeded (don't lock in hasCapableGpu: false if early startup getGPUInfo failed/was empty).
+  if (gpuInfoResolved) cachedProfile = profile
+  return profile
 }

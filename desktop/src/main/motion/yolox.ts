@@ -9,6 +9,8 @@ export interface DetectedBox {
   right: number
   bottom: number
   confidence: number
+  /** Exact floating-point score in [0, 1] preserved for NMS ordering and threshold checks. */
+  score?: number
   label: DetectionLabel
 }
 
@@ -90,6 +92,7 @@ export function decodeYolox(
           right: (cx + w / 2) * invSize,
           bottom: (cy + h / 2) * invSize,
           confidence: pct,
+          score: bestScore,
           label: bestLabel
         })
       }
@@ -137,6 +140,7 @@ export function decodeDfine(
       right: cx + w / 2,
       bottom: cy + h / 2,
       confidence: pct,
+      score,
       label: bestLabel
     })
   }
@@ -157,7 +161,7 @@ function iou(a: DetectedBox, b: DetectedBox): number {
 /** Class-aware greedy Non-Maximum Suppression. */
 export function nms(boxes: DetectedBox[], iouThreshold = 0.45, maxKeep = 25): DetectedBox[] {
   if (boxes.length <= 1) return boxes.slice()
-  const sorted = [...boxes].sort((a, b) => b.confidence - a.confidence)
+  const sorted = [...boxes].sort((a, b) => (b.score ?? b.confidence / 100) - (a.score ?? a.confidence / 100))
   const kept: DetectedBox[] = []
   for (const candidate of sorted) {
     if (kept.some(existing => existing.label === candidate.label && iou(existing, candidate) > iouThreshold)) continue

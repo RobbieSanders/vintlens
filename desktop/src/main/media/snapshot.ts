@@ -29,8 +29,22 @@ function buildAuthHeaders(stream: Stream): Record<string, string> {
 }
 
 async function fetchHttpSnapshot(url: string, headers: Record<string, string>): Promise<string | null> {
-  const response = await fetch(url, {
-    headers: { ...headers, Accept: 'image/jpeg, image/png, image/webp' },
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return null }
+  const reqHeaders: Record<string, string> = { ...headers, Accept: 'image/jpeg, image/png, image/webp' }
+  if (parsed.username || parsed.password) {
+    if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'authorization')) {
+      let user = parsed.username
+      let pass = parsed.password
+      try { user = decodeURIComponent(user) } catch { /* keep raw */ }
+      try { pass = decodeURIComponent(pass) } catch { /* keep raw */ }
+      reqHeaders.Authorization = 'Basic ' + Buffer.from(`${user}:${pass}`, 'utf8').toString('base64')
+    }
+    parsed.username = ''
+    parsed.password = ''
+  }
+  const response = await fetch(parsed.toString(), {
+    headers: reqHeaders,
     redirect: 'manual',
     signal: AbortSignal.timeout(10000)
   })
@@ -105,6 +119,7 @@ export class SnapshotService {
   clear(): void {
     this.generation++
     this.cache.clear()
+    this.inflight.clear()
   }
 
   async getSnapshot(
@@ -134,11 +149,13 @@ export class SnapshotService {
           const snapStream = camera.streams.find(s => s.transport === 'mjpeg' && /^https?:\/\//i.test(s.address))
           if (snapStream) {
             image = await fetchHttpSnapshot(snapStream.address, buildAuthHeaders(snapStream))
+            // Multipart MJPEG streams reject direct image/* fetch; grab 1 frame via FFmpeg instead.
+            if (!image) image = await grabRtspSnapshot(snapStream)
           }
         }
         if (!image) {
           const stream = selectStream(camera.streams, false)
-          if (stream && (stream.transport === 'rtsp' || /^rtsps?:\/\//i.test(stream.address))) {
+          if (stream && (stream.transport === 'rtsp' || /^rtsps?:\/\//i.test(stream.address) || (stream.transport === 'hls' && /^https?:\/\//i.test(stream.address)))) {
             image = await grabRtspSnapshot(stream)
           }
         }
@@ -158,7 +175,7 @@ export class SnapshotService {
       if (hit) return { image: hit.image, capturedAt: hit.capturedAt, cached: true }
       return { image: null, capturedAt: 0, cached: false }
     })().finally(() => {
-      this.inflight.delete(camera.key)
+      if (this.inflight.get(camera.key) === task) this.inflight.delete(camera.key)
     })
 
     this.inflight.set(camera.key, task)

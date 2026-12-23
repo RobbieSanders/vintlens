@@ -45,8 +45,11 @@ export class HttpRelay {
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = createServer((req, res) => { void this.handle(req, res) })
-      server.on('error', reject)
+      const onStartError = (err: Error): void => reject(err)
+      server.once('error', onStartError)
       server.listen(0, '127.0.0.1', () => {
+        server.removeListener('error', onStartError)
+        server.on('error', () => { this.port = 0; this.server = null })
         const address = server.address()
         this.port = typeof address === 'object' && address ? address.port : 0
         this.server = server
@@ -78,13 +81,15 @@ export class HttpRelay {
     }
     const token = randomUUID().replace(/-/g, '')
     this.targets.set(token, { baseUrl, headers: sanitizeHeaders(effective), expires: now + INITIAL_TTL_MS })
-    return `http://127.0.0.1:${this.port}/${token}`
+    // Trailing slash ensures relative HLS URIs (e.g. "segment_0.m4s") resolve under /<token>/.
+    return `http://127.0.0.1:${this.port}/${token}/`
   }
 
   stop(): void {
     for (const ac of this.activeAborts) ac.abort()
     this.activeAborts.clear()
     this.targets.clear()
+    this.server?.closeAllConnections?.()
     this.server?.close()
     this.server = null
     this.port = 0
@@ -96,25 +101,32 @@ export class HttpRelay {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return }
 
     const rawPath = req.url ?? '/'
-    const m = /^\/([0-9a-f]{32})(\/.*)?$/i.exec(rawPath)
+    const m = /^\/([0-9a-f]{32})(?:(\/[^?]*))?(\?.*)?$/i.exec(rawPath)
     if (!m) { res.writeHead(404).end(); return }
     const token = m[1]
     const subPath = m[2] ?? ''
+    const query = m[3] ?? ''
     const target = this.targets.get(token)
     if (!target || target.expires < Date.now()) {
       this.targets.delete(token)
       res.writeHead(404).end()
       return
     }
-    // Keep token alive while an active HLS playlist fetches subsequent segments.
+    // Keep token alive & refresh LRU order while an active HLS playlist fetches subsequent segments.
     target.expires = Date.now() + ACTIVE_TTL_MS
+    this.targets.delete(token)
+    this.targets.set(token, target)
 
     let upstreamUrl: URL
     if (!subPath || subPath === '/') {
-      upstreamUrl = target.baseUrl
+      upstreamUrl = new URL(target.baseUrl.toString())
+      if (query) {
+        const extra = new URLSearchParams(query.slice(1))
+        for (const [k, v] of extra) upstreamUrl.searchParams.set(k, v)
+      }
     } else {
       try {
-        upstreamUrl = new URL(subPath.replace(/^\/+/, ''), target.baseUrl)
+        upstreamUrl = new URL(subPath.replace(/^\/+/, '') + query, target.baseUrl)
         if (upstreamUrl.origin !== target.baseUrl.origin) { res.writeHead(403).end(); return }
       } catch {
         res.writeHead(400).end()

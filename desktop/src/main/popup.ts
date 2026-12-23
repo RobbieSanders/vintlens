@@ -52,6 +52,7 @@ export class PopupManager {
 
   show(payload: PopupPayload, layout: PopupLayout): boolean {
     this.close()
+    let win: BrowserWindow | null = null
     try {
       const area = this.pickArea(layout.display)
       const width = this.width(layout.size, area)
@@ -59,48 +60,50 @@ export class PopupManager {
       this.area = area
       this.targetWidth = width
       this.height = 140
-      const win = new BrowserWindow({
+      win = new BrowserWindow({
         ...this.bounds(width, this.height, layout.position, area), frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
         fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, focusable: layout.interactive, show: false, backgroundColor: '#172130',
         title: 'ArgusView alert', roundedCorners: true,
         webPreferences: { preload: this.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required', spellcheck: false, backgroundThrottling: false }
       })
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.setContentProtection(this.protectedContent)
-      win.setVisibleOnAllWorkspaces(true)
-      if (!layout.interactive) win.setIgnoreMouseEvents(true)
-      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      win.webContents.on('will-navigate', event => event.preventDefault())
-      const owner = win.webContents.id
-      win.webContents.on('render-process-gone', () => { if (this.window === win && !win.isDestroyed()) win.destroy() })
-      win.once('ready-to-show', () => {
-        if (win.isDestroyed() || this.window !== win) return
+      const created = win
+      created.setAlwaysOnTop(true, 'screen-saver')
+      created.setContentProtection(this.protectedContent)
+      created.setVisibleOnAllWorkspaces(true)
+      if (!layout.interactive) created.setIgnoreMouseEvents(true)
+      created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      created.webContents.on('will-navigate', event => event.preventDefault())
+      const owner = created.webContents.id
+      created.webContents.on('render-process-gone', () => { if (this.window === created && !created.isDestroyed()) created.destroy() })
+      created.once('ready-to-show', () => {
+        if (created.isDestroyed() || this.window !== created) return
         // Re-apply bounds after window creation so Windows multi-monitor DPI scaling places it on the chosen display.
-        if (this.area && this.layout) win.setBounds(this.bounds(this.targetWidth, this.height, this.layout.position, this.area))
-        win.showInactive()
+        if (this.area && this.layout) created.setBounds(this.bounds(this.targetWidth, this.height, this.layout.position, this.area))
+        created.showInactive()
         this.onVisibility?.('Window reports visible')
       })
-      win.webContents.once('did-finish-load', () => { if (!win.isDestroyed() && this.window === win) win.webContents.send('popup:payload', payload) })
-      win.on('closed', () => {
-        const wasCurrent = this.window === win
+      created.webContents.once('did-finish-load', () => { if (!created.isDestroyed() && this.window === created) created.webContents.send('popup:payload', payload) })
+      created.on('closed', () => {
+        const wasCurrent = this.window === created
         if (wasCurrent) {
           this.window = null
           this.onVisibility?.('Window reports gone')
         }
         this.onClosed?.(owner, wasCurrent)
       })
-      this.window = win
-      this.load(win, 'popup')
+      this.window = created
+      this.load(created, 'popup')
       return true
     } catch {
       this.window = null
+      if (win && !win.isDestroyed()) win.destroy()
       return false
     }
   }
 
   resize(height: number): void {
     const win = this.window
-    if (!win || win.isDestroyed() || !this.layout) return
+    if (!win || win.isDestroyed() || !this.layout || !Number.isFinite(height)) return
     const area = this.area ?? screen.getPrimaryDisplay().workArea
     this.height = Math.max(80, Math.min(900, Math.round(height)))
     win.setBounds(this.bounds(this.targetWidth, this.height, this.layout.position, area))

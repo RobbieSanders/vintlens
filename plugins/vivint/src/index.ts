@@ -2,7 +2,7 @@
 // Runs in an isolated background utilityProcess — no UI code, no raw secret disk writes.
 import { safe } from './errors'
 import { thumbnailUrl, trusted } from './eventClip'
-import { validId } from './historyClipApi'
+import { closeChannel, validId } from './historyClipApi'
 import { RealtimeSubscriber } from './realtime'
 import * as SecurityPolicy from './securityPolicy'
 import { VivintClient, type History } from './vivint'
@@ -22,13 +22,24 @@ interface PushEmitter {
   onStatus?(status: string): void
 }
 
-const pending = new Map<string, VivintClient>()
+const PENDING_TTL_MS = 10 * 60 * 1000
+const pending = new Map<string, { client: VivintClient; at: number }>()
 const subscriptions = new Map<string, RealtimeSubscriber>()
 const renewing = new Map<string, Promise<void>>()
 const allowedCamerasCache = new Map<string, { keys: Set<string>; until: number }>()
-const allowedCamerasPending = new Map<string, Promise<Set<string>>>()
+const allowedCamerasPending = new Map<string, Promise<boolean>>()
 
 const ALLOWED_CACHE_MS = 60000
+
+function purgeStalePending(): void {
+  const now = Date.now()
+  for (const [id, entry] of pending) {
+    if (now - entry.at > PENDING_TTL_MS) {
+      entry.client.clear()
+      pending.delete(id)
+    }
+  }
+}
 
 function cacheAllowedCameras(instanceId: string, rawKeys: Iterable<string>): void {
   allowedCamerasCache.set(instanceId, { keys: new Set(rawKeys), until: Date.now() + ALLOWED_CACHE_MS })
@@ -38,21 +49,26 @@ async function isThumbnailCameraAllowed(instanceId: string, event: History, secr
   if (!/^[0-9]+$/.test(event.panel) || !/^[0-9]+$/.test(event.device)) return false
   const target = `${event.panel}:${event.device}`
   const hit = allowedCamerasCache.get(instanceId)
-  if (hit && hit.until > Date.now()) return hit.keys.has(target)
-  let inflight = allowedCamerasPending.get(instanceId)
+  if (hit && hit.until > Date.now() && hit.keys.has(target)) return true
+  const reqKey = `${instanceId}:${target}`
+  let inflight = allowedCamerasPending.get(reqKey)
   if (!inflight) {
+    // Use recordingCameraAllowed() rather than cameras() so thumbnail checks never fetch RTSP panel-login passwords.
     inflight = withClient(instanceId, secrets, async client => {
-      const cams = await client.cameras()
-      const keys = new Set(cams.map(c => c.key))
-      cacheAllowedCameras(instanceId, keys)
-      return keys
+      const ok = await client.recordingCameraAllowed(event)
+      if (ok) {
+        const cur = allowedCamerasCache.get(instanceId)
+        const next = new Set(cur && cur.until > Date.now() ? cur.keys : [])
+        next.add(target)
+        cacheAllowedCameras(instanceId, next)
+      }
+      return ok
     }).finally(() => {
-      allowedCamerasPending.delete(instanceId)
+      allowedCamerasPending.delete(reqKey)
     })
-    allowedCamerasPending.set(instanceId, inflight)
+    allowedCamerasPending.set(reqKey, inflight)
   }
-  const keys = await inflight
-  return keys.has(target)
+  return inflight
 }
 
 function makeKey(instanceId: string, rawKey: string): string {
@@ -66,36 +82,62 @@ export function isRefreshRejected(error: unknown): boolean {
   return /\b(invalid_grant|invalid_client|unauthorized_client|access_denied|login_required|interaction_required|HTTP 401)\b|Full sign-in required/i.test(msg)
 }
 
-async function ensureFreshTokens(instanceId: string, secrets: SecretStore, force = false): Promise<{ access: string; refresh: string; accessUntil: number }> {
-  const existing = renewing.get(instanceId)
-  if (existing) await existing
+export type RenewTokensFn = (access: string, refresh: string, accessUntil: number) => Promise<{ access: string; refresh: string; accessUntil: number }>
+
+const defaultRenewTokens: RenewTokensFn = async (access, refresh, accessUntil) => {
+  const client = new VivintClient()
+  try {
+    client.restore(access, refresh, accessUntil)
+    await client.renew()
+    return {
+      access: client.access() ?? '',
+      refresh: client.refresh() ?? '',
+      accessUntil: client.accessUntil()
+    }
+  } finally {
+    client.clear()
+  }
+}
+
+export async function ensureFreshTokens(
+  instanceId: string,
+  secrets: SecretStore,
+  failedAccessToken?: string,
+  renewFn: RenewTokensFn = defaultRenewTokens
+): Promise<{ access: string; refresh: string; accessUntil: number }> {
+  // Serialize concurrent refreshes so two simultaneous 401s never burn a single-use rotating refresh token.
+  while (renewing.has(instanceId)) {
+    try { await renewing.get(instanceId) } catch { /* re-check state below */ }
+  }
   const refresh = secrets.get('refresh')
   if (!refresh) throw new Error('SESSION_EXPIRED: 30-day Vivint sign-in expired. Renew this source in Settings.')
   const access = secrets.get('access') ?? ''
   const accessUntil = Number(secrets.get('accessUntil') ?? '0') || 0
-  if (!force && access && accessUntil > Date.now() + 30000) return { access, refresh, accessUntil }
+  // If another caller already rotated past the failed access token, reuse the fresh token instead of renewing again.
+  if (failedAccessToken !== undefined) {
+    if (access && access !== failedAccessToken && accessUntil > Date.now() + 30000) {
+      return { access, refresh, accessUntil }
+    }
+  } else if (access && accessUntil > Date.now() + 30000) {
+    return { access, refresh, accessUntil }
+  }
 
   const task = (async () => {
-    const client = new VivintClient()
+    let rotated: { access: string; refresh: string; accessUntil: number }
     try {
-      client.restore(access, refresh, accessUntil)
-      try {
-        await client.renew()
-      } catch (e) {
-        if (isRefreshRejected(e)) {
-          await secrets.clear()
-          throw new Error('SESSION_EXPIRED: Vivint session renewal could not be confirmed. Renew this source in Settings.')
-        }
-        throw e
+      rotated = await renewFn(access, refresh, accessUntil)
+    } catch (e) {
+      if (isRefreshRejected(e)) {
+        await secrets.clear()
+        throw new Error('SESSION_EXPIRED: Vivint session renewal could not be confirmed. Renew this source in Settings.')
       }
-      await secrets.setMany({
-        access: client.access() ?? '',
-        refresh: client.refresh() ?? '',
-        accessUntil: String(client.accessUntil())
-      })
-    } finally {
-      client.clear()
+      throw e
     }
+    await secrets.setMany({
+      access: rotated.access,
+      refresh: rotated.refresh || refresh,
+      accessUntil: String(rotated.accessUntil)
+    })
   })()
   renewing.set(instanceId, task)
   try {
@@ -111,8 +153,10 @@ async function ensureFreshTokens(instanceId: string, secrets: SecretStore, force
 }
 
 async function withClient<T>(instanceId: string, secrets: SecretStore, fn: (client: VivintClient) => Promise<T>): Promise<T> {
-  const runOnce = async (forceRefresh: boolean): Promise<T> => {
-    const { access, refresh, accessUntil } = await ensureFreshTokens(instanceId, secrets, forceRefresh)
+  let usedAccess = ''
+  const runOnce = async (failedAccess?: string): Promise<T> => {
+    const { access, refresh, accessUntil } = await ensureFreshTokens(instanceId, secrets, failedAccess)
+    usedAccess = access
     const client = new VivintClient()
     try {
       client.restore(access, refresh, accessUntil)
@@ -122,11 +166,11 @@ async function withClient<T>(instanceId: string, secrets: SecretStore, fn: (clie
     }
   }
   try {
-    return await runOnce(false)
+    return await runOnce(undefined)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e ?? '')
-    if (/\bHTTP 401\b/.test(msg) && !msg.startsWith('SESSION_EXPIRED:')) {
-      return await runOnce(true)
+    if (/\b(?:HTTP 401|UNAUTHENTICATED)\b/.test(msg) && !msg.startsWith('SESSION_EXPIRED:')) {
+      return await runOnce(usedAccess)
     }
     throw e
   }
@@ -143,13 +187,14 @@ async function finishAuth(instanceId: string, client: VivintClient, secrets: Sec
       refresh: client.refresh() ?? '',
       accessUntil: String(client.accessUntil())
     })
+    subscriptions.get(instanceId)?.wakeNow()
     return {
       status: 'connected' as const,
       expiresAt: Date.now() + SecurityPolicy.SESSION_MS
     }
   } finally {
     client.clear()
-    pending.delete(instanceId)
+    if (pending.get(instanceId)?.client === client) pending.delete(instanceId)
   }
 }
 
@@ -165,26 +210,29 @@ const vivintPlugin = {
   },
 
   async connect(instanceId: string, config: Record<string, string>, secrets: SecretStore) {
-    pending.get(instanceId)?.clear()
+    purgeStalePending()
+    pending.get(instanceId)?.client.clear()
     pending.delete(instanceId)
     const email = (config.email ?? '').trim()
     const password = config.password ?? ''
     if (!email || !password) return { status: 'error', message: 'Enter your Vivint email and password.' }
     const client = new VivintClient()
-    pending.set(instanceId, client)
+    pending.set(instanceId, { client, at: Date.now() })
     try {
       const done = await client.login(email, password)
       if (!done) return { status: 'mfa_required', prompt: 'Enter the code from your latest Vivint message.' }
       return await finishAuth(instanceId, client, secrets, true)
     } catch (e) {
       client.clear()
-      pending.delete(instanceId)
+      if (pending.get(instanceId)?.client === client) pending.delete(instanceId)
       return { status: 'error', message: safe(e) }
     }
   },
 
   async verify(instanceId: string, code: string, secrets: SecretStore) {
-    const client = pending.get(instanceId)
+    purgeStalePending()
+    const entry = pending.get(instanceId)
+    const client = entry?.client
     if (!client) return { status: 'error', message: 'Start Vivint sign-in again.' }
     const clean = code.trim()
     if (!/^[0-9]{4,10}$/.test(clean)) return { status: 'error', message: 'Enter the numeric verification code.' }
@@ -196,7 +244,7 @@ const vivintPlugin = {
       const msg = safe(e)
       if (/expired|session or challenge rejected|rate limit|start sign-in again/i.test(msg)) {
         client.clear()
-        pending.delete(instanceId)
+        if (pending.get(instanceId)?.client === client) pending.delete(instanceId)
       }
       return { status: 'error', message: msg }
     }
@@ -239,7 +287,7 @@ const vivintPlugin = {
           ...e,
           sourceId: instanceId,
           sourceName,
-          cameraKey: makeKey(instanceId, `${e.panel}:${e.device}`),
+          cameraKey: e.device ? makeKey(instanceId, `${e.panel}:${e.device}`) : makeKey(instanceId, e.panel),
           playable: !e.kind.startsWith('System ') && (trusted(e.clip) !== null || validId(e.historyId)),
           hasThumbnail: !e.kind.startsWith('System ') && thumbnailUrl(e.storageProvider, e.thumbnail) !== null
         }))
@@ -273,8 +321,8 @@ const vivintPlugin = {
               sourceName,
               providerId: 'vivint',
               cameraKey: camKey,
-              playable: Boolean(a.history.clip || a.history.historyId),
-              hasThumbnail: Boolean(a.history.thumbnail)
+              playable: trusted(a.history.clip) !== null || validId(a.history.historyId),
+              hasThumbnail: thumbnailUrl(a.history.storageProvider, a.history.thumbnail) !== null
             } : null
           }
         })
@@ -360,12 +408,15 @@ const vivintPlugin = {
   },
 
   async disconnect(instanceId: string): Promise<void> {
-    pending.get(instanceId)?.clear()
+    pending.get(instanceId)?.client.clear()
     pending.delete(instanceId)
     allowedCamerasCache.delete(instanceId)
-    allowedCamerasPending.delete(instanceId)
+    for (const key of [...allowedCamerasPending.keys()]) {
+      if (key.startsWith(`${instanceId}:`)) allowedCamerasPending.delete(key)
+    }
     subscriptions.get(instanceId)?.close()
     subscriptions.delete(instanceId)
+    if (subscriptions.size === 0 && pending.size === 0) closeChannel()
   }
 }
 

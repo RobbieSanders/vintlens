@@ -1,7 +1,7 @@
 // Packs plugins/vivint/dist/ into a double-clickable vivint.avplugin (standard ZIP archive)
 // using zero external dependencies. Safe to load via ArgusView's extractZipSafely().
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateRawSync } from 'node:zlib'
@@ -96,7 +96,9 @@ const entries = include.map(name => {
   return { name, data: readFileSync(full) }
 })
 
-const outFile = join(distDir, 'vivint.avplugin')
+const releaseDir = join(root, 'release')
+mkdirSync(releaseDir, { recursive: true })
+const outFile = join(releaseDir, 'vivint.avplugin')
 const archive = createZip(entries)
 writeFileSync(outFile, archive)
 console.log(`Packed ${outFile} (${(archive.length / 1024).toFixed(1)} KB)`)

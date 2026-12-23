@@ -45,7 +45,7 @@ export class Updates {
     bind('error', () => set({ state: 'error', version: '', detail: 'Update check failed. Try again later.' }))
     this.current = { state: 'idle', version: '', detail: 'Update checks are on.' }
     void this.check()
-    this.timer = setInterval(() => void this.check(), 60 * 60 * 1000)
+    this.timer = setInterval(() => this.checkIfStale(), 60 * 60 * 1000)
   }
 
   status(): UpdateStatus { return this.current }
@@ -56,7 +56,7 @@ export class Updates {
   }
 
   async check(): Promise<UpdateStatus> {
-    if (!this.configured) return this.current
+    if (!this.configured || this.current.state === 'downloading' || this.current.state === 'ready') return this.current
     this.lastCheck = Date.now()
     try { await electronUpdater.autoUpdater.checkForUpdates() } catch { /* reported through the error event */ }
     return this.current

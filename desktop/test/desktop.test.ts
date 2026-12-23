@@ -6,10 +6,11 @@ import { join } from 'node:path'
 import { TimeShiftPlaylist } from '../src/main/core/timeShiftPlaylist'
 import { Store, migrateKeys } from '../src/main/store'
 import { AlertPreferences } from '../src/main/alertPrefs'
-import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES } from '../src/shared/prefKeys'
+import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES, prefValueMaxLength } from '../src/shared/prefKeys'
+import { MAX_POLYGON_POINTS, MAX_ZONE_SHAPES, serializeZone } from '../src/shared/zones'
 import { describe, expect, it } from 'vitest'
-import { fragmentStartsWithKeyframe } from '../src/main/media/liveStreams'
-import { isFormatError, longProbeSeconds, markConversion, markLongProbe, needsConversion, needsHttpRelay, needsLongProbe, rtspInput, setHttpRelay, setStreamFixStore, shouldDecode, type StreamFix } from '../src/main/media/ffmpeg'
+import { fragmentStartsWithKeyframe, parseVideoTrackId } from '../src/main/media/liveStreams'
+import { clearDirectHost, hardwareProbeArgs, isFormatError, isLocalLanHost, longProbeSeconds, markConversion, markDirect, markLongProbe, needsConversion, needsHttpRelay, needsLongProbe, rtspInput, setHttpRelay, setRelay, setStreamFixStore, shouldDecode, usesRelay, type StreamFix } from '../src/main/media/ffmpeg'
 import { HttpRelay } from '../src/main/media/httpRelay'
 import { authorization } from '../src/main/media/rtspRelay'
 import { MediaRegistry } from '../src/main/media/registry'
@@ -21,6 +22,8 @@ import { setHdStatus } from '../src/main/media/ffmpeg'
 import { LocalEventStore } from '../src/main/motion/localEvents'
 import { classifyAiHardware } from '../src/main/motion/hardware'
 import { buildWebhookRequest, validWebhookUrl } from '../src/main/webhooks'
+import { WebhookSecretVault } from '../src/main/vault'
+import { parseWhepIceLinks } from '../src/main/media/webrtcSignaling'
 import { choosePopupDisplay, loadWindowBounds, nextPopoutBounds } from '../src/main/windowBounds'
 import { clampPan, clampZoom } from '../src/shared/zoom'
 import { sanitize } from '../src/shared/reports'
@@ -85,6 +88,19 @@ describe('live GOP cache', () => {
     expect(fragmentStartsWithKeyframe(box('moof', box('traf', shortTfhd, emptyTrun)))).toBe(false)
     expect(fragmentStartsWithKeyframe(box('moof', box('traf', shortTfhd, shortTrun)))).toBe(false)
   })
+  it('ignores audio track sync fragments when videoTrackId is known', () => {
+    const tkhd = (id: number): Buffer => fullBox('tkhd', 0, Buffer.concat([u32(0, 0, id, 0, 0)]))
+    const hdlr = (kind: string): Buffer => fullBox('hdlr', 0, Buffer.concat([u32(0), Buffer.from(kind, 'latin1'), u32(0, 0, 0)]))
+    const moov = box('moov',
+      box('trak', tkhd(2), box('mdia', hdlr('soun'))),
+      box('trak', tkhd(1), box('mdia', hdlr('vide')))
+    )
+    expect(parseVideoTrackId(moov)).toBe(1)
+    const audioKey = box('moof', box('traf', fullBox('tfhd', 0x020000, u32(2)), fullBox('trun', 0x000005, u32(1, 0, 0x02000000))))
+    const videoKey = box('moof', box('traf', fullBox('tfhd', 0x020000, u32(1)), fullBox('trun', 0x000005, u32(1, 0, 0x02000000))))
+    expect(fragmentStartsWithKeyframe(audioKey, 1)).toBe(false)
+    expect(fragmentStartsWithKeyframe(videoKey, 1)).toBe(true)
+  })
   it('MediaRegistry updates dir owner and releases it on owner teardown', async () => {
     const registry = new MediaRegistry(new LiveStreamHub())
     const token = registry.registerDir('/tmp', n => n === 'event.m3u8', -1, undefined, () => '#EXTM3U')
@@ -94,6 +110,20 @@ describe('live GOP cache', () => {
     registry.releaseOwner(42)
     const after = await registry.handle(new Request(registry.dirUrl(token, 'event.m3u8')))
     expect(after.status).toBe(404)
+  })
+  it('MediaRegistry handles HEAD requests and ignores invalid bytes=- range without returning 206', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-reg-'))
+    const file = join(dir, 'clip.mp4')
+    writeFileSync(file, Buffer.from('0123456789'))
+    const registry = new MediaRegistry(new LiveStreamHub())
+    const token = registry.registerFile(file, 7)
+    const head = await registry.handle(new Request(registry.fileUrl(token), { method: 'HEAD' }))
+    expect(head.status).toBe(200)
+    expect(head.headers.get('content-length')).toBe('10')
+    expect(await head.text()).toBe('')
+    const badRange = await registry.handle(new Request(registry.fileUrl(token), { headers: { Range: 'bytes=-' } }))
+    expect(badRange.status).toBe(200)
+    expect(await badRange.text()).toBe('0123456789')
   })
 })
 
@@ -112,6 +142,23 @@ describe('preference key migration', () => {
     migrateKeys(app, {}, RENAMED_PREFIXES)
     expect(app.bool('singleHD:1:10', false)).toBe(true)
     expect(app.has('singleHD43:1:10')).toBe(false)
+  })
+
+  it('allows up to 4096 bytes for aiZone and per-camera aiZone:* multi-polygon payloads', () => {
+    expect(prefValueMaxLength('aiZone')).toBe(4096)
+    expect(prefValueMaxLength('aiZone:rtsp:cam-1')).toBe(4096)
+    expect(prefValueMaxLength('webhookUrl')).toBe(2048)
+    expect(prefValueMaxLength('otherKey')).toBe(1024)
+    const polygons = Array.from({ length: MAX_ZONE_SHAPES }, (_, s) =>
+      Array.from({ length: MAX_POLYGON_POINTS }, (_, p) => {
+        const angle = (p / MAX_POLYGON_POINTS) * Math.PI * 2
+        const cx = 0.15 + (s % 3) * 0.3, cy = 0.25 + Math.floor(s / 3) * 0.45
+        return { x: Number((cx + Math.cos(angle) * 0.111).toFixed(3)), y: Number((cy + Math.sin(angle) * 0.111).toFixed(3)) }
+      })
+    )
+    const serialized = serializeZone({ mode: 'include', rects: [], polygons })
+    expect(serialized.length).toBeGreaterThan(1024)
+    expect(serialized.length).toBeLessThanOrEqual(prefValueMaxLength('aiZone:rtsp:cam-1'))
   })
 })
 
@@ -135,16 +182,73 @@ describe('per-camera AI settings', () => {
     expect(opts.camBool('aiDetectAnimal', '1:33', false)).toBe(false)
     expect(opts.matches({ key: '1:33:local-motion:1', camera: 'Driveway', kind: 'Person seen', arm: 'Disarmed', time: 1, history: null })).toBe(true)
     expect(opts.matches({ key: '1:46:local-motion:2', camera: 'Backyard', kind: 'Animal seen', arm: 'Disarmed', time: 2, history: null })).toBe(false)
+    // Panel-less NVR plugins emit neutral arm 'Always' and deliver alerts under default disarmed=false settings.
+    expect(opts.matches({ key: 'nvr:inst1:ev1', camera: 'Front Porch', kind: 'Doorbell pressed', arm: 'Always', time: 3, history: null })).toBe(true)
+
+    // Stable camera.key preference keeps settings across renames & prevents collisions on duplicate camera names.
+    opts.setCameraEnabled('rtsp:home:cam-a', 'rtsp:home', 'Porch', false)
+    opts.setCameraEnabled('rtsp:home:cam-b', 'rtsp:home', 'Porch', true)
+    expect(opts.cameraEnabled('rtsp:home', 'Renamed Porch', 'rtsp:home:cam-a')).toBe(false)
+    expect(opts.cameraEnabled('rtsp:home', 'Porch', 'rtsp:home:cam-b')).toBe(true)
+  })
+
+  it('migrates plaintext webhookUrl/webhookSecret into encrypted WebhookSecretVault and builds Discord multipart JPEG snapshots', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-whvault-'))
+    const store = new Store(join(dir, 'alerts.json'))
+    store.setMany({ webhookUrl: 'https://discord.com/api/webhooks/1/secret-token', webhookSecret: 's3cr3t' })
+    const fakeBox = {
+      available: () => true,
+      encrypt: (p: string) => Buffer.from('ENC:' + p, 'utf8'),
+      decrypt: (b: Buffer) => b.toString('utf8').replace(/^ENC:/, '')
+    }
+    const whVault = new WebhookSecretVault(join(dir, 'webhook_vault.bin'), fakeBox)
+    const opts = new AlertPreferences(store, whVault)
+    expect(store.has('webhookUrl')).toBe(false)
+    expect(store.has('webhookSecret')).toBe(false)
+    expect(opts.webhookConfig().url).toBe('https://discord.com/api/webhooks/1/secret-token')
+    expect(opts.webhookConfig().secret).toBe('s3cr3t')
+
+    const discordReq = buildWebhookRequest(
+      { enabled: true, url: 'https://discord.com/api/webhooks/1/tok', format: 'discord', secret: '', includeSnapshot: true },
+      { kind: 'Person seen', camera: 'Porch', cameraKey: 'rtsp:1:1', arm: 'Always', time: 1700000000000, source: 'Local', snapshotDataUrl: 'data:image/jpeg;base64,/9j/2w==' }
+    )
+    expect(discordReq.body instanceof FormData).toBe(true)
+    const payloadJson = JSON.parse(String((discordReq.body as FormData).get('payload_json')))
+    expect(payloadJson.embeds[0].image.url).toBe('attachment://detection.jpg')
+
+    const links = parseWhepIceLinks('<stun:stun.example.com:3478>; rel="ice-server", <turn:turn.example.com:3478>; rel="ice-server"; username="u"; credential="p"')
+    expect(links).toEqual([
+      { urls: 'stun:stun.example.com:3478' },
+      { urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }
+    ])
   })
 })
 
 describe('safe report sanitizer', () => {
-  it('replaces camera names and masks identifiers', () => {
-    const text = sanitize('Front Door: First frame · Live monitoring Back Yard · rtsp://10.0.0.5/live · me@example.com · 192.168.1.20:554 · token abcdefghijklmnopqrstuvwxyz0123456789', ['Front Door', 'Back Yard'])
-    expect(text).not.toMatch(/Front Door|Back Yard|rtsp|example\.com|192\.168|abcdefghijklmnop/)
+  it('replaces camera names and masks identifiers including IPv6 without mangling timestamps', () => {
+    const text = sanitize('12:34:56 Front Door: First frame · Live monitoring Back Yard · rtsp://10.0.0.5/live · me@example.com · 192.168.1.20:554 · [fe80::1%eth0]:7441 · 2001:4860:4860::8888 · token abcdefghijklmnopqrstuvwxyz0123456789', ['Front Door', 'Back Yard'])
+    expect(text).not.toMatch(/Front Door|Back Yard|rtsp|example\.com|192\.168|fe80|2001:4860|abcdefghijklmnop/)
+    expect(text).toContain('12:34:56')
     expect(text).toMatch(/Camera \d: First frame/)
     expect(text).toContain('[url]')
     expect(text).toContain('[email]')
+  })
+
+  it('guards webhook request against non-finite timestamps and Store against __proto__ keys', () => {
+    const req = buildWebhookRequest(
+      { enabled: true, url: 'https://example.com/hook', format: 'json', secret: '', includeSnapshot: false },
+      { kind: 'Person seen', camera: 'Porch', cameraKey: 'rtsp:1:1', arm: 'Disarmed', time: Number.NaN, source: 'Local' }
+    )
+    expect(typeof req.body).toBe('string')
+    expect(() => JSON.parse(req.body as string)).not.toThrow()
+
+    const dir = mkdtempSync(join(tmpdir(), 'vl-store-proto-'))
+    const store = new Store(join(dir, 's.json'))
+    store.set('__proto__', 'polluted')
+    store.set('constructor', 'bad')
+    expect(store.has('__proto__')).toBe(false)
+    expect(store.has('constructor')).toBe(false)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
 })
 
@@ -408,10 +512,10 @@ describe('ChunkQueue (O(1) stream framing)', () => {
 })
 
 describe('drawZone include mode', () => {
-  it('dims outside active zones using evenodd fill without clearing video pixels', () => {
+  it('dims outside active zones via offscreen destination-out mask without clearing video pixels', () => {
     const src = readFileSync(join(__dirname, '..', 'src/renderer/src/components/boxes.ts'), 'utf8')
-    expect(src).toContain("fill('evenodd')")
-    expect(src).not.toContain('clearRect(')
+    expect(src).toContain("destination-out")
+    expect(src).not.toContain('ctx.clearRect(')
   })
 })
 
@@ -576,17 +680,82 @@ describe('HttpRelay & MJPEG stream handling', () => {
       const args = rtspInput(haStream, { realtime: true })
       expect(args).not.toContain('-re')
       const inputUrl = args[args.indexOf('-i') + 1]
-      expect(inputUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}$/)
+      expect(inputUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/$/)
       expect(inputUrl).not.toContain('super-secret-ha-token')
 
       const res = await fetch(inputUrl)
       expect(res.status).toBe(200)
       expect(await res.text()).toBe('ok-stream')
       expect(seenAuth).toBe('Bearer super-secret-ha-token')
+
+      // Relative HLS segments & query params resolve cleanly under /<token>/
+      const segUrl = new URL('segment_0.m4s?seq=1', inputUrl).toString()
+      const segRes = await fetch(segUrl)
+      expect(segRes.status).toBe(200)
+      const rootQueryRes = await fetch(`${inputUrl.slice(0, -1)}?token=keep`)
+      expect(rootQueryRes.status).toBe(200)
+
+      // Embedded credentials in URL also trigger HttpRelay
+      expect(needsHttpRelay({ label: 'SD', transport: 'hls', address: `http://user:pass@127.0.0.1:${upPort}/live.m3u8`, username: '', password: '' })).toBe(true)
     } finally {
       setHttpRelay(null)
       relay.stop()
       await new Promise<void>(r => upstream.close(() => r()))
+    }
+  })
+
+  it('probes hardware encoders with rawvideo/pipe:0 instead of lavfi/testsrc2', () => {
+    for (const enc of ['h264_nvenc', 'h264_amf', 'h264_qsv']) {
+      const args = hardwareProbeArgs(enc)
+      expect(args).not.toContain('lavfi')
+      expect(args.join(' ')).not.toContain('testsrc2')
+      expect(args).toContain('rawvideo')
+      expect(args).toContain('pipe:0')
+      expect(args).toContain(enc)
+    }
+  })
+
+  it('classifies local IPv4/IPv6 LAN hosts strictly and rejects public IPv6', () => {
+    expect(isLocalLanHost('192.168.1.10')).toBe(true)
+    expect(isLocalLanHost('10.0.0.5')).toBe(true)
+    expect(isLocalLanHost('::1')).toBe(true)
+    expect(isLocalLanHost('[::1]')).toBe(true)
+    expect(isLocalLanHost('[fc00::1]')).toBe(true)
+    expect(isLocalLanHost('[fd12:3456::1]')).toBe(true)
+    expect(isLocalLanHost('[fe80::1%eth0]')).toBe(true)
+    expect(isLocalLanHost('[::ffff:192.168.1.5]')).toBe(true)
+    expect(isLocalLanHost('[::ffff:c0a8:105]')).toBe(true)
+    expect(isLocalLanHost('nvr-home')).toBe(true)
+    expect(isLocalLanHost('camera.local')).toBe(true)
+
+    expect(isLocalLanHost('2001:4860:4860::8888')).toBe(false)
+    expect(isLocalLanHost('[2606:4700::1111]')).toBe(false)
+    expect(isLocalLanHost('[::ffff:8.8.8.8]')).toBe(false)
+    expect(isLocalLanHost('[::ffff:808:808]')).toBe(false)
+    expect(isLocalLanHost('cam.example.com')).toBe(false)
+    expect(isLocalLanHost('8.8.8.8')).toBe(false)
+
+    const publicV6Args = rtspInput({ label: 'HD', transport: 'rtsp', address: 'rtsps://[2001:4860:4860::8888]:7441/live', username: '', password: '' })
+    expect(publicV6Args).not.toContain('-tls_verify')
+    const localV6Args = rtspInput({ label: 'HD', transport: 'rtsp', address: 'rtsps://[fe80::1]:7441/live', username: '', password: '' })
+    expect(localV6Args).toContain('-tls_verify')
+  })
+
+  it('does not switch a camera to direct mode on FFmpeg auth/network/session-limit errors', () => {
+    const fakeRelay = { ready: true, register: () => 'rtsp://127.0.0.1:1/tok', start: async () => {}, stop: () => {} } as unknown as Parameters<typeof setRelay>[0]
+    setRelay(fakeRelay)
+    const cam = { label: 'HD', transport: 'rtsp' as const, address: 'rtsp://192.168.1.55:554/live', username: 'u', password: 'p' }
+    clearDirectHost('192.168.1.55')
+    try {
+      for (const err of ['401 Unauthorized', '453 Not Enough Bandwidth', 'Connection refused', 'Connection timed out', '503 Service Unavailable']) {
+        markDirect('192.168.1.55', `no video through relay (${err})`)
+        expect(usesRelay(cam)).toBe(true)
+      }
+      markDirect('192.168.1.55', 'unsupported camera authentication')
+      expect(usesRelay(cam)).toBe(false)
+    } finally {
+      clearDirectHost('192.168.1.55')
+      setRelay(null)
     }
   })
 

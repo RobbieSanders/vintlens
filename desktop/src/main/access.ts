@@ -66,6 +66,7 @@ export class AccessController {
   private idleTimer: NodeJS.Timeout | null = null
   private settingsTimer: NodeJS.Timeout | null = null
   private generation = 0
+  private inflightEntry: { gen: number; promise: Promise<EntryResult> } | null = null
 
   constructor(
     private readonly appLock: AppLockVault,
@@ -101,7 +102,7 @@ export class AccessController {
   }
   requireCameraView(cameraKey: string): void {
     this.requireView()
-    if (this.notificationOnly && this.notificationTarget && cameraKey !== this.notificationTarget) {
+    if (this.notificationOnly && (!this.notificationTarget || cameraKey !== this.notificationTarget)) {
       throw new SafeError('Unlock with your PIN to view other cameras.')
     }
   }
@@ -138,6 +139,18 @@ export class AccessController {
   async entry(message: string): Promise<EntryResult> {
     this.stopped = false
     const gen = this.generation
+    // Coalesce concurrent entry() calls (e.g. restore + show) so notification targetCamera is never consumed twice.
+    if (this.inflightEntry && this.inflightEntry.gen === gen) return this.inflightEntry.promise
+    const run = this.runEntry(message, gen)
+    this.inflightEntry = { gen, promise: run }
+    try {
+      return await run
+    } finally {
+      if (this.inflightEntry?.promise === run) this.inflightEntry = null
+    }
+  }
+
+  private async runEntry(message: string, gen: number): Promise<EntryResult> {
     if (!this.appLock.exists() || !this.appLock.usable()) {
       this.notificationEntry = false
       this.targetCamera = null
@@ -183,6 +196,7 @@ export class AccessController {
   /** First-launch PIN creation — unlocks directly into the dashboard with zero cloud sign-in required. */
   async setupPin(pin: string): Promise<EntryResult> {
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Choose a six-digit PIN.')
+    this.stopped = false
     const gen = this.generation
     try {
       const until = await this.appLock.createPin(pin)
@@ -202,6 +216,7 @@ export class AccessController {
 
   async unlock(pin: string): Promise<EntryResult> {
     if (!/^[0-9]{6}$/.test(pin)) throw new SafeError('Enter your six-digit PIN.')
+    this.stopped = false
     const gen = this.generation
     try {
       const until = await this.appLock.checkPin(pin)
@@ -229,6 +244,7 @@ export class AccessController {
       if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       this.grantAfterPin(until)
       this.settingsUntil = Date.now() + 300000
+      if (['settings', 'manage', 'changePin', 'setup'].includes(this.screen)) this.scheduleSettingsExpiry()
       return this.state()
     } catch (e) {
       const message = safe(e)
@@ -245,6 +261,7 @@ export class AccessController {
       if (gen !== this.generation) throw new SafeError('Access changed. Try again.')
       this.grantAfterPin(until)
       this.settingsUntil = Date.now() + 300000
+      if (['settings', 'manage', 'changePin', 'setup'].includes(this.screen)) this.scheduleSettingsExpiry()
       return this.state()
     } catch (e) {
       const message = safe(e)

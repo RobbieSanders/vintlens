@@ -1,10 +1,51 @@
 // Port of RealtimeSubscriber: read-only PubNub Subscribe V2 long-poll for doorbell rings
 // (subscribe key documented by vivintpy; the account channel comes only from authuser).
+import { request as httpsRequest } from 'node:https'
 import { fresh, numericId, type Ding, type RealtimeConfig } from './vivint'
-import { readLimited } from './vivint'
 import { isObject, objectAt, optArray, optInt, optObject, optString, parseObject, type Json } from './json'
 
 const SUBSCRIBE_KEY = 'sub-c-6fb03d68-6a78-11e2-ae8f-12313f022c90'
+
+/** Long-poll GET over node:https so 300 s+ idle PubNub polls never hit Undici's 300 s headersTimeout. */
+function longPollJson(url: string, timeoutMs: number, maxBytes: number, signal: AbortSignal): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(new Error('Aborted')); return }
+    let settled = false
+    const done = (err: Error | null, res?: { status: number; text: string }): void => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      if (err) reject(err)
+      else resolve(res!)
+    }
+    const req = httpsRequest(url, { method: 'GET', headers: { Accept: 'application/json' }, timeout: timeoutMs }, res => {
+      const code = res.statusCode ?? 0
+      if (code < 200 || code >= 300) {
+        res.resume()
+        done(null, { status: code, text: '' })
+        return
+      }
+      const chunks: Buffer[] = []
+      let total = 0
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.length
+        if (total > maxBytes) {
+          req.destroy()
+          done(new Error('Subscription response oversized'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => done(null, { status: code, text: Buffer.concat(chunks, total).toString('utf8') }))
+      res.on('error', err => done(err))
+    })
+    const onAbort = (): void => { req.destroy(); done(new Error('Aborted')) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    req.on('timeout', () => { req.destroy(); done(new Error('Subscription poll timed out')) })
+    req.on('error', err => done(err))
+    req.end()
+  })
+}
 
 export interface RealtimeListener {
   status(message: string): void
@@ -50,6 +91,9 @@ export class RealtimeSubscriber {
 
   start(): void { void this.run() }
 
+  /** Wakes a sleeping subscriber immediately (e.g. right after session renewal). */
+  wakeNow(): void { if (!this.closed) this.wake?.() }
+
   close(): void {
     this.closed = true
     this.pending?.abort()
@@ -82,15 +126,14 @@ export class RealtimeSubscriber {
           const began = performance.now()
           let body: Json | null
           try {
-            const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(345000)]) })
-            if (!response.ok) {
-              await response.body?.cancel()
+            const response = await longPollJson(url, 345000, 524288, controller.signal)
+            if (response.status < 200 || response.status >= 300) {
               const code = response.status
               this.status(`Subscription HTTP ${code}; history fallback`)
               if (code === 401 || code === 403 || code === 429) { await this.sleep(300000); break }
               throw new Error('Subscription response rejected')
             }
-            body = parseObject(await readLimited(response, 524288))
+            body = parseObject(response.text)
             if (!body) throw new Error('Subscription response unavailable or oversized')
           } finally {
             this.pending = null
@@ -110,9 +153,10 @@ export class RealtimeSubscriber {
         if (this.closed) return
         const msg = err instanceof Error ? err.message : String(err ?? '')
         if (msg.startsWith('SESSION_EXPIRED:')) {
+          // Do not permanently kill the subscriber: sleep quietly and retry once session is renewed (or wakeNow() is called).
           this.status('Session expired; renew Vivint sign-in in Settings')
-          this.closed = true
-          return
+          await this.sleep(60000)
+          continue
         }
         failures = Math.min(6, failures + 1)
         const delay = Math.min(120000, 2000 * 2 ** failures)

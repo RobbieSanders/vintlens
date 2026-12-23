@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, message } from '../api'
 import { Button, ConfirmDialog, Heading, Keypad, Progress } from '../components/ui'
 import { useCursorGlow } from '../components/useCursorGlow'
@@ -56,6 +56,8 @@ export function SetupPin(props: { first: string | null; message: string }): Reac
   const app = useApp()
   const [pin, setPin] = useState('')
   const [busy, setBusy] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const confirming = props.first !== null
   const valid = /^[0-9]{6}$/.test(pin) && !busy
   const submit = (): void => {
@@ -65,7 +67,7 @@ export function SetupPin(props: { first: string | null; message: string }): Reac
     if (!confirming) { app.go({ name: 'setupPin', first: value, message: '' }); return }
     if (value !== props.first) { app.go({ name: 'setupPin', first: null, message: 'Those PINs didn’t match. Choose your PIN again.' }); return }
     setBusy(true)
-    api.setupPin(value).then(result => app.apply(result), e => { setBusy(false); app.go({ name: 'setupPin', first: null, message: message(e) }) })
+    api.setupPin(value).then(result => { if (alive.current) app.apply(result) }, e => { if (alive.current) { setBusy(false); app.go({ name: 'setupPin', first: null, message: message(e) }) } })
   }
   const status = busy ? 'Saving your PIN…'
     : props.message || (confirming ? 'Step 2 of 2 · Enter the same six digits again to confirm.' : 'Step 1 of 2 · Choose a six-digit PIN.')
@@ -88,14 +90,17 @@ export function PinScreen(props: { message: string }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [detail, setDetail] = useState(props.message || 'Enter your six-digit PIN to unlock live cameras.')
   const [confirm, setConfirm] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   return (
     <>
       <PinStep stage="Protected access" title="Welcome back." detail={detail} action="Unlock cameras  ›" busy={busy} keypadDisabled={confirm}
         onSubmit={pin => {
           setBusy(true); setDetail('Checking PIN…')
           api.unlock(pin).then(result => {
+            if (!alive.current) return
             if (result.state === 'pin') { setBusy(false); setDetail(result.message) } else app.apply(result)
-          }, e => { setBusy(false); setDetail(message(e)) })
+          }, e => { if (alive.current) { setBusy(false); setDetail(message(e)) } })
         }}
         back={<Button disabled={busy} onClick={() => setConfirm(true)}>Reset app / Forgot PIN</Button>}
         extra={<Button disabled={busy} onClick={() => void api.hide()}>Exit</Button>} />
@@ -105,9 +110,10 @@ export function PinScreen(props: { message: string }): React.JSX.Element {
         onConfirm={() => {
           setConfirm(false)
           api.signOut().then(() => {
+            if (!alive.current) return
             app.setAllCameras([]); app.setSources([])
             app.go({ name: 'setupPin', first: null, message: 'App reset. Create a new PIN.' })
-          }, e => setDetail(message(e)))
+          }, e => { if (alive.current) setDetail(message(e)) })
         }} />}
     </>
   )
@@ -117,12 +123,14 @@ export function SettingsPin(props: { then: 'settings' | 'manage' | 'changePin' }
   const app = useApp()
   const [busy, setBusy] = useState(false)
   const [detail, setDetail] = useState('Enter your PIN to change security, camera source or camera preferences.')
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   return <PinStep stage="Settings access" title="Protected settings" detail={detail} action="Continue" busy={busy}
     onSubmit={pin => {
       setBusy(true); setDetail('Checking PIN…')
       api.verifySettings(pin).then(() => {
-        app.go(props.then === 'changePin' ? { name: 'changePin', old: null, next: null, message: '' } : { name: props.then })
-      }, e => { setBusy(false); setDetail(message(e)) })
+        if (alive.current) app.go(props.then === 'changePin' ? { name: 'changePin', old: null, next: null, message: '' } : { name: props.then })
+      }, e => { if (alive.current) { setBusy(false); setDetail(message(e)) } })
     }}
     back={<Button disabled={busy} onClick={() => app.go({ name: 'grid' })}>Cancel</Button>} />
 }
@@ -130,6 +138,8 @@ export function SettingsPin(props: { then: 'settings' | 'manage' | 'changePin' }
 export function ChangePin(props: { old: string | null; next: string | null; message: string }): React.JSX.Element {
   const app = useApp()
   const [busy, setBusy] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   if (props.old === null) {
     return <PinStep key="old" stage="Change PIN" title="Current PIN" detail={props.message || 'Step 1 of 3 · Enter your current PIN.'} action="Continue" busy={false}
       onSubmit={old => app.go({ name: 'changePin', old, next: null, message: '' })} back={<Button onClick={() => app.go({ name: 'settings' })}>Back</Button>} />
@@ -143,11 +153,12 @@ export function ChangePin(props: { old: string | null; next: string | null; mess
       if (again !== props.next) { app.go({ name: 'changePin', old: props.old, next: props.next, message: 'PINs do not match. Try again.' }); return }
       setBusy(true)
       api.changePin(props.old!, props.next!).then(() => {
+        if (!alive.current) return
         setBusy(false)
         app.setSettingsCategory('Security')
-        app.go({ name: 'settings' })
-        window.setTimeout(() => app.setStatus('PIN changed. Use your new PIN next time you unlock ArgusView. Camera sources are unaffected.'), 0)
+        app.go({ name: 'settings' }, 'PIN changed. Use your new PIN next time you unlock ArgusView. Camera sources are unaffected.')
       }, e => {
+        if (!alive.current) return
         setBusy(false)
         const text = message(e)
         if (text.includes('Locked for five minutes') || text.includes('PIN locked')) app.entry(text)

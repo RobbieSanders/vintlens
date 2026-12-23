@@ -23,15 +23,23 @@ export function request(historyId: string): Buffer {
   return Buffer.from([0x0a, ...varint(bytes.length), ...bytes])
 }
 
-function readVarint(bytes: Buffer, state: { pos: number }): number {
-  let result = 0, shift = 0
-  for (;;) {
-    if (state.pos >= bytes.length || shift > 49) throw new Error('Invalid clip service response')
+function readVarintBigInt(bytes: Buffer, state: { pos: number }): bigint {
+  let result = 0n, shift = 0n
+  for (let i = 0; i < 10; i++) {
+    if (state.pos >= bytes.length) throw new Error('Invalid clip service response')
     const b = bytes[state.pos++]
-    result += (b & 0x7f) * 2 ** shift
+    if (i === 9 && b > 1) throw new Error('Invalid clip service response')
+    result |= BigInt(b & 0x7f) << shift
     if (!(b & 0x80)) return result
-    shift += 7
+    shift += 7n
   }
+  throw new Error('Invalid clip service response')
+}
+
+function readVarint(bytes: Buffer, state: { pos: number }): number {
+  const v = readVarintBigInt(bytes, state)
+  if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid clip service response')
+  return Number(v)
 }
 
 export function response(bytes: Buffer | null): string {
@@ -42,7 +50,8 @@ export function response(bytes: Buffer | null): string {
     const tag = readVarint(bytes, state)
     if (tag === 0) break
     const wire = tag & 7
-    if (wire === 0) readVarint(bytes, state)
+    // Support full 64-bit Protobuf varints (including negative int64/int32 encoded as 10-byte two's complement).
+    if (wire === 0) readVarintBigInt(bytes, state)
     else if (wire === 1) state.pos += 8
     else if (wire === 5) state.pos += 4
     else if (wire === 2) {

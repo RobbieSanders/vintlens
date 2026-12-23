@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { markIcon } from '../icons'
 import { Icon, renderIcon } from './Icon'
 
+function hasTextChild(node: ReactNode): boolean {
+  if (typeof node === 'string') return node.trim().length > 0
+  if (typeof node === 'number') return true
+  if (Array.isArray(node)) return node.some(hasTextChild)
+  return false
+}
+
 export function Button(props: { children: ReactNode; onClick?: () => void; onMouseEnter?: () => void; disabled?: boolean; primary?: boolean; className?: string; title?: string; autoFocus?: boolean }): React.JSX.Element {
+  const iconOnly = !hasTextChild(props.children)
   return (
     <button type="button" className={`btn${props.primary ? ' primary' : ''}${props.className ? ' ' + props.className : ''}`} onClick={props.onClick} onMouseEnter={props.onMouseEnter} disabled={props.disabled}
-      title={props.title} aria-label={props.title} autoFocus={props.autoFocus}>
+      title={props.title} aria-label={iconOnly ? props.title : undefined} autoFocus={props.autoFocus}>
       {props.children}
     </button>
   )
@@ -72,9 +80,40 @@ export function Heading(props: { title: string; status?: string; back?: { label:
 export function Progress(): React.JSX.Element { return <div className="progress" /> }
 export function Spinner(): React.JSX.Element { return <div className="spinner" /> }
 
+/** Shared mount-state ref helper to guard async state updates after unmount. */
+export function useMountedRef(): RefObject<boolean> {
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  return mounted
+}
+
+/** Shared modal focus trap + focus restoration on unmount. */
+export function useFocusTrap(containerRef: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const trap = (e: KeyboardEvent): void => {
+      if (e.key !== 'Tab') return
+      const root = containerRef.current
+      if (!root) return
+      const focusable = [...root.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(el => el.offsetParent !== null)
+      if (!focusable.length) return
+      const first = focusable[0], last = focusable[focusable.length - 1]
+      if (e.shiftKey ? (document.activeElement === first || !root.contains(document.activeElement)) : (document.activeElement === last || !root.contains(document.activeElement))) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first).focus()
+      }
+    }
+    window.addEventListener('keydown', trap, true)
+    return () => { window.removeEventListener('keydown', trap, true); prev?.focus() }
+  }, [containerRef])
+}
+
 export function Dialog(props: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode; wide?: boolean }): React.JSX.Element {
   const onCloseRef = useRef(props.onClose)
+  const dialogRef = useRef<HTMLDivElement>(null)
   onCloseRef.current = props.onClose
+  useFocusTrap(dialogRef)
   useEffect(() => {
     const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); onCloseRef.current() } }
     window.addEventListener('keydown', key, true)
@@ -82,7 +121,7 @@ export function Dialog(props: { title: string; children: ReactNode; onClose: () 
   }, [])
   return (
     <div className="backdrop" onMouseDown={e => { if (e.target === e.currentTarget) props.onClose() }}>
-      <div className="dialog glass" role="dialog" aria-modal="true" aria-label={props.title} style={props.wide ? { width: 'min(860px, 94vw)' } : undefined}>
+      <div ref={dialogRef} className="dialog glass" role="dialog" aria-modal="true" aria-label={props.title} style={props.wide ? { width: 'min(860px, 94vw)' } : undefined}>
         <h4>{props.title}</h4>
         <div className="body">{props.children}</div>
         <div className="actions">{props.actions ?? <Button onClick={props.onClose} autoFocus>Close</Button>}</div>
@@ -105,16 +144,18 @@ export function TextDialog(props: { title: string; text: string; onClose: () => 
 export function ChoiceDialog(props: { title: string; options: string[]; details?: string[]; selected?: string; onChoose: (value: string, index: number) => void; onClose: () => void }): React.JSX.Element {
   return (
     <Dialog title={props.title} onClose={props.onClose} actions={<Button onClick={props.onClose}>Cancel</Button>}>
-      {props.options.map((option, i) => (
-        <div key={`${option}-${i}`} tabIndex={0} role="radio" aria-checked={option === props.selected} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
-          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onChoose(option, i) } }}>
-          <span className="choice-mark" aria-hidden="true" />
-          <span className="choice-text">
-            <span className="choice-label">{option}</span>
-            {props.details?.[i] && <span className="choice-sub">{props.details[i]}</span>}
-          </span>
-        </div>
-      ))}
+      <div role="radiogroup" aria-label={props.title}>
+        {props.options.map((option, i) => (
+          <div key={`${option}-${i}`} tabIndex={0} role="radio" aria-checked={option === props.selected} className={`choice${option === props.selected ? ' selected' : ''}`} onClick={() => props.onChoose(option, i)}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onChoose(option, i) } }}>
+            <span className="choice-mark" aria-hidden="true" />
+            <span className="choice-text">
+              <span className="choice-label">{option}</span>
+              {props.details?.[i] && <span className="choice-sub">{props.details[i]}</span>}
+            </span>
+          </div>
+        ))}
+      </div>
     </Dialog>
   )
 }
@@ -185,7 +226,7 @@ export function TimeDialog(props: { title: string; minute: number; onSave: (minu
   }, [])
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); save() }
+    if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLSelectElement)) { e.preventDefault(); save() }
   }
   const errId = clash ? 'time-dialog-error' : undefined
   return (

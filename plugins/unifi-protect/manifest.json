@@ -1,10 +1,10 @@
 {
   "id": "unifi-protect",
   "name": "UniFi Protect",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "apiVersion": 1,
   "entry": "index.cjs",
   "description": "Independent community Ubiquiti UniFi Protect local LAN connector (API Key or local account, HD/SD RTSPS auto-discovery, snapshots, NVR events & real-time push alerts).",
   "author": "@1TickRob",
-  "capabilities": ["rtsp", "history", "pushEvents"]
+  "capabilities": ["rtsp", "history", "pushEvents", "panelLess"]
 }

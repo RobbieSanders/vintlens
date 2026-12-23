@@ -4,12 +4,28 @@ import * as EventTimestamp from './core/eventTimestamp'
 import type { Alert } from './core/provider'
 import * as SecurityPolicy from './core/securityPolicy'
 import type { Store } from './store'
+import type { WebhookSecretVault } from './vault'
 
 const minuteOfDay = (): number => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() }
 
 export class AlertPreferences {
-  constructor(readonly prefs: Store) {
+  constructor(readonly prefs: Store, private readonly webhookVault?: WebhookSecretVault) {
     if (!prefs.bool('manualPopupMigration23', false)) prefs.setMany({ manualPopupMigration23: true, autoView: false, passivePopup: false })
+    // Migrate legacy plaintext webhookUrl/webhookSecret out of security_alert_options.json into DPAPI-encrypted storage.
+    if (webhookVault) {
+      const legacyUrl = prefs.str('webhookUrl', '')
+      const legacySecret = prefs.str('webhookSecret', '')
+      if (legacyUrl || legacySecret || prefs.has('webhookUrl') || prefs.has('webhookSecret')) {
+        const cur = webhookVault.get()
+        webhookVault.set({
+          url: cur.url || legacyUrl,
+          secret: cur.secret || legacySecret
+        })
+        prefs.remove('webhookUrl')
+        prefs.remove('webhookSecret')
+        prefs.commit()
+      }
+    }
   }
   get(key: string, fallback: boolean): boolean { return this.prefs.bool(key, fallback) }
   text(key: string, fallback: string): string { return this.prefs.str(key, fallback) }
@@ -47,7 +63,19 @@ export class AlertPreferences {
     const casual = name === 'Casual', security = name === 'Security'
     this.prefs.setMany({ profile: name, doorbell: true, linger: !casual, person: !casual, motion: security })
   }
-  cameraEnabled(panelId: string, name: string): boolean { return this.get(AlertLogic.cameraKey(panelId, name), true) }
+  cameraEnabled(panelId: string, name: string, stableKey?: string): boolean {
+    if (stableKey) {
+      const byId = AlertLogic.stableCameraAlertKey(stableKey)
+      if (this.prefs.has(byId)) return this.get(byId, true)
+    }
+    return this.get(AlertLogic.cameraKey(panelId, name), true)
+  }
+  setCameraEnabled(stableKey: string, panelId: string, name: string, enabled: boolean): void {
+    this.prefs.setMany({
+      [AlertLogic.stableCameraAlertKey(stableKey)]: enabled,
+      [AlertLogic.cameraKey(panelId, name)]: enabled
+    })
+  }
   quietNow(): boolean { return this.get('quietEnabled', false) && AlertLogic.quiet(minuteOfDay(), this.quietStart(), this.quietEnd()) }
   snoozeUntil(): number { const u = this.prefs.num('snoozeUntil', 0); return u > Date.now() ? u : 0 }
   snoozedNow(): boolean { return this.snoozeUntil() > Date.now() }
@@ -135,13 +163,34 @@ export class AlertPreferences {
     const end = this.camNum('aiScheduleEnd', cameraKey, 6 * 60)
     return !AlertLogic.quiet(minuteOfDay(), start, end)
   }
+  webhookSecrets(): { url: string; secret: string } {
+    if (this.webhookVault) return this.webhookVault.get()
+    return { url: this.prefs.str('webhookUrl', ''), secret: this.prefs.str('webhookSecret', '') }
+  }
+  setWebhookSecrets(patch: { url?: string; secret?: string }): void {
+    if (this.webhookVault) {
+      this.webhookVault.set(patch)
+      this.prefs.remove('webhookUrl')
+      this.prefs.remove('webhookSecret')
+      return
+    }
+    if (patch.url !== undefined) this.prefs.set('webhookUrl', patch.url)
+    if (patch.secret !== undefined) this.prefs.set('webhookSecret', patch.secret)
+  }
+  clearWebhookSecrets(): void {
+    this.webhookVault?.clear()
+    this.prefs.remove('webhookUrl')
+    this.prefs.remove('webhookSecret')
+    this.prefs.commit()
+  }
   webhookConfig(): { enabled: boolean; url: string; format: 'json' | 'discord' | 'ntfy'; secret: string; includeSnapshot: boolean } {
     const fmt = this.prefs.str('webhookFormat', 'json')
+    const creds = this.webhookSecrets()
     return {
       enabled: this.get('webhookEnabled', false),
-      url: this.prefs.str('webhookUrl', ''),
+      url: creds.url,
       format: fmt === 'discord' || fmt === 'ntfy' ? fmt : 'json',
-      secret: this.prefs.str('webhookSecret', ''),
+      secret: creds.secret,
       includeSnapshot: this.get('webhookSnapshot', false)
     }
   }
@@ -187,7 +236,7 @@ export class AlertPreferences {
     }
     const legacy = this.localMotionCamera(session)
     if (legacy) return !cameras.length || allowedKeys.has(legacy) ? [legacy] : []
-    return aiCapable.filter(c => this.cameraEnabled(AlertLogic.panel(c.key), c.name)).map(c => c.key).slice(0, 6)
+    return aiCapable.filter(c => this.cameraEnabled(AlertLogic.panel(c.key), c.name, c.key)).map(c => c.key).slice(0, 6)
   }
   localMotionMatches(a: Alert, session: string, cameras?: { key: string; name: string; capabilities?: { localAiSupported: boolean } }[]): boolean {
     const selected = cameras ? this.effectiveLocalCameras(session, cameras) : this.localMotionCameras(session)
@@ -197,7 +246,7 @@ export class AlertPreferences {
   matches(a: Alert): boolean {
     const local = AlertPreferences.isLocalMotion(a)
     const camKey = alertCameraKey(a)
-    if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(camKey || a.key), a.camera)) return false
+    if (this.get('dnd', false) || this.snoozedNow() || !this.cameraEnabled(AlertLogic.panel(camKey || a.key), a.camera, camKey || undefined)) return false
     if (this.quietNow() && !(this.get('quietOverride', false) && AlertLogic.priority(a.kind, a.arm) === 4)) return false
     if (camKey && this.cameraSnoozedNow(camKey)) return false
     const builtInPanelLess = camKey.startsWith('rtsp:') || camKey.startsWith('onvif:') || camKey.startsWith('bridge:')

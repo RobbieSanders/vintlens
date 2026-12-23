@@ -5,6 +5,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { trustedClipUrl as trusted } from '../recordings'
+import { pinnedHttpsFetch } from '../plugins/manager'
 import type { LiveStreamHub } from './liveStreams'
 
 export const SCHEME = 'vlmedia'
@@ -109,7 +110,7 @@ export class MediaRegistry {
     const onAbort = (): void => connect.abort()
     request.signal.addEventListener('abort', onAbort, { once: true })
     try {
-      response = await fetch(entry.url, { headers, redirect: 'manual', signal: connect.signal })
+      response = await pinnedHttpsFetch(new URL(entry.url), { headers, signal: connect.signal, timeoutMs: 45000 })
       clearTimeout(timer)
     } catch (e) {
       clearTimeout(timer)
@@ -122,12 +123,21 @@ export class MediaRegistry {
     const code = response.status
     if (code === 401 || code === 403 || code === 404 || code === 429 || (code >= 300 && code < 400)) {
       entry.blocked = true
+      request.signal.removeEventListener('abort', onAbort)
       await response.body?.cancel()
       return status(502)
     }
-    if (!response.ok) { await response.body?.cancel(); return status(502) }
+    if (!response.ok) {
+      request.signal.removeEventListener('abort', onAbort)
+      await response.body?.cancel()
+      return status(502)
+    }
     const type = (response.headers.get('content-type') ?? '').toLowerCase()
-    if (!type.startsWith('video/mp4') && !type.startsWith('application/octet-stream')) { await response.body?.cancel(); return status(415) }
+    if (!type.startsWith('video/mp4') && !type.startsWith('application/octet-stream')) {
+      request.signal.removeEventListener('abort', onAbort)
+      await response.body?.cancel()
+      return status(415)
+    }
     const out: Record<string, string> = { ...baseHeaders, 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes' }
     for (const name of ['content-length', 'content-range']) { const v = response.headers.get(name); if (v) out[name] = v }
     return new Response(response.body, { status: code, headers: out })
@@ -145,8 +155,12 @@ function serveFile(path: string, type: string, request: Request): Response {
   const headers: Record<string, string> = { ...baseHeaders, 'Content-Type': type, 'Accept-Ranges': 'bytes' }
   let start = 0, end = size - 1, code = 200
   const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range) : null
-  if (m && size > 0) {
-    if (m[1] === '' && m[2] !== '') { start = Math.max(0, size - Number(m[2])) } else {
+  if (m && (m[1] !== '' || m[2] !== '') && size > 0) {
+    if (m[1] === '' && m[2] !== '') {
+      const suffix = Number(m[2])
+      if (suffix === 0) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } })
+      start = Math.max(0, size - suffix)
+    } else {
       start = Number(m[1] || 0)
       if (m[2] !== '') end = Math.min(size - 1, Number(m[2]))
     }
@@ -155,7 +169,7 @@ function serveFile(path: string, type: string, request: Request): Response {
     headers['Content-Range'] = `bytes ${start}-${end}/${size}`
   }
   headers['Content-Length'] = String(size === 0 ? 0 : end - start + 1)
-  if (size === 0) return new Response(null, { status: 200, headers })
+  if (size === 0 || request.method === 'HEAD') return new Response(null, { status: code, headers })
   const body = Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>
   return new Response(body, { status: code, headers })
 }

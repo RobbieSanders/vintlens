@@ -1,5 +1,5 @@
 // First-run notification setup: four clear steps; optionally draw detection areas right in Step 1.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Heading, Hint, Progress, Section, TimeDialog, Toggle } from '../../components/ui'
 import { Icon } from '../../components/Icon'
@@ -45,6 +45,8 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [loadFailed, setLoadFailed] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const back = (): void => app.go(props.returnTo === 'settings' ? { name: 'settings' } : { name: 'grid' })
   const zoneFor = (key: string): string => str(app.prefs.alerts, 'aiZone:' + key, '') || str(app.prefs.alerts, 'aiZone', 'Full frame')
   const aiCapableKeys = new Set(app.allCameras.filter(c => c.capabilities.localAiSupported).map(c => c.key))
@@ -52,8 +54,8 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
   const loadCameras = (): void => {
     setLoadFailed(false); setError(''); setCameras(null)
     api.alertCameras()
-      .then(list => setCameras(list.map(c => ({ ...c, enabled: c.enabled }))))
-      .catch(e => { setLoadFailed(true); setError(message(e)) })
+      .then(list => { if (alive.current) setCameras(list.map(c => ({ ...c, enabled: c.enabled }))) })
+      .catch(e => { if (alive.current) { setLoadFailed(true); setError(message(e)) } })
   }
   useEffect(() => { loadCameras() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -85,12 +87,12 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
         notificationSetupDone: true,
         enabled: true
       })
+      if (!alive.current) return
       app.setPrefs(latest)
       app.setSettingsCategory('Notifications')
-      app.go({ name: 'settings' })
-      window.setTimeout(() => app.setStatus('Notifications are on. Fine-tune detection anytime under Smart detection.'), 0)
+      app.go({ name: 'settings' }, 'Notifications are on. Fine-tune detection anytime under Smart detection.')
     } catch (e) {
-      setBusy(false); setError(message(e))
+      if (alive.current) { setBusy(false); setError(message(e)) }
     }
   }
 
@@ -107,7 +109,7 @@ export function NotificationSetup(props: { returnTo: 'settings' | 'grid' }): Rea
               description={c.enabled ? (supportsZone ? `Detection area: ${zoneFriendly(zoneFor(c.key))}` : 'Alerts on for this camera') : 'Alerts off for this camera'}
               onClick={() => setCameras(list => list!.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))}
               action={c.enabled && supportsZone ? (
-                <span onClick={e => e.stopPropagation()}>
+                <span onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
                   <Button className="small" onClick={() => setZoneCamera({ key: c.key, name: c.name })}>Detection area…</Button>
                 </span>
               ) : undefined} />

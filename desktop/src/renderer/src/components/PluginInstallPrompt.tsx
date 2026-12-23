@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../api'
 import type { InstalledPluginInfo, PendingPluginInstall } from '../../../shared/types'
-import { Button, Keypad, Progress } from './ui'
+import { Button, Keypad, Progress, useFocusTrap, useMountedRef } from './ui'
 import { Icon } from './Icon'
 
 type Phase = 'confirm' | 'pin' | 'checking' | 'installing' | 'error'
@@ -20,13 +20,15 @@ export function PluginInstallPrompt(props: {
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState('')
   const [error, setError] = useState('')
-  const alive = useRef(true)
-  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const alive = useMountedRef()
+  const busyRef = useRef(false)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
 
   const busy = phase === 'checking' || phase === 'installing'
   const filename = pending.filename || (pending.kind === 'file' ? baseName(pending.path) : 'plugin.avplugin')
 
-  const cancel = (): void => { if (!busy) props.onCancel() }
+  const cancel = (): void => { if (!busy && !busyRef.current) props.onCancel() }
   const cancelRef = useRef(cancel)
   cancelRef.current = cancel
   useEffect(() => {
@@ -40,6 +42,8 @@ export function PluginInstallPrompt(props: {
   }, [phase])
 
   const install = async (): Promise<void> => {
+    if (busyRef.current) return
+    busyRef.current = true
     setPhase('installing'); setError('')
     try {
       const r = pending.kind === 'url' ? await api.installPluginUrl(pending.url, pending.sha256) : await api.installPluginZip(pending.path)
@@ -53,36 +57,42 @@ export function PluginInstallPrompt(props: {
       props.onInstalled(r.installed, r.plugins)
     } catch (e) {
       if (alive.current) { setPhase('error'); setError(message(e)) }
+    } finally {
+      busyRef.current = false
     }
   }
 
   const start = async (): Promise<void> => {
-    if (busy) return
+    if (busy || busyRef.current) return
+    busyRef.current = true
     setPhase('checking'); setError('')
     try {
       const state = await api.accessState()
       if (!alive.current) return
-      if (state.settingsUntil > Date.now()) void install()
-      else { setPin(''); setPinError(''); setPhase('pin') }
+      if (state.settingsUntil > Date.now()) { busyRef.current = false; void install(); return }
+      setPin(''); setPinError(''); setPhase('pin')
     } catch (e) { if (alive.current) { setPhase('error'); setError(message(e)) } }
+    finally { busyRef.current = false }
   }
 
   const verify = async (): Promise<void> => {
-    if (!/^[0-9]{6}$/.test(pin) || busy) return
+    if (!/^[0-9]{6}$/.test(pin) || busy || busyRef.current) return
+    busyRef.current = true
     const value = pin
     setPin(''); setPinError(''); setPhase('checking')
     try {
       await api.verifySettings(value)
-      if (alive.current) void install()
+      if (alive.current) { busyRef.current = false; void install(); return }
     } catch (e) {
       if (alive.current) { setPhase('pin'); setPinError(message(e)) }
+    } finally {
+      busyRef.current = false
     }
   }
 
   return (
     <div className="backdrop plugin-prompt-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && phase === 'confirm') cancel() }}>
-      <div className="dialog glass plugin-prompt" role="dialog" aria-modal="true" aria-labelledby="plugin-prompt-title"
-        onKeyDown={e => { if (e.key === 'Enter' && phase === 'pin') { e.preventDefault(); void verify() } }}>
+      <div ref={dialogRef} className="dialog glass plugin-prompt" role="dialog" aria-modal="true" aria-labelledby="plugin-prompt-title">
         <div className="plugin-prompt-head">
           <span className="plugin-prompt-icon" aria-hidden="true"><Icon name="plug" size={22} /></span>
           <div className="plugin-prompt-titles">

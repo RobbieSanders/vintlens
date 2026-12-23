@@ -3,7 +3,7 @@
 // or Node child_process.fork in tests) over JSON-RPC with strictly scoped SecretStore access.
 import { fork, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { SafeError } from '../core/errors'
 import {
   defaultCapabilities,
@@ -76,11 +76,25 @@ function redactStderr(text: string): string {
     .trim()
 }
 
-function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUtility: boolean): WorkerProcess {
+function sandboxExecArgv(scriptPath: string, pluginDir: string): string[] {
+  const major = Number(process.versions.node.split('.')[0] ?? '0')
+  if (major < 22) return []
+  const permFlag = major >= 24 ? '--permission' : '--experimental-permission'
+  // Restrict plugin workers strictly to read-only access inside their own plugin directory & the host worker script directory.
+  // No fs-write, no child-process, no worker-threads: plugins cannot read sources_vault.bin, app_lock_vault.bin, or preferences.
+  return [
+    permFlag,
+    `--allow-fs-read=${resolve(pluginDir)}`,
+    `--allow-fs-read=${dirname(resolve(scriptPath))}`
+  ]
+}
+
+function spawnWorkerProcess(scriptPath: string, pluginId: string, pluginDir: string, useElectronUtility: boolean): WorkerProcess {
   let stderrTail = ''
   const appendStderr = (chunk: string | Buffer): void => {
     stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1500)
   }
+  const execArgv = sandboxExecArgv(scriptPath, pluginDir)
   if (useElectronUtility) {
     try {
       // Dynamic require keeps this module testable under plain Node/Vitest without Electron.
@@ -95,7 +109,8 @@ function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUti
         const up = electron.utilityProcess.fork(scriptPath, [], {
           serviceName: `argusview-plugin-${pluginId}`,
           stdio: 'pipe',
-          env: safeWorkerEnv('production')
+          env: safeWorkerEnv('production'),
+          execArgv
         })
         up.stderr?.on('data', appendStderr)
         return {
@@ -111,7 +126,8 @@ function spawnWorkerProcess(scriptPath: string, pluginId: string, useElectronUti
 
   const child: ChildProcess = fork(scriptPath, [], {
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-    env: safeWorkerEnv('test')
+    env: safeWorkerEnv('test'),
+    execArgv
   })
   child.stderr?.on('data', appendStderr)
   return {
@@ -198,7 +214,7 @@ export class PluginHost implements CameraProvider {
     this.starting = (async () => {
       const workerScript = this.options.workerScript ?? defaultWorkerScript()
       const useElectron = this.options.useElectronUtility ?? !!process.versions.electron
-      const proc = spawnWorkerProcess(workerScript, this.id, useElectron)
+      const proc = spawnWorkerProcess(workerScript, this.id, this.pluginDir, useElectron)
       this.proc = proc
       this.state = 'running'
       this.lastCrashError = ''
@@ -245,19 +261,22 @@ export class PluginHost implements CameraProvider {
       if (gen !== this.disposeGen) return
       this.cachedSchema = Array.isArray(schema) ? schema.filter(f => f && typeof f.name === 'string' && typeof f.label === 'string') : []
 
-      // Re-attach any active push subscriptions that survived a worker crash + auto-restart.
+      // Re-attach any active push subscriptions that survived a worker crash + auto-restart (skip expired sources).
       if (this.pushListeners.size > 0 && this.manifest.capabilities.includes('pushEvents')) {
+        const now = Date.now()
         for (const [instanceId, entry] of this.pushListeners) {
           const rec = this.sourceVault.get(instanceId)
           if (!rec || rec.providerId !== this.id || !rec.enabled) continue
+          if (rec.metadata.status === 'expired' || (rec.expiresAt && rec.expiresAt <= now)) continue
           const version = this.currentSecretVersion(instanceId)
           void this.rpc('subscribeEvents', { instanceId, label: entry.label, secrets: rec.secrets, secretsVersion: version }).catch(() => {})
         }
       }
     })()
 
+    const currentStart = this.starting
     try {
-      await this.starting
+      await currentStart
     } catch (e) {
       if (gen !== this.disposeGen) return
       this.dispose()
@@ -265,12 +284,13 @@ export class PluginHost implements CameraProvider {
       this.lastCrashError = e instanceof Error ? e.message : `Plugin "${this.name}" failed to start.`
       throw e
     } finally {
-      this.starting = null
+      if (this.starting === currentStart) this.starting = null
     }
   }
 
   dispose(): void {
     this.disposeGen++
+    this.starting = null
     if (this.restartTimer) { clearTimeout(this.restartTimer); this.restartTimer = null }
     this.restartAttempts = 0
     const proc = this.proc
@@ -320,6 +340,8 @@ export class PluginHost implements CameraProvider {
     } else if (msg.kind === 'secret-req') {
       void this.handleSecretRequest(msg)
     } else if (msg.kind === 'push-alert') {
+      const key = typeof msg.alert?.key === 'string' ? msg.alert.key : ''
+      if (!key || key === 'test' || key.startsWith('test:')) return
       this.pushListeners.get(msg.instanceId)?.callbacks.onAlert(msg.alert)
     } else if (msg.kind === 'push-hint') {
       this.pushListeners.get(msg.instanceId)?.callbacks.onCameraHint(msg.cameraKey, msg.time)
@@ -366,7 +388,7 @@ export class PluginHost implements CameraProvider {
 
       switch (req.op) {
         case 'set':
-          if (typeof req.key !== 'string' || !req.key || FORBIDDEN_KEYS.has(req.key) || typeof req.value !== 'string') {
+          if (typeof req.key !== 'string' || !req.key || req.key.length > 128 || FORBIDDEN_KEYS.has(req.key) || typeof req.value !== 'string' || req.value.length > 16384) {
             throw new Error('Invalid secret write.')
           }
           await store.set(req.key, req.value)
@@ -375,9 +397,11 @@ export class PluginHost implements CameraProvider {
           if (!req.values || typeof req.values !== 'object' || Array.isArray(req.values)) {
             throw new Error('Invalid secret batch write.')
           }
+          const entries = Object.entries(req.values)
+          if (entries.length > 64) throw new Error('Too many secrets in batch write.')
           const clean = Object.create(null) as Record<string, string>
-          for (const [k, v] of Object.entries(req.values)) {
-            if (!k || FORBIDDEN_KEYS.has(k) || typeof v !== 'string') {
+          for (const [k, v] of entries) {
+            if (!k || k.length > 128 || FORBIDDEN_KEYS.has(k) || typeof v !== 'string' || v.length > 16384) {
               throw new Error('Invalid secret batch write.')
             }
             clean[k] = v
@@ -386,7 +410,7 @@ export class PluginHost implements CameraProvider {
           break
         }
         case 'delete':
-          if (typeof req.key !== 'string' || !req.key || FORBIDDEN_KEYS.has(req.key)) {
+          if (typeof req.key !== 'string' || !req.key || req.key.length > 128 || FORBIDDEN_KEYS.has(req.key)) {
             throw new Error('Invalid secret delete.')
           }
           await store.delete(req.key)
@@ -394,6 +418,8 @@ export class PluginHost implements CameraProvider {
         case 'clear':
           await store.clear()
           break
+        default:
+          throw new Error('Invalid secret operation.')
       }
 
       let version: number | undefined
@@ -485,19 +511,49 @@ export class PluginHost implements CameraProvider {
           providerId: this.id,
           name: c.name.trim().slice(0, 80) || `Camera ${idx + 1}`,
           streams: c.streams
-            .filter(s => s && typeof s.address === 'string' && typeof s.label === 'string')
-            .map(s => ({
-              label: s.label,
-              transport: s.transport ?? 'rtsp',
-              address: s.address,
-              username: typeof s.username === 'string' ? s.username : '',
-              password: typeof s.password === 'string' ? s.password : '',
-              ...(s.headers ? { headers: s.headers } : {})
-            })),
+            .filter(s => {
+              if (!s || typeof s.address !== 'string' || typeof s.label !== 'string') return false
+              const addr = s.address.trim()
+              if (!addr || addr.length > 2048 || /[\x00-\x1f\x7f\s]/.test(addr)) return false
+              try {
+                const u = new URL(addr)
+                if (!['rtsp:', 'rtsps:', 'http:', 'https:', 'webrtc:', 'webrtcs:'].includes(u.protocol)) return false
+              } catch { return false }
+              return true
+            })
+            .map(s => {
+              const transport = s.transport === 'hls' || s.transport === 'mjpeg' || s.transport === 'webrtc' || s.transport === 'rtsp'
+                ? s.transport
+                : 'rtsp'
+              let headers: Record<string, string> | undefined
+              if (s.headers && typeof s.headers === 'object' && !Array.isArray(s.headers)) {
+                const clean: Record<string, string> = {}
+                for (const [hk, hv] of Object.entries(s.headers).slice(0, 16)) {
+                  const k = hk.trim()
+                  if (!k || k.length > 128 || /[\r\n:\x00-\x1f]/.test(k) || typeof hv !== 'string') continue
+                  const v = hv.replace(/[\r\n\x00-\x1f]+/g, ' ').trim().slice(0, 2048)
+                  if (v) clean[k] = v
+                }
+                if (Object.keys(clean).length) headers = clean
+              }
+              return {
+                label: s.label.trim().slice(0, 64),
+                transport,
+                address: s.address.trim(),
+                username: typeof s.username === 'string' ? s.username.slice(0, 256) : '',
+                password: typeof s.password === 'string' ? s.password.slice(0, 512) : '',
+                ...(headers ? { headers } : {})
+              }
+            }),
           capabilities: defaultCapabilities(c.capabilities)
         }
       })
       .filter(c => c.streams.length > 0)
+  }
+
+  private sanitizeImageDataUrl(data: unknown): string | null {
+    if (typeof data !== 'string' || data.length > 3 * 1024 * 1024) return null
+    return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(data) ? data : null
   }
 
   async offerWebRtc(instanceId: string, cameraKey: string, sdpOffer: string, secrets: SecretStore): Promise<string> {
@@ -517,7 +573,7 @@ export class PluginHost implements CameraProvider {
       { instanceId, cameraKey, secrets: secrets.getAll(), secretsVersion: this.currentSecretVersion(instanceId) },
       { instanceId, store: secrets, persisted: true }
     )
-    return typeof data === 'string' ? data : null
+    return this.sanitizeImageDataUrl(data)
   }
 
   async fetchOverview(instanceId: string, localTime: boolean, secrets: SecretStore, label?: string): Promise<Overview> {
@@ -568,7 +624,7 @@ export class PluginHost implements CameraProvider {
       { instanceId, event, secrets: secrets.getAll(), secretsVersion: this.currentSecretVersion(instanceId) },
       { instanceId, store: secrets, persisted: true }
     )
-    return typeof data === 'string' ? data : null
+    return this.sanitizeImageDataUrl(data)
   }
 
   async subscribePush(instanceId: string, secrets: SecretStore, callbacks: PushEventCallbacks, label?: string): Promise<() => void> {

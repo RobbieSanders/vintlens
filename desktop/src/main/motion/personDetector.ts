@@ -19,9 +19,14 @@ export interface DetectionResult {
 
 export type AiModelTier = 'fast' | 'accurate'
 
-export function modelPath(tier: AiModelTier = 'fast'): string {
+export function modelPath(tier: AiModelTier = 'fast', preferQuantized = false): string {
   const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
-  return join(base, 'models', tier === 'accurate' ? 'dfine_m.onnx' : 'yolox_s.onnx')
+  if (tier === 'accurate') {
+    const int8 = join(base, 'models', 'dfine_m_int8.onnx')
+    if (preferQuantized && existsSync(int8)) return int8
+    return join(base, 'models', 'dfine_m.onnx')
+  }
+  return join(base, 'models', 'yolox_s.onnx')
 }
 
 let cachedAccurate: boolean | null = null
@@ -44,12 +49,16 @@ export class PersonDetector {
   private nextId = 1
   private sentModelPath = ''
   private stderrTail = ''
+  private slowAccurateCount = 0
+  private accurateSlowFallback = false
   private readonly mutex = new Mutex()
   private pending = new Map<number, { resolve: (r: DetectionResult) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
 
   constructor() {
     if (!hasFastModel() && !hasAccurateModel()) throw new Error('AI model not installed')
     this.child = utilityProcess.fork(join(__dirname, 'aiWorker.js'), [], { serviceName: 'ArgusView AI', stdio: 'pipe' })
+    // Drain stdout so native DirectML / ONNX Runtime logs never fill the pipe buffer and deadlock the worker.
+    this.child.stdout?.on('data', () => {})
     this.child.stderr?.on('data', (chunk: Buffer) => {
       this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-800)
     })
@@ -78,6 +87,18 @@ export class PersonDetector {
 
   isAlive(): boolean { return !this.dead && !this.closed && !!this.child }
 
+  /** Shared slow-accurate step-down across all cameras so cameras never thrash model reloads. */
+  isAccurateSlowFallback(): boolean { return this.accurateSlowFallback }
+  recordAccurateTiming(elapsedMs: number): void {
+    if (elapsedMs > 1100) {
+      this.slowAccurateCount++
+      if (this.slowAccurateCount >= 3) this.accurateSlowFallback = true
+    } else {
+      this.slowAccurateCount = 0
+    }
+  }
+  resetSlowFallback(): void { this.slowAccurateCount = 0; this.accurateSlowFallback = false }
+
   detect(
     pixels: Uint8Array,
     width: number,
@@ -96,7 +117,7 @@ export class PersonDetector {
       const effectiveTier: AiModelTier = tier === 'accurate' && hasAccurateModel()
         ? 'accurate'
         : hasFastModel() ? 'fast' : 'accurate'
-      const target = modelPath(effectiveTier)
+      const target = modelPath(effectiveTier, !gpu)
       const id = this.nextId++
       const child = this.child
       return new Promise((resolve, reject) => {

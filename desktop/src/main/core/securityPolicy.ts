@@ -55,7 +55,10 @@ export function unknownEventCategory(icon: string, message: string): string {
 
 export function permitted(kindValue: string, armValue: string, stay: boolean, away: boolean, disarmed: boolean,
   lingering: boolean, doorbell: boolean, motion: boolean, person: boolean = motion): boolean {
-  const allowed = armValue === 'Armed Stay' ? stay : armValue === 'Armed Away' ? away : armValue === 'Disarmed' && disarmed
+  // Neutral arm states ('Always' / 'None') come from panel-less NVR/camera plugins without an alarm panel.
+  const allowed = armValue === 'Always' || armValue === 'None'
+    ? true
+    : armValue === 'Armed Stay' ? stay : armValue === 'Armed Away' ? away : armValue === 'Disarmed' && disarmed
   return allowed && (kindValue === 'Person lingering' ? lingering : kindValue === 'Doorbell pressed' ? doorbell
     : (kindValue === 'Person seen' || kindValue === 'Vehicle seen' || kindValue === 'Animal seen') ? person : kindValue === 'Motion detected' && motion)
 }

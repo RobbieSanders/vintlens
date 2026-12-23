@@ -4,6 +4,7 @@ import { api } from '../api'
 
 export interface WebRtcCallbacks {
   ready?: () => void
+  onAudioTrack?: () => void
   failed: (reason: string) => void
   ended: () => void
 }
@@ -14,6 +15,7 @@ export class WebRtcPlayer {
   private stopped = false
   private audioTrack = false
   private iceTimer: number | null = null
+  private resolveIce: (() => void) | null = null
   private disconnectTimer: number | null = null
 
   constructor(
@@ -42,7 +44,10 @@ export class WebRtcPlayer {
 
       pc.ontrack = event => {
         if (this.stopped) return
-        if (event.track.kind === 'audio') this.audioTrack = true
+        if (event.track.kind === 'audio') {
+          this.audioTrack = true
+          this.cb.onAudioTrack?.()
+        }
         remoteStream.addTrack(event.track)
         void this.video.play().catch(() => {})
       }
@@ -73,20 +78,23 @@ export class WebRtcPlayer {
       // Wait briefly for ICE candidates to gather so non-trickle WHEP servers (go2rtc/MediaMTX) connect immediately.
       await new Promise<void>(resolve => {
         if (this.stopped || pc.iceGatheringState === 'complete') { resolve(); return }
-        this.iceTimer = window.setTimeout(() => { this.iceTimer = null; pc.onicegatheringstatechange = null; resolve() }, 1500)
+        const finishIce = (): void => {
+          if (this.iceTimer !== null) { window.clearTimeout(this.iceTimer); this.iceTimer = null }
+          this.resolveIce = null
+          pc.onicegatheringstatechange = null
+          resolve()
+        }
+        this.resolveIce = finishIce
+        this.iceTimer = window.setTimeout(finishIce, 1500)
         pc.onicegatheringstatechange = () => {
-          if (this.stopped || pc.iceGatheringState === 'complete') {
-            if (this.iceTimer !== null) { window.clearTimeout(this.iceTimer); this.iceTimer = null }
-            pc.onicegatheringstatechange = null
-            resolve()
-          }
+          if (this.stopped || pc.iceGatheringState === 'complete') finishIce()
         }
       })
 
       if (this.stopped || !pc.localDescription?.sdp) return
       const answer = await api.webrtcOffer(this.cameraKey, this.hd, pc.localDescription.sdp)
       if (this.stopped) {
-        void api.webrtcClose(answer.sessionId)
+        void api.webrtcClose(answer.sessionId).catch(() => {})
         return
       }
       this.sessionId = answer.sessionId
@@ -102,6 +110,7 @@ export class WebRtcPlayer {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    this.resolveIce?.()
     if (this.iceTimer !== null) { window.clearTimeout(this.iceTimer); this.iceTimer = null }
     if (this.disconnectTimer !== null) { window.clearTimeout(this.disconnectTimer); this.disconnectTimer = null }
     const sid = this.sessionId

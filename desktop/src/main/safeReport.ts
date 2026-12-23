@@ -63,7 +63,7 @@ export async function buildSafeReport(d: SafeReportDeps): Promise<string> {
     `Alert events: doorbell ${yes(a('doorbell', true))}, people ${yes(a('person', a('motion', false)))}, lingering ${yes(a('linger', true))}, motion ${yes(a('motion', false))} · preset ${options.profile()}`,
     `Alarm modes: home ${yes(a('stay', true))}, away ${yes(a('away', true))}, disarmed ${yes(a('disarmed', false))} · quiet hours ${yes(a('quietEnabled', false))}`,
     `Popup: ${a('overlay', false) ? 'ArgusView popup' : 'Windows notification'} · preview ${options.previewMode()} · hands-free ${yes(a('passivePopup', false))} · ${options.size()} ${options.position()} (${options.display()})`,
-    `Local detection: ${yes(options.localDetectionEnabled())} · ${localCams.length} camera(s) · ${options.localDetectionMode()} · ${options.liveDetectionEngine() ? 'Live' : 'Buffered'} engine · GPU ${yes(options.aiGpu())} · preview ${options.localPreviewMode()} · pause schedule ${yes(a('localQuietEnabled', false))}`,
+    `Local detection: ${yes(options.localDetectionEnabled())} · ${localCams.length} camera(s) · ${options.localDetectionMode()} · ${options.liveDetectionEngine() ? 'Live' : 'Buffered'} engine · GPU ${options.aiGpuMode()} · preview ${options.localPreviewMode()} · pause schedule ${yes(a('localQuietEnabled', false))}`,
     '',
     '== NOTIFICATIONS ==', notificationReport(snapshot),
     '',

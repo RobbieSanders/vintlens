@@ -9,7 +9,15 @@ import { useZoomPan } from '../components/useZoomPan'
 import { bool, cameraForEvent, display, hourMinute, playbackClock, useApp, wallClock } from '../state'
 import type { HistoryView, ImportedRecording, LocalAiEvent } from '../../../shared/types'
 
-const filters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud' as 'cloud' | 'local', tabChosen: false }
+interface ActivityFilters {
+  type: string
+  camera: string
+  date: string
+  search: string
+  tab: 'cloud' | 'local'
+  tabChosen: boolean
+}
+const DEFAULT_FILTERS: ActivityFilters = { type: 'All events', camera: 'All cameras', date: 'All recent', search: '', tab: 'cloud', tabChosen: false }
 const TYPES = ['All events', 'Doorbell pressed', 'Person lingering', 'Person seen', 'Vehicle seen', 'Animal seen', 'Motion detected', 'System events']
 const DATES = ['All recent', 'Today', 'Last 24 hours']
 const DEFAULTS = { type: 'All events', camera: 'All cameras', date: 'All recent' }
@@ -76,8 +84,10 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; sourceN
   useEffect(() => {
     const c = canvasRef.current
     if (!c || !props.image) return
+    let cancelled = false
     const img = new Image()
     img.onload = () => {
+      if (cancelled || !canvasRef.current) return
       c.width = img.naturalWidth || 640
       c.height = img.naturalHeight || 360
       const ctx = c.getContext('2d')!
@@ -85,6 +95,7 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; sourceN
       drawBoxes(ctx, props.item.boxes)
     }
     img.src = props.image
+    return () => { cancelled = true }
   }, [props.image, props.item.boxes])
 
   return (
@@ -104,12 +115,21 @@ function LocalSnapshotDialog(props: { item: LocalAiEvent; image: string; sourceN
 export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.JSX.Element {
   const app = useApp()
   const { overview } = app
-  const [, setFilterTick] = useState(0)
+  const [filters, setFilters] = useState<ActivityFilters>(() => ({
+    ...DEFAULT_FILTERS,
+    ...(props.initialTab ? { tab: props.initialTab, tabChosen: true } : {})
+  }))
+  const updateFilters = (patch: Partial<ActivityFilters>): void => {
+    setFocusIdx(-1)
+    setFilters(prev => ({ ...prev, ...patch }))
+  }
   const [dialog, setDialog] = useState<null | 'type' | 'camera' | 'date'>(null)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
   const [localItems, setLocalItems] = useState<LocalAiEvent[]>([])
   const [localBytes, setLocalBytes] = useState(0)
   const [localThumbs, setLocalThumbs] = useState<Record<string, string>>({})
+  const localThumbsRef = useRef<Record<string, string>>(localThumbs)
+  localThumbsRef.current = localThumbs
   const [inspectLocal, setInspectLocal] = useState<{ item: LocalAiEvent; image: string } | null>(null)
   const [focusIdx, setFocusIdx] = useState(-1)
   const [error, setError] = useState('')
@@ -118,25 +138,37 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   const inView = useRef(new Set<string>())
   const attempted = useRef(new Set<string>())
   const fetching = useRef(false)
+  const localThumbQueue = useRef<string[]>([])
+  const localThumbInflight = useRef(0)
+  const localThumbAttempted = useRef(new Set<string>())
   const mounted = useRef(true)
 
   useEffect(() => {
-    if (props.initialTab && filters.tab !== props.initialTab) {
-      filters.tab = props.initialTab
-      filters.tabChosen = true
+    if (props.initialTab) {
       setFocusIdx(-1)
-      setFilterTick(t => t + 1)
+      setFilters(prev => (prev.tab === props.initialTab && prev.tabChosen ? prev : { ...prev, tab: props.initialTab!, tabChosen: true }))
     }
   }, [props.initialTab])
 
   // Auto-open Smart detection clips when no cloud history sources are connected.
   useEffect(() => {
-    if (!filters.tabChosen && overview?.signature === 'no-sources' && filters.tab === 'cloud') {
-      filters.tab = 'local'
-      setFocusIdx(-1)
-      setFilterTick(t => t + 1)
+    if (overview?.signature === 'no-sources') {
+      setFilters(prev => (!prev.tabChosen && prev.tab === 'cloud' ? { ...prev, tab: 'local' } : prev))
     }
   }, [overview?.signature])
+
+  // Clear deleted camera filter if the selected camera no longer exists in cameras or events.
+  useEffect(() => {
+    if (filters.camera === 'All cameras') return
+    const known = new Set<string>([
+      ...app.allCameras.map(c => c.name.toLowerCase()),
+      ...(overview?.events ?? []).map(e => e.camera.toLowerCase()),
+      ...localItems.map(i => i.camera.toLowerCase())
+    ])
+    if (known.size > 0 && !known.has(filters.camera.toLowerCase())) {
+      setFilters(prev => ({ ...prev, camera: 'All cameras' }))
+    }
+  }, [filters.camera, app.allCameras, overview?.events, localItems])
 
   useEffect(() => {
     mounted.current = true
@@ -270,37 +302,52 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
     return () => observer.disconnect()
   }, [thumbsEnabled, visibleIdsKey, overview?.signature, drainThumbs, filters.tab])
 
-  // Load snapshots lazily via IntersectionObserver for ALL Local AI events (no 30-item cap).
+  // Load snapshots lazily via IntersectionObserver for ALL Local AI events (bounded concurrency of 4).
   const localIdsKey = visibleLocal.filter(e => e.hasSnapshot).map(e => e.id).join(',')
   useEffect(() => {
     if (filters.tab !== 'local' || !thumbsEnabled || !pageRef.current) return
     let active = true
-    const loadOne = (id: string): void => {
-      void api.localEventSnapshot(id).then(data => {
-        if (active && data) setLocalThumbs(prev => (prev[id] ? prev : { ...prev, [id]: data }))
-      }, () => {})
+    const drainLocal = (): void => {
+      while (active && localThumbInflight.current < 4 && localThumbQueue.current.length > 0) {
+        const id = localThumbQueue.current.shift()!
+        if (localThumbsRef.current[id]) continue
+        localThumbInflight.current++
+        void api.localEventSnapshot(id).then(data => {
+          if (active && data) setLocalThumbs(prev => (prev[id] ? prev : { ...prev, [id]: data }))
+        }, () => {}).finally(() => {
+          localThumbInflight.current--
+          drainLocal()
+        })
+      }
+    }
+    const enqueue = (id: string): void => {
+      if (localThumbsRef.current[id] || localThumbAttempted.current.has(id)) return
+      localThumbAttempted.current.add(id)
+      localThumbQueue.current.push(id)
+      drainLocal()
     }
     const rows = pageRef.current.querySelectorAll<HTMLElement>('[data-local-thumb-id]')
     if (!rows.length) return
     if (typeof IntersectionObserver === 'undefined') {
-      rows.forEach(r => { const id = r.dataset.localThumbId; if (id && !localThumbs[id]) loadOne(id) })
-      return () => { active = false }
+      rows.forEach(r => { const id = r.dataset.localThumbId; if (id) enqueue(id) })
+      return () => { active = false; localThumbQueue.current = [] }
     }
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         const id = (entry.target as HTMLElement).dataset.localThumbId
         observer.unobserve(entry.target)
-        if (id && !localThumbs[id]) loadOne(id)
+        if (id) enqueue(id)
       }
     }, { root: pageRef.current, rootMargin: '240px 0px' })
     rows.forEach(r => observer.observe(r))
-    return () => { active = false; observer.disconnect() }
-  }, [localIdsKey, thumbsEnabled, filters.tab]) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { active = false; localThumbQueue.current = []; observer.disconnect() }
+  }, [localIdsKey, thumbsEnabled, filters.tab])
 
-  // Prune deleted local event thumbnails & reset stale camera filter if removed.
+  // Prune deleted local event thumbnails & attempted ids.
   useEffect(() => {
     const validIds = new Set(localItems.map(i => i.id))
+    for (const id of [...localThumbAttempted.current]) if (!validIds.has(id)) localThumbAttempted.current.delete(id)
     setLocalThumbs(prev => {
       const entries = Object.entries(prev).filter(([k]) => validIds.has(k))
       return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries)
@@ -344,33 +391,35 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   }
 
   // Keyboard navigation across Activity items (Up/Down/Enter, Esc back).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
-      if (e.target instanceof HTMLInputElement) {
-        if (e.key === 'Escape') (e.target as HTMLInputElement).blur()
-        return
-      }
-      if (e.key === 'Escape') { app.go({ name: 'grid' }); return }
-      if (e.target instanceof HTMLElement && e.target.closest('button, a, textarea, select, [role="button"]')) return
-      const count = filters.tab === 'cloud' ? visible.length : visibleLocal.length
-      if (!count) return
-      if (e.key === 'ArrowDown') { e.preventDefault(); setFocusIdx(i => Math.min(count - 1, i + 1)) }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); setFocusIdx(i => Math.max(0, i - 1)) }
-      else if (e.key === 'Enter' && focusIdx >= 0 && focusIdx < count) {
-        e.preventDefault()
-        if (filters.tab === 'cloud') {
-          const ev = visible[focusIdx]
-          if (ev?.playable) app.go({ name: 'event', event: ev, download: false })
-        } else {
-          const item = visibleLocal[focusIdx]
-          if (item) void openLocalItem(item)
-        }
+  const actKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  actKeyRef.current = (e: KeyboardEvent): void => {
+    if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
+    if (e.target instanceof HTMLInputElement) {
+      if (e.key === 'Escape') (e.target as HTMLInputElement).blur()
+      return
+    }
+    if (e.key === 'Escape') { app.go({ name: 'grid' }); return }
+    if (e.target instanceof HTMLElement && e.target.closest('button, a, textarea, select, [role="button"]')) return
+    const count = filters.tab === 'cloud' ? visible.length : visibleLocal.length
+    if (!count) return
+    if (e.key === 'ArrowDown') { e.preventDefault(); setFocusIdx(i => Math.min(count - 1, i + 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setFocusIdx(i => Math.max(0, i - 1)) }
+    else if (e.key === 'Enter' && focusIdx >= 0 && focusIdx < count) {
+      e.preventDefault()
+      if (filters.tab === 'cloud') {
+        const ev = visible[focusIdx]
+        if (ev?.playable) app.go({ name: 'event', event: ev, download: false })
+      } else {
+        const item = visibleLocal[focusIdx]
+        if (item) void openLocalItem(item)
       }
     }
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => actKeyRef.current(e)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
   // Keep the keyboard-focused row comfortably in view (below the sticky day header).
   useEffect(() => {
@@ -378,14 +427,12 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
     pageRef.current.querySelector<HTMLElement>(`[data-row-idx="${focusIdx}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [focusIdx])
 
-  const bump = (): void => { setFocusIdx(-1); setFilterTick(t => t + 1) }
   const setTab = (tab: 'cloud' | 'local'): void => {
-    filters.tab = tab; filters.tabChosen = true; bump()
+    updateFilters({ tab, tabChosen: true })
     if (tab === 'local') void loadLocal()
   }
   const clearFilters = (): void => {
-    filters.type = DEFAULTS.type; filters.camera = DEFAULTS.camera; filters.date = DEFAULTS.date; filters.search = ''
-    bump()
+    updateFilters({ type: DEFAULTS.type, camera: DEFAULTS.camera, date: DEFAULTS.date, search: '' })
   }
   const typeActive = filters.type !== DEFAULTS.type
   const cameraActive = filters.camera !== DEFAULTS.camera
@@ -408,9 +455,8 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   }
   const todayTotal = todayCounts.doorbell + todayCounts.person + todayCounts.vehicle + todayCounts.animal + todayCounts.motion
   const toggleChip = (type: string): void => {
-    if (filters.date === 'Today' && filters.type === type) { filters.date = 'All recent'; filters.type = 'All events' }
-    else { filters.date = 'Today'; filters.type = type }
-    bump()
+    if (filters.date === 'Today' && filters.type === type) updateFilters({ date: 'All recent', type: 'All events' })
+    else updateFilters({ date: 'Today', type })
   }
   const chips: { cat: Category; type: string; count: number; label: string }[] = [
     { cat: 'doorbell', type: 'Doorbell pressed', count: todayCounts.doorbell, label: 'Doorbell' },
@@ -421,9 +467,9 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
   ]
 
   const inspect = (item: LocalAiEvent): void => {
-    const img = localThumbs[item.id]
+    const img = localThumbsRef.current[item.id]
     if (img) setInspectLocal({ item, image: img })
-    else void api.localEventSnapshot(item.id).then(data => { if (data) setInspectLocal({ item, image: data }) })
+    else void api.localEventSnapshot(item.id).then(data => { if (mounted.current && data) setInspectLocal({ item, image: data }) }, () => {})
   }
 
   const filterPill = (key: 'type' | 'camera' | 'date', icon: IconName, label: string, value: string, active: boolean): React.JSX.Element => (
@@ -636,9 +682,9 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
             <label className={`act-search${searchActive ? ' filled' : ''}`}>
               <Icon name="search" size={15} />
               <input type="search" placeholder="Search camera, event, or source…" value={filters.search} aria-label="Search camera, event, or source"
-                onChange={e => { filters.search = e.target.value; bump() }} />
+                onChange={e => updateFilters({ search: e.target.value })} />
               {searchActive && (
-                <button type="button" className="act-search-clear" onClick={() => { filters.search = ''; bump() }} title="Clear search" aria-label="Clear search">
+                <button type="button" className="act-search-clear" onClick={() => updateFilters({ search: '' })} title="Clear search" aria-label="Clear search">
                   <Icon name="x" size={13} />
                 </button>
               )}
@@ -680,9 +726,9 @@ export function Activity(props: { initialTab?: 'cloud' | 'local' } = {}): React.
         )}
       </div>
 
-      {dialog === 'type' && <ChoiceDialog title="Event type" options={TYPES} selected={filters.type} onClose={() => setDialog(null)} onChoose={v => { filters.type = v; setDialog(null); bump() }} />}
-      {dialog === 'camera' && <ChoiceDialog title="Camera" options={['All cameras', ...new Set(app.allCameras.map(c => c.name))]} selected={filters.camera} onClose={() => setDialog(null)} onChoose={v => { filters.camera = v; setDialog(null); bump() }} />}
-      {dialog === 'date' && <ChoiceDialog title="Date" options={DATES} selected={filters.date} onClose={() => setDialog(null)} onChoose={v => { filters.date = v; setDialog(null); bump() }} />}
+      {dialog === 'type' && <ChoiceDialog title="Event type" options={TYPES} selected={filters.type} onClose={() => setDialog(null)} onChoose={v => { setDialog(null); updateFilters({ type: v }) }} />}
+      {dialog === 'camera' && <ChoiceDialog title="Camera" options={['All cameras', ...new Set(app.allCameras.map(c => c.name))]} selected={filters.camera} onClose={() => setDialog(null)} onChoose={v => { setDialog(null); updateFilters({ camera: v }) }} />}
+      {dialog === 'date' && <ChoiceDialog title="Date" options={DATES} selected={filters.date} onClose={() => setDialog(null)} onChoose={v => { setDialog(null); updateFilters({ date: v }) }} />}
       {inspectLocal && (
         <LocalSnapshotDialog item={inspectLocal.item} image={inspectLocal.image} sourceName={localSource(inspectLocal.item).name}
           onPlay={inspectLocal.item.hasClip ? () => { const it = inspectLocal.item; setInspectLocal(null); void openLocalClip(it) } : undefined}
@@ -710,7 +756,7 @@ function goLive(app: ReturnType<typeof useApp>, event: HistoryView | null): void
   else app.go({ name: 'grid' })
 }
 
-export function EventLoading(props: { event: HistoryView; download: boolean }): React.JSX.Element {
+export function EventLoading(props: { event: HistoryView; download: boolean; fullscreen?: boolean }): React.JSX.Element {
   const app = useApp()
   const { event } = props
   const [text, setText] = useState('Opening recorded footage')
@@ -730,7 +776,7 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
       : api.streamClip(event.id).then(r => ({ ...r, streaming: true }))
     request.then(result => {
       if (!active) { void api.release(result.token); return }
-      app.go({ name: 'recorded', title, detail, url: result.url, token: result.token, streaming: result.streaming, event, timings: result.timings, began })
+      app.go({ name: 'recorded', title, detail, url: result.url, token: result.token, streaming: result.streaming, event, timings: result.timings, began, fullscreen: props.fullscreen })
     }, e => {
       if (!active) return
       const error = message(e)
@@ -764,7 +810,9 @@ export function EventLoading(props: { event: HistoryView; download: boolean }): 
 // does not destroy a recording's remote proxy or downloaded temp file before playback starts.
 const pendingClipReleases = new Map<string, number>()
 
-export function Recorded(props: { title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number }): React.JSX.Element {
+let recordedFullscreenViews = 0
+
+export function Recorded(props: { title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number; fullscreen?: boolean }): React.JSX.Element {
   const app = useApp()
   const video = useRef<HTMLVideoElement>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -773,7 +821,7 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   const [speed, setSpeed] = useState(1)
   const [problem, setProblem] = useState('')
   const [ended, setEnded] = useState(false)
-  const [fullscreen, setFullscreen] = useState(false)
+  const [fullscreen, setFullscreen] = useState(!!props.fullscreen)
   const [idle, setIdle] = useState(false)
   const [saving, setSaving] = useState(false)
   const rendered = useRef(false)
@@ -790,9 +838,15 @@ export function Recorded(props: { title: string; detail: string; url: string; to
   useLayoutEffect(() => { setAppFullscreen(fullscreen) }, [fullscreen, setAppFullscreen])
   useLayoutEffect(() => () => setAppFullscreen(false), [setAppFullscreen])
   useEffect(() => {
+    recordedFullscreenViews += fullscreen ? 1 : 0
     if (fullscreen) void api.fullscreen(true)
-    return () => { if (fullscreen) void api.fullscreen(false) }
+    return () => {
+      if (!fullscreen) return
+      recordedFullscreenViews--
+      window.setTimeout(() => { if (recordedFullscreenViews === 0) void api.fullscreen(false) }, 250)
+    }
   }, [fullscreen])
+  useEffect(() => api.on('window:fullscreen', on => { if (!on) setFullscreen(false) }), [])
   useEffect(() => {
     if (!fullscreen) { setIdle(false); return }
     let timer = window.setTimeout(() => setIdle(true), 3000)
@@ -884,28 +938,32 @@ export function Recorded(props: { title: string; detail: string; url: string; to
       .finally(() => setSaving(false))
   }
 
+  const recKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  recKeyRef.current = (e: KeyboardEvent): void => {
+    const isRange = e.target instanceof HTMLInputElement && e.target.type === 'range'
+    if (e.target instanceof HTMLInputElement && !isRange) return
+    if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
+    if (e.key === 'Escape') { if (fullscreen) setFullscreen(false); else back(); return }
+    if (e.key === 'F11') { e.preventDefault(); setFullscreen(f => !f); return }
+    if (e.ctrlKey || e.altKey || e.metaKey) return
+    const onInteractive = e.target instanceof HTMLElement && e.target.closest('button, a, [role="button"]') !== null
+    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); setFullscreen(f => !f) }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn() }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut() }
+    else if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset() }
+    else if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot() }
+    else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); if (video.current) { const nextMuted = !video.current.muted; video.current.muted = nextMuted; setMuted(nextMuted); setTick(t => t + 1) } }
+    else if (e.key === '[' && prevEvent) { e.preventDefault(); app.go({ name: 'event', event: prevEvent, download: false, fullscreen }) }
+    else if (e.key === ']' && nextEvent) { e.preventDefault(); app.go({ name: 'event', event: nextEvent, download: false, fullscreen }) }
+    else if ((e.key === ' ' && !onInteractive) || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); toggle() }
+    else if ((e.key === 'ArrowLeft' && !isRange) || e.key === 'j' || e.key === 'MediaRewind') { e.preventDefault(); seek(-10000) }
+    else if ((e.key === 'ArrowRight' && !isRange) || e.key === 'l' || e.key === 'MediaFastForward') { e.preventDefault(); seek(10000) }
+  }
   useEffect(() => {
-    const key = (e: KeyboardEvent): void => {
-      if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
-      if (document.querySelector('.backdrop, .quick-pop, .sources-pop')) return
-      if (e.key === 'Escape') { if (fullscreen) setFullscreen(false); else back(); return }
-      if (e.key === 'F11') { e.preventDefault(); setFullscreen(f => !f); return }
-      if (e.ctrlKey || e.altKey || e.metaKey) return
-      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); setFullscreen(f => !f) }
-      else if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn() }
-      else if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut() }
-      else if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset() }
-      else if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot() }
-      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); if (video.current) { const nextMuted = !video.current.muted; video.current.muted = nextMuted; setMuted(nextMuted); setTick(t => t + 1) } }
-      else if (e.key === '[' && prevEvent) { e.preventDefault(); app.go({ name: 'event', event: prevEvent, download: false }) }
-      else if (e.key === ']' && nextEvent) { e.preventDefault(); app.go({ name: 'event', event: nextEvent, download: false }) }
-      else if (e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'k') { e.preventDefault(); toggle() }
-      else if (e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'MediaRewind') { e.preventDefault(); seek(-10000) }
-      else if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'MediaFastForward') { e.preventDefault(); seek(10000) }
-    }
+    const key = (e: KeyboardEvent): void => recKeyRef.current(e)
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  })
+  }, [])
   const buffering = !!v && !v.paused && v.readyState < 3
   const playing = !!v && !v.paused && !ended
   const canSeek = ready && duration > 0

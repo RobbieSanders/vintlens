@@ -56,7 +56,7 @@ function Popup(): React.JSX.Element {
   const [payload, setPayload] = useState<PopupPayload | null>(null)
   useEffect(() => api.on('popup:payload', p => setPayload(p as PopupPayload)), [])
   if (!payload) return <div className="popup" />
-  return <Alert payload={payload} />
+  return <Alert key={`${payload.camera}:${payload.time}:${payload.kind}`} payload={payload} />
 }
 
 type View = 'none' | 'video' | 'raw' | 'image' | 'local'
@@ -215,9 +215,14 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
     }, payload.fastPreviewBuffer ? 0.5 : 1.2)
     video.muted = true
     player.start()
-    const fv = video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }
+    const fv = video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number
+      cancelVideoFrameCallback?: (id: number) => void
+    }
+    let vfcId: number | null = null
     if (fv.requestVideoFrameCallback) {
-      fv.requestVideoFrameCallback(() => {
+      vfcId = fv.requestVideoFrameCallback(() => {
+        vfcId = null
         if (gen !== generation.current) return
         if (readySince === 0) {
           readySince = performance.now()
@@ -247,7 +252,10 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
         if (!fallbackReported) { fallbackReported = true; void api.popupDiag('previewState', 'Video output reported; displayed frames not confirmed') }
       }
     }, 1000)
-    cleanup.current = () => { window.clearTimeout(timeout); window.clearInterval(guard); player.stop(); void api.closeStream(handle.id) }
+    cleanup.current = () => {
+      if (vfcId !== null) { fv.cancelVideoFrameCallback?.(vfcId); vfcId = null }
+      window.clearTimeout(timeout); window.clearInterval(guard); player.stop(); void api.closeStream(handle.id).catch(() => {})
+    }
   }
 
   const startSnapshot = async (liveFallback: boolean): Promise<void> => {
@@ -272,7 +280,13 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
     setLoading(true); setStatus('Connecting to recorded event…')
     let clip
     try { clip = await api.popupRecorded() } catch { if (gen === generation.current) void startSnapshot(true); return }
-    if (gen !== generation.current) return
+    if (gen !== generation.current) { void api.release(clip.token).catch(() => {}); return }
+    let tokenReleased = false
+    const releaseToken = (): void => {
+      if (tokenReleased) return
+      tokenReleased = true
+      void api.release(clip.token).catch(() => {})
+    }
     setView('video')
     const began = performance.now()
     let rendered = false
@@ -298,6 +312,7 @@ function Alert({ payload }: { payload: PopupPayload }): React.JSX.Element {
       window.clearTimeout(timeout); window.clearInterval(guard)
       video.removeEventListener('timeupdate', onFrame); video.removeEventListener('error', onError)
       video.removeAttribute('src'); video.load()
+      releaseToken()
     }
   }
 

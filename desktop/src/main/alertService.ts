@@ -326,7 +326,8 @@ export class AlertService {
       if (this.pushUnsubs.has(instanceId)) continue
       // Mark slot immediately so concurrent refreshes don't double-subscribe.
       let cancelled = false
-      this.pushUnsubs.set(instanceId, () => { cancelled = true })
+      const placeholder = (): void => { cancelled = true }
+      this.pushUnsubs.set(instanceId, placeholder)
       this.diag('realtimeState', 'Starting push subscription')
       void this.deps.sources.subscribePushForSource(instanceId, {
         onStatus: msg => { if (this.running && this.options.realtime()) this.diag('realtimeState', msg) },
@@ -356,10 +357,10 @@ export class AlertService {
           this.deliverReal(a, received, received, 0, 0, 'Push')
         }
       }).then(unsub => {
-        if (cancelled || !this.running) unsub()
+        if (cancelled || !this.running || this.pushUnsubs.get(instanceId) !== placeholder) unsub()
         else this.pushUnsubs.set(instanceId, unsub)
       }).catch(() => {
-        this.pushUnsubs.delete(instanceId)
+        if (this.pushUnsubs.get(instanceId) === placeholder) this.pushUnsubs.delete(instanceId)
         this.diag('realtimeState', 'Push subscription unavailable; history fallback')
       })
     }
@@ -413,7 +414,7 @@ export class AlertService {
       if (!this.deps.access.motionTestActive()) this.stop()
       return
     }
-    if (!this.deps.sources.activeHistorySources().length) {
+    if (!this.deps.sources.activePollSources().length) {
       this.diag('pollState', 'Idle: no active cloud history sources')
       return
     }
@@ -731,6 +732,7 @@ export class AlertService {
         if (payload.previewAllowed && (test || payload.previewMode === AlertLogic.LIVE)) void this.prewarmPopupLive(a)
       } else {
         if (this.localTimeout) { clearTimeout(this.localTimeout); this.localTimeout = null }
+        if (this.handoff.requested(a.key)) this.handoff.cancelRequest()
         if (this.popupClipToken) { this.deps.media.unregisterDir(this.popupClipToken); this.popupClipToken = null }
         if (this.popupClip) { this.deleteClipWhenIdle(this.popupClip); this.popupClip = null }
       }

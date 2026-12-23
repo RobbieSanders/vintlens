@@ -20,6 +20,9 @@ export function sanitize(text: string, cameraNames: string[]): string {
   return out
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, '[url]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[a-z0-9_.-]+)?\](?::\d+)?/gi, '[address]')
+    .replace(/(?<![A-Za-z0-9:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}(?:%[a-z0-9_.-]+)?(?![A-Za-z0-9:])/gi, '[address]')
+    .replace(/(?<![A-Za-z0-9:])(?:[0-9a-f]{1,4}:)*:[0-9a-f]{0,4}(?::[0-9a-f]{1,4})*(?:%[a-z0-9_.-]+)?(?![A-Za-z0-9:])/gi, m => (m.includes('::') && /[0-9a-f]/i.test(m) ? '[address]' : m))
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[address]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[id]')
 }

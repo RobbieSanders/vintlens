@@ -8,8 +8,11 @@ import { RENAMED_ALERT_KEYS, RENAMED_PREFIXES, RENAMED_SECURITY_KEYS } from '../
 
 type Listener = (key: string) => void
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const emptyMap = (): Record<string, PrefValue> => Object.create(null) as Record<string, PrefValue>
+
 export class Store {
-  private data: Record<string, PrefValue> = {}
+  private data: Record<string, PrefValue> = emptyMap()
   private timer: NodeJS.Timeout | null = null
   private commitRetries = 0
   private listeners = new Set<Listener>()
@@ -17,21 +20,30 @@ export class Store {
   constructor(private readonly file: string, private readonly delayMs = 250) {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'))
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) this.data = parsed
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean = emptyMap()
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!FORBIDDEN_KEYS.has(k) && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) {
+            clean[k] = v
+          }
+        }
+        this.data = clean
+      }
     } catch {
-      this.data = {}
+      this.data = emptyMap()
     }
   }
 
-  has(key: string): boolean { return Object.prototype.hasOwnProperty.call(this.data, key) }
-  bool(key: string, fallback: boolean): boolean { const v = this.data[key]; return typeof v === 'boolean' ? v : fallback }
-  num(key: string, fallback: number): number { const v = this.data[key]; return typeof v === 'number' && Number.isFinite(v) ? v : fallback }
-  str(key: string, fallback: string): string { const v = this.data[key]; return typeof v === 'string' ? v : fallback }
-  raw(key: string): PrefValue | undefined { return this.data[key] }
+  has(key: string): boolean { return !FORBIDDEN_KEYS.has(key) && Object.prototype.hasOwnProperty.call(this.data, key) }
+  bool(key: string, fallback: boolean): boolean { if (FORBIDDEN_KEYS.has(key)) return fallback; const v = this.data[key]; return typeof v === 'boolean' ? v : fallback }
+  num(key: string, fallback: number): number { if (FORBIDDEN_KEYS.has(key)) return fallback; const v = this.data[key]; return typeof v === 'number' && Number.isFinite(v) ? v : fallback }
+  str(key: string, fallback: string): string { if (FORBIDDEN_KEYS.has(key)) return fallback; const v = this.data[key]; return typeof v === 'string' ? v : fallback }
+  raw(key: string): PrefValue | undefined { return FORBIDDEN_KEYS.has(key) ? undefined : this.data[key] }
   all(): Record<string, PrefValue> { return { ...this.data } }
   keys(): string[] { return Object.keys(this.data) }
 
   set(key: string, value: PrefValue): this {
+    if (FORBIDDEN_KEYS.has(key)) return this
     if (this.data[key] === value) return this
     this.data[key] = value
     this.schedule()
@@ -41,7 +53,10 @@ export class Store {
 
   setMany(values: Record<string, PrefValue>): this {
     const changed: string[] = []
-    for (const [key, value] of Object.entries(values)) if (this.data[key] !== value) { this.data[key] = value; changed.push(key) }
+    for (const [key, value] of Object.entries(values)) {
+      if (FORBIDDEN_KEYS.has(key)) continue
+      if (this.data[key] !== value) { this.data[key] = value; changed.push(key) }
+    }
     if (changed.length) { this.schedule(); changed.forEach(k => this.emit(k)) }
     return this
   }
@@ -57,7 +72,7 @@ export class Store {
   }
 
   clear(): void {
-    this.data = {}
+    this.data = emptyMap()
     this.commit()
     this.emit('*')
   }
@@ -93,10 +108,11 @@ export class Store {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     rmSync(this.file, { force: true })
-    this.data = {}
+    this.data = emptyMap()
   }
 
   private schedule(): void {
+    this.commitRetries = 0
     if (this.timer) return
     this.timer = setTimeout(() => { this.timer = null; this.commit() }, this.delayMs)
   }

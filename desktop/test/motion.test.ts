@@ -62,6 +62,21 @@ describe('PersonPresence', () => {
     expect(p.observe(true, 31000)).toBe(true)
     expect(p.checkLingering(46000, 15000)).toBe(true)
   })
+  it('tracks person, vehicle, and animal presence independently without suppressing person alerts or firing false lingering', () => {
+    const p = new PersonPresence()
+    // Vehicle arrives at t = 0 and stays past lingerMs (15 s).
+    expect(p.observe(true, 0, 'vehicle')).toBe(true)
+    expect(p.isPresent('vehicle')).toBe(true)
+    expect(p.isPresent('person')).toBe(false)
+    expect(p.isPresent()).toBe(true)
+    expect(p.checkLingering(20000, 15000, 'person')).toBe(false)
+    // Person arrives at t = 20000 while vehicle is still present: MUST enter (not suppressed) and MUST NOT linger immediately.
+    expect(p.observe(true, 20000, 'person')).toBe(true)
+    expect(p.checkLingering(20000, 15000, 'person')).toBe(false)
+    expect(p.checkLingering(34999, 15000, 'person')).toBe(false)
+    expect(p.checkLingering(35000, 15000, 'person')).toBe(true)
+    expect(p.checkLingering(36000, 15000, 'person')).toBe(false)
+  })
 })
 
 describe('PersonValidation', () => {
@@ -425,6 +440,31 @@ describe('SceneBackground static-object suppression', () => {
     const entered = makeRgb(w, h, 80, { x0: 10, y0: 6, x1: 20, y1: 18, val: 220 })
     expect(bg.checkActivity(entered, w, h)).toBe(true)
   })
+
+  it('ignores motion inside masked zones during checkActivity and motionRegion', () => {
+    const bg = new SceneBackground()
+    const w = 40, h = 24
+    const room = makeRgb(w, h, 80)
+    bg.setZone(serializeZone({ mode: 'exclude', rects: [{ left: 0.7, top: 0, right: 1, bottom: 1 }] }))
+    bg.evaluate(room, w, h, [], false)
+    // Motion strictly inside masked right edge stays asleep and returns no ROI.
+    const maskedMove = makeRgb(w, h, 80, { x0: 30, y0: 4, x1: 39, y1: 20, val: 220 })
+    expect(bg.checkActivity(maskedMove, w, h)).toBe(false)
+    expect(bg.motionRegion(maskedMove, w, h)).toBeNull()
+    // Motion in unmasked left side wakes immediately and produces ROI.
+    const activeMove = makeRgb(w, h, 80, { x0: 4, y0: 4, x1: 14, y1: 16, val: 220 })
+    expect(bg.checkActivity(activeMove, w, h)).toBe(true)
+    expect(bg.motionRegion(activeMove, w, h)).not.toBeNull()
+  })
+
+  it('evaluates ground-plane feet anchor for include zones so tall people standing on a porch are allowed', () => {
+    const porch = parseZone(serializeZone({ mode: 'include', rects: [{ left: 0.2, top: 0.6, right: 0.8, bottom: 1.0 }] }))
+    // Person standing on porch: torso center is at y = 0.52 (above 0.6), feet are at y = 0.90 (inside porch).
+    const tallPerson = { left: 0.4, top: 0.14, right: 0.6, bottom: 0.90, confidence: 88, label: 'person' as const }
+    expect(boxAllowedByZone(tallPerson, porch, 'center')).toBe(false)
+    expect(boxAllowedByZone(tallPerson, porch, 'ground')).toBe(true)
+    expect(reject(tallPerson, serializeZone(porch))).toBeNull()
+  })
 })
 
 describe('custom camera detection zones', () => {
@@ -489,5 +529,41 @@ describe('custom camera detection zones', () => {
     const compact = parseZone(serializeZone({ mode: 'exclude', rects: [], polygons: [boxPoly] }))
     expect(compact.rects.length).toBe(1)
     expect(compact.polygons).toBeUndefined()
+  })
+
+  it('survives null/bad rect entries, includes polygon boundary edges, and preserves bowtie polygons', () => {
+    const raw = JSON.stringify({
+      mode: 'include',
+      rects: [null, 'bad', { left: 0.1, top: 0.1, right: 0.5, bottom: 0.5 }]
+    })
+    const parsed = parseZone(raw)
+    expect(parsed.mode).toBe('include')
+    expect(parsed.rects).toHaveLength(1)
+
+    // Polygon touching right/bottom frame boundary (x = 1, y = 1) must include boundary points consistently with rects.
+    const edgePoly = [{ x: 0.5, y: 0.5 }, { x: 1, y: 0.5 }, { x: 1, y: 1 }, { x: 0.6, y: 1 }]
+    const z = parseZone(serializeZone({ mode: 'include', rects: [], polygons: [edgePoly] }))
+    expect(boxAllowedByZone({ left: 1, top: 1, right: 1, bottom: 1 }, z)).toBe(true)
+
+    // Symmetric bowtie polygon (zero signed shoelace area) is not silently dropped.
+    const bowtie = [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.9 }, { x: 0.9, y: 0.1 }, { x: 0.1, y: 0.9 }]
+    const bowParsed = parseZone(serializeZone({ mode: 'exclude', rects: [], polygons: [bowtie] }))
+    expect(bowParsed.mode).toBe('exclude')
+    expect(bowParsed.polygons?.length).toBe(1)
+  })
+
+  it('preserves exact floating-point scores in decodeDfine and nms ordering', () => {
+    const logits = new Float32Array(160).fill(-10)
+    // Query 0: score = 0.436 -> logit = ln(0.436 / 0.564) ≈ -0.2574 (rounds to 44% but is < 0.44)
+    logits[0] = Math.log(0.436 / (1 - 0.436))
+    // Query 1: score = 0.444 -> logit = ln(0.444 / 0.556) ≈ -0.2249 (same rounded 44%, higher exact score)
+    logits[80] = Math.log(0.444 / (1 - 0.444))
+    const boxes = new Float32Array([0.5, 0.5, 0.2, 0.4, 0.5, 0.5, 0.2, 0.4])
+    const decoded = decodeDfine(logits, boxes, 0.15, new Set(['person']))
+    expect(decoded.candidates).toHaveLength(2)
+    const suppressed = nms(decoded.candidates, 0.5, 10)
+    expect(suppressed).toHaveLength(1)
+    expect(suppressed[0].score!).toBeGreaterThan(0.44)
+    expect(decoded.candidates[0].score!).toBeLessThan(0.44)
   })
 })

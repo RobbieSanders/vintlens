@@ -41,10 +41,15 @@ export function setHttpRelay(value: HttpRelay | null): void {
 export function needsHttpRelay(stream: Stream): boolean {
   if (!/^https?:\/\//i.test(stream.address)) return false
   const hasHeaders = !!stream.headers && Object.keys(stream.headers).length > 0
-  return hasHeaders || Boolean(stream.username || stream.password)
+  if (hasHeaders || Boolean(stream.username || stream.password)) return true
+  try {
+    const u = new URL(stream.address)
+    return Boolean(u.username || u.password)
+  } catch { return false }
 }
 
 let relayRestarting = false
+let httpRelayRestarting = false
 export function setRelay(value: RtspRelay | null): void {
   relay = value
   if (!value) return
@@ -68,8 +73,8 @@ const DIRECT_TTL_MS = 15 * 60 * 1000
 const directHosts = new Map<string, { reason: string; until: number }>()
 export function markDirect(host: string, reason: string): void {
   if (!host) return
-  // Never permanently fall back to plaintext command-line credentials on auth rejection or transient network errors.
-  if (/rejected the credentials|connection error|did not respond/i.test(reason)) return
+  // Never fall back to plaintext command-line credentials on auth rejection, session limits, or transient network errors.
+  if (/rejected the credentials|connection error|did not respond|401|403|453|503|unauthorized|forbidden|not enough bandwidth|service unavailable|connection refused|timed out|no route|reset by peer|broken pipe|host is unreachable|network is unreachable/i.test(reason)) return
   const existing = directHosts.get(host)
   if (!existing || existing.until < Date.now()) {
     directHosts.set(host, { reason, until: Date.now() + DIRECT_TTL_MS })
@@ -82,7 +87,7 @@ export function clearDirectHost(host: string): void {
 export function usesRelay(stream: Stream): boolean {
   try {
     const u = new URL(stream.address)
-    if (u.protocol !== 'rtsp:') return false
+    if (u.protocol !== 'rtsp:' && u.protocol !== 'rtsps:') return false
     const entry = directHosts.get(u.hostname)
     if (entry && entry.until < Date.now()) directHosts.delete(u.hostname)
     return !!relay?.ready && !directHosts.has(u.hostname)
@@ -117,17 +122,57 @@ let hardwareEncoder: string | null = null
 const HARDWARE_ARGS: Record<string, string[]> = {
   h264_nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'll', '-zerolatency', '1', '-rc', 'cbr', '-b:v', '8M'],
   h264_amf: ['-c:v', 'h264_amf', '-usage', 'lowlatency', '-b:v', '8M'],
-  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-low_power', '1', '-b:v', '8M']
+  // Avoid hardcoded -low_power 1 so Intel QSV works even on systems without HuC firmware.
+  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-b:v', '8M']
 }
+const HARDWARE_RECORD_ARGS: Record<string, string[]> = {
+  h264_nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-b:v', '2M', '-maxrate', '3M', '-bufsize', '6M'],
+  h264_amf: ['-c:v', 'h264_amf', '-rc', 'vbr_peak', '-b:v', '2M', '-maxrate', '3M', '-bufsize', '6M'],
+  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-b:v', '2M', '-maxrate', '3M', '-bufsize', '6M']
+}
+const PROBE_WIDTH = 1280
+const PROBE_HEIGHT = 720
+const PROBE_FRAMES = 15
+const PROBE_NV12_BYTES = (PROBE_WIDTH * PROBE_HEIGHT * 3) / 2
+
+/** Builds FFmpeg probe args using rawvideo/pipe:0 (works in trimmed LGPL builds without lavfi/testsrc2). */
+export function hardwareProbeArgs(name: string): string[] {
+  const enc = HARDWARE_ARGS[name]
+  if (!enc) throw new Error(`Unknown hardware encoder: ${name}`)
+  return [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'rawvideo', '-pix_fmt', 'nv12', '-s', `${PROBE_WIDTH}x${PROBE_HEIGHT}`, '-r', '30', '-i', 'pipe:0',
+    '-frames:v', String(PROBE_FRAMES), '-pix_fmt', 'nv12', ...enc, '-f', 'null', '-'
+  ]
+}
+
 export async function detectHardwareEncoder(): Promise<string | null> {
+  const blankFrame = Buffer.alloc(PROBE_NV12_BYTES)
   for (const name of Object.keys(HARDWARE_ARGS)) {
     if (!availableEncoders().has(name)) continue
     const ok = await new Promise<boolean>(resolve => {
-      const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-frames:v', '15',
-        '-pix_fmt', 'nv12', ...HARDWARE_ARGS[name], '-f', 'null', '-'], { stdio: 'ignore', windowsHide: true })
-      const timer = setTimeout(() => { p.kill(); resolve(false) }, 8000)
-      p.on('exit', code => { clearTimeout(timer); resolve(code === 0) })
-      p.on('error', () => { clearTimeout(timer); resolve(false) })
+      const proc = new FfmpegProcess(hardwareProbeArgs(name), { stdin: true })
+      let settled = false
+      const finish = (v: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(v)
+      }
+      const timer = setTimeout(() => { proc.kill(); finish(false) }, 8000)
+      proc.onExit(code => finish(code === 0))
+      const stdin = proc.child.stdin
+      if (!stdin) { proc.kill(); finish(false); return }
+      stdin.on('error', () => { /* expected EPIPE when an unavailable hardware encoder exits early */ })
+      let written = 0
+      const pump = (): void => {
+        while (!settled && !stdin.destroyed && written < PROBE_FRAMES) {
+          written++
+          if (!stdin.write(blankFrame)) { stdin.once('drain', pump); return }
+        }
+        if (!settled && !stdin.destroyed) stdin.end()
+      }
+      pump()
     })
     if (ok) { hardwareEncoder = name; return name }
   }
@@ -144,18 +189,18 @@ export function encoderStatus(): string { return hardwareEncoder ? `${hardwareEn
 export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
   const common = ['-vf', "scale='min(1920,iw)':-2", '-g', '30', '-bf', '0']
   if (hardwareEncoder) {
-    // DVR recordings share a 128 MB buffer: a lower, variable rate keeps minutes of rewind.
+    // DVR recordings share a 128 MB buffer: dedicated VBR + maxrate/bufsize (without low-latency flags) gives better quality per MB.
     const args = purpose === 'record'
-      ? HARDWARE_ARGS[hardwareEncoder].map(a => (a === '8M' ? '2M' : a === 'cbr' ? 'vbr' : a))
+      ? (HARDWARE_RECORD_ARGS[hardwareEncoder] ?? HARDWARE_ARGS[hardwareEncoder])
       : HARDWARE_ARGS[hardwareEncoder]
     return [...args, '-pix_fmt', 'nv12', ...common]
   }
   if (availableEncoders().has('libx264')) {
     return purpose === 'live'
       ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', ...common]
-      : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', ...common]
+      : ['-c:v', 'libx264', '-preset', 'veryfast', '-maxrate', '3M', '-bufsize', '6M', '-pix_fmt', 'yuv420p', ...common]
   }
-  return ['-c:v', 'h264_mf', '-scenario', purpose === 'live' ? 'live_streaming' : 'camera_record', '-pix_fmt', 'nv12', '-b:v', '4M', ...common]
+  return ['-c:v', 'h264_mf', '-scenario', purpose === 'live' ? 'live_streaming' : 'camera_record', '-pix_fmt', 'nv12', '-b:v', purpose === 'record' ? '2M' : '4M', ...common]
 }
 
 /**
@@ -163,14 +208,35 @@ export function videoEncoderArgs(purpose: 'live' | 'record'): string[] {
  * 127.0.0.1 token; camera credentials are applied by the relay. Without the relay the
  * credentials are embedded in the URL (VLC :rtsp-user / :rtsp-pwd equivalent).
  */
-function isLocalLanHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  if ([a, b, c, d].some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
+}
+
+export function isLocalLanHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
   if (!h) return false
-  if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.lan') || !h.includes('.')) return true
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.lan')) return true
+  if (h.includes(':')) {
+    // IPv6 loopback (::1 or 0:0:0:0:0:0:0:1)
+    if (h === '::1' || /^(?:0+:){7}0*1$/.test(h)) return true
+    // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
+    // IPv4-mapped IPv6 in dotted form (::ffff:a.b.c.d) or URL-normalized hex form (::ffff:xxxx:xxxx)
+    const dotted = /^(?:::ffff:|(?:0+:){5}ffff:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
+    if (dotted) return isPrivateIpv4Octets(Number(dotted[1]), Number(dotted[2]), Number(dotted[3]), Number(dotted[4]))
+    const hex = /^(?:::ffff:|(?:0+:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
+    if (hex) {
+      const hi = parseInt(hex[1], 16), lo = parseInt(hex[2], 16)
+      return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff)
+    }
+    return false
+  }
+  // Single-label DNS hostname (e.g. "nvr", "front-cam") without dots or colons.
+  if (!h.includes('.')) return true
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
   if (!m) return false
-  const [a, b] = [Number(m[1]), Number(m[2])]
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
+  return isPrivateIpv4Octets(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]))
 }
 
 export function rtspUrl(stream: Stream): string {
@@ -179,6 +245,11 @@ export function rtspUrl(stream: Stream): string {
     relayRestarting = true
     note('relay was stopped; restarting')
     relay.start().catch(() => note('relay restart failed')).finally(() => { relayRestarting = false })
+  }
+  if (httpRelay && !httpRelay.ready && !httpRelayRestarting && needsHttpRelay(stream)) {
+    httpRelayRestarting = true
+    note('HTTP relay was stopped; restarting')
+    httpRelay.start().catch(() => note('HTTP relay restart failed')).finally(() => { httpRelayRestarting = false })
   }
   if (relay && usesRelay(stream)) return relay.register(stream)
   if (httpRelay?.ready && needsHttpRelay(stream)) return httpRelay.register(stream)
@@ -263,12 +334,14 @@ export function rtspInput(stream: Stream, options: InputOptions = {}): string[] 
   if (isRtsp) {
     args.push('-rtsp_transport', 'tcp', '-timeout', '10000000')
     // Local LAN NVRs commonly serve RTSPS with self-signed certificates; never disable verification on public hosts.
-    if (isRtsps && isLocalLanHost(hostOf(stream))) args.push('-tls_verify', '0')
+    // When relayed through RtspRelay, FFmpeg talks plain loopback RTSP while RtspRelay terminates TLS upstream.
+    if (isRtsps && !usesRelay(stream) && isLocalLanHost(hostOf(stream))) args.push('-tls_verify', '0')
   } else {
-    if (options.realtime && stream.transport !== 'mjpeg') args.push('-re')
+    // Use -readrate with burst instead of -re so live HTTP/HLS streams can catch up after network jitter without permanent drift.
+    if (options.realtime && stream.transport !== 'mjpeg') args.push('-readrate', '1.0', '-readrate_initial_burst', '2')
     args.push('-rw_timeout', '10000000')
   }
-  if (options.hardware) args.push('-hwaccel', 'auto')
+  if (options.hardware) args.push('-hwaccel', process.platform === 'win32' ? 'd3d11va' : 'auto')
   // Probing stops as soon as every stream is understood; the limits only matter when a large
   // HD keyframe arrives late. Retries escalate so a big HD stream is not cut off mid-probe.
   // Some HD streams only describe themselves (SPS: picture size) with keyframes several seconds
@@ -297,8 +370,8 @@ export class FfmpegProcess {
   private exitListeners: ((code: number | null) => void)[] = []
   private done = false
 
-  constructor(args: string[], options: { stdout?: boolean; cwd?: string } = {}) {
-    this.child = spawn(ffmpegPath(), args, { stdio: ['ignore', options.stdout ? 'pipe' : 'ignore', 'pipe'], windowsHide: true, cwd: options.cwd })
+  constructor(args: string[], options: { stdin?: boolean; stdout?: boolean; cwd?: string } = {}) {
+    this.child = spawn(ffmpegPath(), args, { stdio: [options.stdin ? 'pipe' : 'ignore', options.stdout ? 'pipe' : 'ignore', 'pipe'], windowsHide: true, cwd: options.cwd })
     activeFfmpegProcesses.add(this)
     this.child.stderr?.setEncoding('utf8')
     this.child.stderr?.on('data', (chunk: string) => {

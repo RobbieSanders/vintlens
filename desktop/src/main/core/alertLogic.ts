@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 export const DEFAULT_SECONDS = 180
 
 export function priority(kind: string | null, arm: string | null): number {
-  if (arm === 'Disarmed') {
+  if (arm === 'Disarmed' || arm === 'Always' || arm === 'None') {
     if (kind === 'Doorbell pressed') return 4
     if (kind === 'Person lingering') return 3
     if (kind === 'Person seen') return 2
@@ -133,4 +133,9 @@ export function panel(key: string): string {
 
 export function cameraKey(panelId: string, camera: string): string {
   return 'cameraAlert:' + hash(panelId + ':' + camera.trim().toLowerCase())
+}
+
+/** Stable preference key hashed by camera.key so renames & duplicate names under one source never collide. */
+export function stableCameraAlertKey(stableKey: string): string {
+  return 'cameraAlertKey:' + hash(stableKey.trim())
 }

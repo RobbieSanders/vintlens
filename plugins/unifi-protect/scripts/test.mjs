@@ -8,7 +8,12 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = resolve(__dirname, '..')
-const esbuild = createRequire(resolve(root, '..', '..', 'desktop', 'package.json'))('esbuild')
+let esbuild
+try {
+  esbuild = createRequire(join(root, 'package.json'))('esbuild')
+} catch {
+  esbuild = createRequire(resolve(root, '..', '..', 'desktop', 'package.json'))('esbuild')
+}
 const tempDir = mkdtempSync(join(tmpdir(), 'unifi-plugin-test-'))
 const outFile = join(tempDir, 'unifi.test.cjs')
 

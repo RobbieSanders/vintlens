@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Hint, MultiChoiceDialog, Toggle, useNow } from '../../components/ui'
 import { bool, minuteLabel, num, str, useApp } from '../../state'
@@ -24,6 +24,8 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [webhookSecretDraft, setWebhookSecretDraft] = useState(storedWebhookSecret)
   const [testingWebhook, setTestingWebhook] = useState(false)
   const [savingWebhook, setSavingWebhook] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => { setWebhookUrlDraft(storedWebhookUrl) }, [storedWebhookUrl])
   useEffect(() => { setWebhookSecretDraft(storedWebhookSecret) }, [storedWebhookSecret])
   const enabled = bool(a, 'enabled', false), setupDone = bool(a, 'notificationSetupDone', false)
@@ -32,7 +34,11 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const snoozed = snoozeUntil > nowMs
   const aiCapableKeys = new Set(app.allCameras.filter(c => c.capabilities.localAiSupported).map(c => c.key))
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
-  useEffect(() => { api.alertCameras().then(setCams, e => app.setStatus(message(e))) }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let active = true
+    api.alertCameras().then(list => { if (active) setCams(list) }, e => { if (active) app.setStatus(message(e)) })
+    return () => { active = false }
+  }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
   const setup = (): void => app.go({ name: 'setup', returnTo: 'settings' })
   const snooze = (minutes: number): void => {
     void api.snoozeAlerts(minutes).then(() => api.prefs()).then(p => {
@@ -53,7 +59,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
     ) : (
       <SettingsCard tone="hero" icon="bell" title="Notifications" description="Your current alert setup at a glance.">
         <Toggle label="Camera notifications" checked={enabled} onChange={v => { if (v && !setupDone) setup(); else kit.set('alerts', 'enabled', v) }}
-          description={enabled ? (snoozed ? `Snoozed until ${new Date(snoozeUntil).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : 'On') : 'Off — you won’t get any alerts from ArgusView.'} />
+          description={enabled ? (snoozed ? `Snoozed until ${new Date(snoozeUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'On') : 'Off — you won’t get any alerts from ArgusView.'} />
         {cams && enabled && (
           <div className="summary-lines">
             {summary(a, cams.filter(c => c.enabled).length, cams.length).map(line => {
@@ -143,30 +149,30 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
           <input className="field" type="password" placeholder="Secret key (optional)"
             value={webhookSecretDraft}
             onChange={e => setWebhookSecretDraft(e.target.value)} />
-          {['json', 'ntfy'].includes(webhookFormat) && kit.toggle('Include a photo', 'webhookSnapshot', false, 'Attaches the smart detection snapshot.')}
+          {['json', 'ntfy', 'discord'].includes(webhookFormat) && kit.toggle('Include a photo', 'webhookSnapshot', false, 'Attaches the smart detection snapshot.')}
           <div className="action-row">
             <Button className="small" disabled={savingWebhook} onClick={() => {
               const cleanUrl = webhookUrlDraft.trim()
-              if (cleanUrl && !/^https?:\/\/\S+/i.test(cleanUrl)) {
+              if (cleanUrl && !/^https?:\/\/\S+$/i.test(cleanUrl)) {
                 app.setStatus('Webhook address must start with http:// or https://.')
                 return
               }
               setSavingWebhook(true)
               void api.setPrefs('alerts', { webhookUrl: cleanUrl, webhookSecret: webhookSecretDraft.trim() })
-                .then(p => { app.setPrefs(p); app.setStatus('Saved.') }, e => app.setStatus(message(e)))
-                .finally(() => setSavingWebhook(false))
+                .then(p => { if (alive.current) { app.setPrefs(p); app.setStatus('Saved.') } }, e => { if (alive.current) app.setStatus(message(e)) })
+                .finally(() => { if (alive.current) setSavingWebhook(false) })
             }}>{savingWebhook ? 'Saving…' : 'Save'}</Button>
             <Button className="small primary" disabled={testingWebhook} onClick={() => {
               const cleanUrl = webhookUrlDraft.trim()
-              if (!/^https?:\/\/\S+/i.test(cleanUrl)) {
+              if (!/^https?:\/\/\S+$/i.test(cleanUrl)) {
                 app.setStatus('Enter a valid http:// or https:// webhook address first.')
                 return
               }
               setTestingWebhook(true)
               void api.setPrefs('alerts', { webhookUrl: cleanUrl, webhookSecret: webhookSecretDraft.trim() })
-                .then(p => { app.setPrefs(p); return api.testWebhook() })
-                .then(res => app.setStatus(res), e => app.setStatus(message(e)))
-                .finally(() => setTestingWebhook(false))
+                .then(p => { if (alive.current) app.setPrefs(p); return api.testWebhook() })
+                .then(res => { if (alive.current) app.setStatus(res) }, e => { if (alive.current) app.setStatus(message(e)) })
+                .finally(() => { if (alive.current) setTestingWebhook(false) })
             }}>{testingWebhook ? 'Sending…' : 'Send a test'}</Button>
           </div>
           <MoreOptions label="What gets sent?">
@@ -176,7 +182,7 @@ export function NotificationSettings({ kit }: { kit: Kit }): React.JSX.Element {
       </SettingsCard>
       <SettingsCard icon="history" title="History & popups">
         <div className="action-row">
-          <Button onClick={() => { const show = (): void => { void api.alertHistory().then(body => kit.showText('Recent alerts', body, show)) }; show() }}>Recent alerts</Button>
+          <Button onClick={() => { const show = (): void => { void api.alertHistory().then(body => { if (alive.current) kit.showText('Recent alerts', body, show) }, e => { if (alive.current) app.setStatus(message(e)) }) }; show() }}>Recent alerts</Button>
           <Button onClick={() => app.setSettingsCategory('Popups')}>Popup look & test</Button>
         </div>
       </SettingsCard>

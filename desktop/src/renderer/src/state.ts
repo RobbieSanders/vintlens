@@ -13,8 +13,8 @@ export type Screen =
   | { name: 'manage'; from?: 'settings' }
   | { name: 'refresh'; from?: 'settings' }
   | { name: 'activity'; tab?: 'cloud' | 'local' }
-  | { name: 'event'; event: HistoryView; download: boolean }
-  | { name: 'recorded'; title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number }
+  | { name: 'event'; event: HistoryView; download: boolean; fullscreen?: boolean }
+  | { name: 'recorded'; title: string; detail: string; url: string; token: string; streaming: boolean; event: HistoryView | null; localEventId?: string; timings: string; began: number; fullscreen?: boolean }
   | { name: 'recordings'; from?: 'settings' }
   | { name: 'settingsPin'; then: 'settings' | 'manage' | 'changePin' }
   | { name: 'settings' }
@@ -34,7 +34,7 @@ export interface SourcesStart { plugin: InstalledPluginInfo; plugins: InstalledP
 
 export interface AppContext {
   screen: Screen
-  go(screen: Screen): void
+  go(screen: Screen, status?: string): void
   entry(message: string): void
   apply(result: EntryResult): void
   lock(message: string): void
@@ -142,10 +142,10 @@ export function cameraForEvent(all: CameraView[], event: HistoryView): CameraVie
   return all.find(c => (event.cameraKey && c.key === event.cameraKey) || c.key === `${event.panel}:${event.device}`)
 }
 
-const timeFormat = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
-const dayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
-const shortTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
-const fullFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' })
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+const shortTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const fullFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' })
 export const wallClock = (time: number): string => (time > 0 ? timeFormat.format(time) : '--:--')
 export const eventTime = (time: number): string => `${dayFormat.format(time)}  ·  ${shortTime.format(time)}`
 export const display = (time: number): string => (time > 0 ? fullFormat.format(time).replace(',', '') : 'None')

@@ -2,7 +2,7 @@
 // in a private cache directory with an automatic storage cap. Cleared on sign-out.
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { nativeImage } from 'electron'
 import type { DetectionBox, LocalAiEvent } from '../../shared/types'
 import { FfmpegProcess } from '../media/ffmpeg'
@@ -171,7 +171,7 @@ export class LocalEventStore {
     try {
       mkdirSync(dir, { recursive: true })
       proc = new FfmpegProcess(
-        ['-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', playlistPath, '-c', 'copy', '-movflags', '+faststart', '-y', tmp],
+        ['-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', basename(playlistPath), '-c', 'copy', '-movflags', '+faststart', '-y', tmp],
         { cwd: dirname(playlistPath) }
       )
       this.activeRemux.set(id, proc)
@@ -271,6 +271,8 @@ export class LocalEventStore {
     // Evict oldest events until under cap (O(N) without rescanning directory per eviction).
     while (this.events.length > 1 && totalBytes > capBytes) {
       const oldest = this.events.pop()!
+      this.activeRemux.get(oldest.id)?.kill()
+      this.activeRemux.delete(oldest.id)
       totalBytes -= safeRemove(this.snapshotPath(oldest.id))
       totalBytes -= safeRemove(this.clipPath(oldest.id))
       totalBytes -= safeRemove(`${this.clipPath(oldest.id)}.tmp.mp4`)

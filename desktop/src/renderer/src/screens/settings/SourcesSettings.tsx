@@ -359,7 +359,7 @@ function EditBridgeDialog(props: {
   )
 }
 
-const EDIT_URL_RE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i
+const EDIT_URL_RE = /^(?:rtsp|rtsps|http|https|webrtc|webrtcs):\/\/\S+$/i
 
 function EditCameraDialog(props: {
   initial: EditableCameraInfo
@@ -378,6 +378,8 @@ function EditCameraDialog(props: {
   const [probe, setProbe] = useState<StreamProbeResult | null>(null)
   const [busy, setBusy] = useState<'' | 'test' | 'save'>('')
   const [error, setError] = useState('')
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   const nameOk = !!name.trim()
   const hdOk = EDIT_URL_RE.test(hdUrl.trim())
@@ -400,9 +402,10 @@ function EditCameraDialog(props: {
         },
         { instanceId: initial.instanceId, cameraKey: initial.cameraKey, clearPassword }
       )
+      if (!alive.current) return
       setProbe(r)
       if (r.ok && !audioTouched && typeof r.hasAudio === 'boolean') setAudio(r.hasAudio)
-    } catch (e) { setError(message(e)) } finally { setBusy('') }
+    } catch (e) { if (alive.current) setError(message(e)) } finally { if (alive.current) setBusy('') }
   }
 
   const save = async (): Promise<void> => {
@@ -420,9 +423,10 @@ function EditCameraDialog(props: {
         clearPassword: clearPassword && !password,
         audio
       })
+      if (!alive.current) return
       setPassword('')
       props.onSaved(res, name.trim())
-    } catch (e) { setError(message(e)); setBusy('') }
+    } catch (e) { if (alive.current) { setError(message(e)); setBusy('') } }
   }
 
   return (

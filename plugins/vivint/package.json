@@ -1,6 +1,6 @@
 {
   "name": "argusview-plugin-vivint",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Free, independent, unofficial community Vivint connector plugin for ArgusView.",
   "private": true,
   "scripts": {

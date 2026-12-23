@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { Button, SourceTag } from './ui'
 import { Icon } from './Icon'
@@ -15,6 +15,8 @@ export function AlertFeed(): React.JSX.Element {
   const app = useApp()
   const [local, setLocal] = useState<LocalAiEvent[]>([])
   const [loaded, setLoaded] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   useEffect(() => {
     let active = true
@@ -61,10 +63,13 @@ export function AlertFeed(): React.JSX.Element {
     if (item.cloud?.playable) { nav({ name: 'event', event: item.cloud, download: false }); return }
     if (item.local?.hasClip) {
       const ev = item.local
-      void api.playLocalEvent(ev.id).then(r => nav({
-        name: 'recorded', title: `${item.camera} · Local AI clip`, detail: `${item.kind}${item.sourceName ? ` · ${item.sourceName}` : ''} · Local AI`,
-        url: r.url, token: r.token, streaming: false, event: null, localEventId: ev.id, timings: '', began: performance.now()
-      }), () => nav({ name: 'activity', tab: 'local' }))
+      void api.playLocalEvent(ev.id).then(r => {
+        if (!alive.current) { void api.release(r.token).catch(() => {}); return }
+        nav({
+          name: 'recorded', title: `${item.camera} · Local AI clip`, detail: `${item.kind}${item.sourceName ? ` · ${item.sourceName}` : ''} · Local AI`,
+          url: r.url, token: r.token, streaming: false, event: null, localEventId: ev.id, timings: '', began: performance.now()
+        })
+      }, () => { if (alive.current) nav({ name: 'activity', tab: 'local' }) })
       return
     }
     nav({ name: 'activity', tab: item.local ? 'local' : 'cloud' })

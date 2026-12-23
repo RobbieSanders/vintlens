@@ -324,13 +324,13 @@ export function discoverOnvifDevices(timeoutMs = 3000): Promise<OnvifDiscoveredD
           for (const ip of lanIps) {
             try {
               socket.setMulticastInterface(ip)
-              socket.send(probe1, WSD_PORT, WSD_MULTICAST)
-              socket.send(probe2, WSD_PORT, WSD_MULTICAST)
+              socket.send(probe1, WSD_PORT, WSD_MULTICAST, () => {})
+              socket.send(probe2, WSD_PORT, WSD_MULTICAST, () => {})
             } catch { /* skip non-multicast adapter */ }
           }
         } else {
-          socket.send(probe1, WSD_PORT, WSD_MULTICAST)
-          socket.send(probe2, WSD_PORT, WSD_MULTICAST)
+          socket.send(probe1, WSD_PORT, WSD_MULTICAST, () => {})
+          socket.send(probe2, WSD_PORT, WSD_MULTICAST, () => {})
         }
       } catch {
         finish()
@@ -410,18 +410,20 @@ async function soapPost(
     })
   }
 
-  const basicHeader = username
-    ? 'Basic ' + Buffer.from(`${username}:${password}`, 'utf8').toString('base64')
-    : undefined
-  let response = await send(basicHeader)
+  // Try WS-Security SOAP auth first without sending cleartext HTTP Basic credentials preemptively;
+  // only escalate to HTTP Digest (preferred) or Basic if the camera answers with an HTTP 401 challenge.
+  let response = await send()
   if (response.status === 401 && username) {
     const challenge = response.headers.get('www-authenticate') ?? ''
+    await response.body?.cancel().catch(() => {})
     if (/^digest\s/i.test(challenge.trim())) {
-      await response.body?.cancel().catch(() => {})
       const parsed = new URL(url)
       const uri = `${parsed.pathname}${parsed.search}`
       const digestHeader = buildHttpAuth(challenge, 'POST', uri, username, password, 1)
       if (digestHeader) response = await send(digestHeader)
+    } else {
+      const basicHeader = 'Basic ' + Buffer.from(`${username}:${password}`, 'utf8').toString('base64')
+      response = await send(basicHeader)
     }
   }
   const text = await readTextLimited(response)
@@ -463,7 +465,11 @@ export async function inspectOnvifDevice(rawXaddr: string, username = '', passwo
     const candidate = parseMediaServiceUri(capXml, xaddr)
     try {
       const u = new URL(candidate)
-      if ((u.protocol === 'http:' || u.protocol === 'https:') && isLanHost(u.hostname)) mediaUrl = u.toString()
+      const deviceHost = new URL(xaddr).hostname.toLowerCase()
+      // Require Media XAddr to stay on the same device host so a hostile endpoint cannot redirect credentials elsewhere.
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && isLanHost(u.hostname) && u.hostname.toLowerCase() === deviceHost) {
+        mediaUrl = u.toString()
+      }
     } catch { /* keep fallback xaddr */ }
   } catch (e) {
     if (e instanceof SafeError && e.message.includes('authentication')) throw e
@@ -605,12 +611,12 @@ export class OnvifProvider implements CameraProvider {
     }
 
     if (existing) {
-      const list = parseStoredOnvifCameras(existing)
-      if (list.some(c => c.xaddr.toLowerCase() === resolved.xaddr.toLowerCase() || c.hdUrl.toLowerCase() === resolved.hdUrl.toLowerCase())) {
-        throw new SafeError(`This ONVIF camera is already in ${existing.label}. Edit it in Settings → Camera sources instead.`)
-      }
-      list.push(newEntry)
       const updated = await this.sourceVault.update(existing.instanceId, rec => {
+        const list = parseStoredOnvifCameras(rec)
+        if (list.some(c => c.xaddr.toLowerCase() === resolved.xaddr.toLowerCase() || c.hdUrl.toLowerCase() === resolved.hdUrl.toLowerCase())) {
+          throw new SafeError(`This ONVIF camera is already in ${rec.label}. Edit it in Settings → Camera sources instead.`)
+        }
+        list.push(newEntry)
         rec.metadata.cameras = JSON.stringify(list)
         rec.metadata.status = 'connected'
         rec.metadata.error = ''
@@ -664,37 +670,34 @@ export class OnvifProvider implements CameraProvider {
   }
 
   async updateCamera(instanceId: string, cameraId: string, input: Omit<CameraUpdateInput, 'instanceId' | 'cameraKey'>): Promise<SourceRecord> {
-    const existing = this.sourceVault.get(instanceId)
-    if (!existing) throw new SafeError('Camera source not found.')
-    const list = parseStoredOnvifCameras(existing)
-    const idx = list.findIndex(c => c.id === cameraId)
-    if (idx < 0) throw new SafeError('Camera not found.')
-
     const name = input.name.trim()
     if (!name) throw new SafeError('Enter a camera name.')
     const hd = validateStreamUrl(input.hdUrl)
     const sd = input.sdUrl?.trim() ? validateStreamUrl(input.sdUrl) : null
+    if (hd.transport !== 'rtsp' || (sd && sd.transport !== 'rtsp')) {
+      throw new SafeError('ONVIF cameras require rtsp:// or rtsps:// stream URLs.')
+    }
 
     const username = (input.username?.trim() || hd.embeddedUser || sd?.embeddedUser || '').slice(0, 256)
     const newPassword = (input.password || hd.embeddedPass || sd?.embeddedPass || '').slice(0, 512)
-    const hasAudio = input.audio !== undefined ? input.audio : list[idx].hasAudio
-
-    const prev = list[idx]
-    const updatedEntry: StoredOnvifCamera = {
-      ...prev,
-      id: cameraId,
-      name: name.slice(0, 80),
-      hdUrl: hd.address,
-      hasAudio
-    }
-    if (sd) updatedEntry.sdUrl = sd.address
-    else delete updatedEntry.sdUrl
-
-    const next = [...list]
-    next[idx] = updatedEntry
 
     const updated = await this.sourceVault.update(instanceId, rec => {
-      rec.metadata.cameras = JSON.stringify(next)
+      const list = parseStoredOnvifCameras(rec)
+      const idx = list.findIndex(c => c.id === cameraId)
+      if (idx < 0) throw new SafeError('Camera not found.')
+      const prev = list[idx]
+      const hasAudio = input.audio !== undefined ? input.audio : prev.hasAudio
+      const updatedEntry: StoredOnvifCamera = {
+        ...prev,
+        id: cameraId,
+        name: name.slice(0, 80),
+        hdUrl: hd.address,
+        hasAudio
+      }
+      if (sd) updatedEntry.sdUrl = sd.address
+      else delete updatedEntry.sdUrl
+      list[idx] = updatedEntry
+      rec.metadata.cameras = JSON.stringify(list)
       rec.metadata.status = 'connected'
       rec.metadata.error = ''
       if (username) rec.secrets[`cam:${cameraId}:user`] = username
@@ -702,24 +705,23 @@ export class OnvifProvider implements CameraProvider {
       if (input.clearPassword) delete rec.secrets[`cam:${cameraId}:pass`]
       else if (newPassword) rec.secrets[`cam:${cameraId}:pass`] = newPassword
     })
-    if (!updated) throw new SafeError('Could not update camera.')
+    if (!updated) throw new SafeError('Camera source not found.')
     return updated
   }
 
   async removeCamera(instanceId: string, cameraId: string): Promise<'updated' | 'empty'> {
-    const existing = this.sourceVault.get(instanceId)
-    if (!existing) throw new SafeError('Camera source not found.')
-    const list = parseStoredOnvifCameras(existing)
-    const next = list.filter(c => c.id !== cameraId)
-    if (next.length === list.length) throw new SafeError('Camera not found.')
-    if (next.length === 0) return 'empty'
+    let outcome: 'updated' | 'empty' = 'updated'
     const updated = await this.sourceVault.update(instanceId, rec => {
+      const list = parseStoredOnvifCameras(rec)
+      const next = list.filter(c => c.id !== cameraId)
+      if (next.length === list.length) throw new SafeError('Camera not found.')
+      if (next.length === 0) { outcome = 'empty'; return }
       rec.metadata.cameras = JSON.stringify(next)
       delete rec.secrets[`cam:${cameraId}:user`]
       delete rec.secrets[`cam:${cameraId}:pass`]
     })
-    if (!updated) throw new SafeError('Could not update ONVIF source.')
-    return 'updated'
+    if (!updated) throw new SafeError('Camera source not found.')
+    return outcome
   }
 
   async disconnect(): Promise<void> {

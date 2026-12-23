@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, message } from '../../api'
 import { Button, Dialog, Hint } from '../../components/ui'
 import { Icon } from '../../components/Icon'
@@ -18,10 +18,12 @@ export function SafeReportButton(): React.JSX.Element {
   const app = useApp()
   const [report, setReport] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   return <>
     <Button className="block" primary disabled={busy} onClick={() => {
       setBusy(true)
-      api.safeReport(rendererInfo()).then(text => { setReport(text); app.setStatus('Safe report copied to the clipboard.') }, e => app.setStatus(message(e))).finally(() => setBusy(false))
+      api.safeReport(rendererInfo()).then(text => { if (alive.current) { setReport(text); app.setStatus('Safe report copied to the clipboard.') } }, e => { if (alive.current) app.setStatus(message(e)) }).finally(() => { if (alive.current) setBusy(false) })
     }}>{busy ? 'Preparing report…' : <><Icon name="clipboard" size={15} /> Copy problem report</>}</Button>
     <Hint>Copies details about ArgusView and your settings so you can paste them to the developer. Camera names are replaced with numbers, and passwords, sign-in info and addresses are never included.</Hint>
     {report !== null && <Dialog title="Problem report (copied — just paste it)" onClose={() => setReport(null)} wide><pre>{report}</pre></Dialog>}
@@ -33,13 +35,17 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [engine, setEngine] = useState(false)
   const [advanced, setAdvanced] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const report = async (title: string, kind: 'recording-health' | 'event-capability' | 'retrieval'): Promise<void> => {
     if (busy) return
     setBusy(true); app.setStatus('Checking with your camera sources…')
-    try { kit.showText(title, await api.report(kind)); app.setStatus(`${title} ready.`) } catch { app.setStatus('Couldn’t get that information right now. Try again later.') } finally { setBusy(false) }
+    try { const text = await api.report(kind); if (alive.current) { kit.showText(title, text); app.setStatus(`${title} ready.`) } }
+    catch { if (alive.current) app.setStatus('Couldn’t get that information right now. Try again later.') }
+    finally { if (alive.current) setBusy(false) }
   }
   const diagnosticsText = (build: (d: DiagnosticsSnapshot) => string, title: string): void => {
-    const show = (): void => { api.diagnostics().then(d => kit.showText(title, build(d), show), e => app.setStatus(message(e))) }
+    const show = (): void => { api.diagnostics().then(d => { if (alive.current) kit.showText(title, build(d), show) }, e => { if (alive.current) app.setStatus(message(e)) }) }
     show()
   }
   return <>
@@ -67,12 +73,12 @@ export function DiagnosticsSettings({ kit }: { kit: Kit }): React.JSX.Element {
         {kit.pick('Test popup stays for (seconds)', 'testDuration', ['15', '30', '60', '120', '180', '300'], '60')}
         <div className="action-row">
           <Button onClick={() => void testNotification(app, true)}>Test popup in 15 seconds</Button>
-          <Button onClick={() => void api.dismissAlert()}>Close popup</Button>
+          <Button onClick={() => void api.dismissAlert().catch(() => {})}>Close popup</Button>
         </div>
       </SettingsCard>
       <SettingsCard icon="hub" title="Cloud recording checks" description="Reports about how connected cloud sources store and share recordings.">
         <SettingRow title="Camera storage health" disabled={busy} value="Check" onClick={() => void report('Camera storage health', 'recording-health')} />
-        <SettingRow title="Smart Drive support" disabled={busy} value="Check" onClick={() => { setBusy(true); app.setStatus('Checking for a compatible Smart Drive…'); api.report('smart-drive').then(t => app.setStatus(t), () => app.setStatus('Couldn’t check Smart Drive support.')).finally(() => setBusy(false)) }} />
+        <SettingRow title="Smart Drive support" disabled={busy} value="Check" onClick={() => { setBusy(true); app.setStatus('Checking for a compatible Smart Drive…'); api.report('smart-drive').then(t => { if (alive.current) app.setStatus(t) }, () => { if (alive.current) app.setStatus('Couldn’t check Smart Drive support.') }).finally(() => { if (alive.current) setBusy(false) }) }} />
         <SettingRow title="Event recording support" disabled={busy} value="Check" onClick={() => void report('Event recording support', 'event-capability')} />
         <SettingRow title="Recording download test" disabled={busy} value="Check" onClick={() => void report('Recording download test', 'retrieval')} />
         {kit.toggle('Use this computer’s time zone for Activity times', 'historyLocalTime', false, 'Only turn on if times in Activity don’t match your camera app.')}

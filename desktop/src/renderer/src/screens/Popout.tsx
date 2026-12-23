@@ -19,9 +19,16 @@ export function Popout(): React.JSX.Element {
   const [label, setLabel] = useState('Connecting…')
   const [notice, setNotice] = useState('')
   const [epoch, setEpoch] = useState(0)
+  const [hidden, setHidden] = useState(() => document.hidden)
   const stage = useRef<HTMLDivElement>(null)
   const noticeTimer = useRef<number | null>(null)
   const zp = useZoomPan(stage, `${camera?.key ?? ''}:${hd}`)
+
+  useEffect(() => {
+    const onVis = (): void => setHidden(document.hidden)
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -66,26 +73,28 @@ export function Popout(): React.JSX.Element {
     void api.popoutSetHd(next).catch(() => {})
   }
 
-  useEffect(() => {
-    const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        if (fullscreen) void api.fullscreen(false).then(setFullscreen)
-        else window.close()
-        return
-      }
-      if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return }
-      if (e.ctrlKey || e.altKey || e.metaKey) return
-      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFullscreen(); return }
-      if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
-      if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
-      if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
-      if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
-      if ((e.key === 'm' || e.key === 'M') && audioSupported) { e.preventDefault(); setAudio(v => !v); return }
-      if ((e.key === 'h' || e.key === 'H') && canSwitchQuality) { e.preventDefault(); toggleHd(); return }
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  keyHandlerRef.current = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      if (fullscreen) void api.fullscreen(false).then(setFullscreen)
+      else window.close()
+      return
     }
+    if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return }
+    if (e.ctrlKey || e.altKey || e.metaKey) return
+    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFullscreen(); return }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zp.zoomIn(); return }
+    if (e.key === '-' || e.key === '_') { e.preventDefault(); zp.zoomOut(); return }
+    if (e.key === '0' && zp.zoom > 1) { e.preventDefault(); zp.reset(); return }
+    if (e.key === 's' || e.key === 'S') { e.preventDefault(); snapshot(); return }
+    if ((e.key === 'm' || e.key === 'M') && audioSupported) { e.preventDefault(); setAudio(v => !v); return }
+    if ((e.key === 'h' || e.key === 'H') && canSwitchQuality) { e.preventDefault(); toggleHd(); return }
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => keyHandlerRef.current(e)
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  })
+  }, [])
 
   if (!camera) return <div className="popout-app" />
   return (
@@ -93,11 +102,11 @@ export function Popout(): React.JSX.Element {
       <div className="stage" ref={stage} style={{ flex: 1 }} onWheel={zp.onWheel} onMouseDown={zp.onMouseDown}
         onDoubleClick={() => { if (!zp.consumeDrag()) toggleFullscreen() }}>
         <div className="zoom-layer" style={zp.style}>
-          <LiveVideo key={`${activeHd}:${audio && audioSupported}:${epoch}`} camera={camera} hd={activeHd} audio={audio && audioSupported} mode="single" transcode={transcode}
+          <LiveVideo key={`${activeHd}:${epoch}`} camera={camera} hd={activeHd} audio={audio && audioSupported} mode="single" transcode={transcode} paused={hidden}
             onLabel={text => setLabel(text)}
             onHdUnavailable={view => { setCamera(view); setHd(false); void api.popoutSetHd(false).catch(() => {}); setLabel("HD isn't available on this camera. Showing SD.") }} />
         </div>
-        {!label.startsWith('Live') && <div className="caption">{label}</div>}
+        {label && !label.startsWith('Live') && label !== 'Video connected' && <div className="caption">{label}</div>}
         {notice && <div className="toast" role="status">{notice}</div>}
         {zp.zoom > 1 && (
           <div className="zoom-badge glass" style={{ top: 44 }}>

@@ -1,11 +1,17 @@
 // Phase 4 PluginManager: discovers, installs (folder, .zip, or HTTPS release URL),
 // validates, runs (via isolated PluginHost processes), and uninstalls external camera plugins.
 import { createHash } from 'node:crypto'
+import { lookup as dnsLookupCallback } from 'node:dns'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
+import { request as httpsRequest } from 'node:https'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { Readable } from 'node:stream'
 import { inflateRawSync } from 'node:zlib'
 import { SafeError } from '../core/errors'
+import { Mutex } from '../core/mutex'
 import type { SourceVault } from '../vault'
 import { PluginHost, type PluginHostOptions } from './host'
 import { PLUGIN_ID_RE, RESERVED_PLUGIN_IDS, validateManifest, type PluginManifest } from './protocol'
@@ -98,6 +104,10 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
     if (words.slice(0, 5).every(w => w === 0) && words[5] === 0xffff) {
       return isPrivateIpv4(words[6] >> 8, words[6] & 0xff, words[7] >> 8)
     }
+    // NAT64 well-known prefix (64:ff9b::/96) and local-use prefix (64:ff9b:1::/48)
+    if (words[0] === 0x0064 && words[1] === 0xff9b && ((words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0) || words[2] === 0x0001)) {
+      return true
+    }
     // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
     if (words.slice(0, 6).every(w => w === 0) && (words[6] !== 0 || words[7] > 1)) {
       return isPrivateIpv4(words[6] >> 8, words[6] & 0xff, words[7] >> 8)
@@ -108,7 +118,7 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
   return false
 }
 
-/** Validates that a plugin download URL is a public `https://` URL. */
+/** Validates that a plugin download URL is a public `https://` URL (port 443, no embedded creds). */
 export function validatePublicHttpsUrl(rawUrl: string): URL {
   const trimmed = rawUrl.trim()
   let parsed: URL
@@ -120,14 +130,126 @@ export function validatePublicHttpsUrl(rawUrl: string): URL {
   if (parsed.protocol !== 'https:') {
     throw new SafeError('Plugin download URL must use https://.')
   }
+  if (parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
+    throw new SafeError('Plugin download URL must use standard HTTPS without credentials.')
+  }
   if (isPrivateOrLoopbackHost(parsed.hostname)) {
     throw new SafeError('Plugin download URL must be a public HTTPS host.')
   }
   return parsed
 }
 
+/** Resolves a hostname via DNS and verifies every returned IP is public (blocks DNS rebinding / split-horizon private IPs). */
+export async function validateResolvedPublicHost(rawHostname: string): Promise<void> {
+  const host = rawHostname.trim().replace(/^\[|\]$/g, '')
+  if (isPrivateOrLoopbackHost(host)) {
+    throw new SafeError('Target host must be a public HTTPS address.')
+  }
+  if (parseIpv4(host) || host.includes(':')) return
+  let records: Array<{ address: string }>
+  try {
+    records = await dnsLookup(host, { all: true, verbatim: true })
+  } catch {
+    throw new SafeError('Could not resolve download host.')
+  }
+  if (!records.length || records.some(r => isPrivateOrLoopbackHost(r.address))) {
+    throw new SafeError('Target host resolved to a private or local network address.')
+  }
+}
+
+const NATIVE_FETCH = globalThis.fetch
+
 /**
- * Fetches a public HTTPS URL with manual redirect validation so redirects can never reach
+ * DNS-pinning HTTPS request: validates every resolved IP inside the socket `lookup` hook
+ * and connects directly to that validated IP (zero DNS-rebinding TOCTOU window).
+ * Falls back to `globalThis.fetch` only when tests have explicitly replaced/spied on `globalThis.fetch`.
+ */
+export function pinnedHttpsFetch(
+  target: URL,
+  options: { headers?: Record<string, string>; signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<Response> {
+  if (target.protocol !== 'https:' || target.username || target.password || (target.port && target.port !== '443') || isPrivateOrLoopbackHost(target.hostname)) {
+    return Promise.reject(new SafeError('Target URL must be a public HTTPS host.'))
+  }
+  if (globalThis.fetch !== NATIVE_FETCH) {
+    const signals = [AbortSignal.timeout(options.timeoutMs ?? 30000), ...(options.signal ? [options.signal] : [])]
+    return globalThis.fetch(target.toString(), {
+      headers: options.headers,
+      redirect: 'manual',
+      signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+    })
+  }
+  return new Promise<Response>((resolveResponse, rejectResponse) => {
+    if (options.signal?.aborted) { rejectResponse(new SafeError('Request canceled.')); return }
+    let settled = false
+    const done = (fn: () => void): void => { if (settled) return; settled = true; fn() }
+
+    const pinnedLookup: NonNullable<import('node:https').RequestOptions['lookup']> = (hostname, opts, cb) => {
+      const normalizedOpts = typeof opts === 'number' ? { family: opts, all: true as const, verbatim: true } : { ...opts, all: true as const, verbatim: true }
+      dnsLookupCallback(hostname, normalizedOpts, (err, addresses) => {
+        if (err) { (cb as (e: NodeJS.ErrnoException | null) => void)(err); return }
+        if (!Array.isArray(addresses) || !addresses.length) {
+          (cb as (e: Error) => void)(new SafeError('Could not resolve target host.'))
+          return
+        }
+        for (const entry of addresses) {
+          if (isPrivateOrLoopbackHost(entry.address)) {
+            (cb as (e: Error) => void)(new SafeError('Target host resolved to a private or local network address.'))
+            return
+          }
+        }
+        if (typeof opts === 'object' && opts && opts.all) {
+          (cb as (e: null, a: typeof addresses) => void)(null, addresses)
+        } else {
+          (cb as (e: null, addr: string, family: number) => void)(null, addresses[0].address, addresses[0].family)
+        }
+      })
+    }
+
+    const req = httpsRequest({
+      hostname: target.hostname.replace(/^\[|\]$/g, ''),
+      servername: target.hostname.replace(/^\[|\]$/g, ''),
+      port: 443,
+      path: `${target.pathname}${target.search}`,
+      method: 'GET',
+      headers: options.headers,
+      lookup: pinnedLookup,
+      timeout: options.timeoutMs ?? 30000
+    }, res => {
+      const headers = new Headers()
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (Array.isArray(v)) for (const item of v) headers.append(k, item)
+        else if (typeof v === 'string') headers.set(k, v)
+      }
+      const status = res.statusCode ?? 502
+      const noBody = status === 204 || status === 304 || (status >= 300 && status < 400)
+      if (noBody) res.resume()
+      const webBody = noBody ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>)
+      done(() => {
+        if (options.signal) options.signal.removeEventListener('abort', onAbort)
+        resolveResponse(new Response(webBody, { status, headers }))
+      })
+    })
+
+    const onAbort = (): void => {
+      req.destroy()
+      done(() => rejectResponse(new SafeError('Request canceled.')))
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    req.on('timeout', () => {
+      req.destroy()
+      done(() => rejectResponse(new SafeError('Connection timed out.')))
+    })
+    req.on('error', err => {
+      if (options.signal) options.signal.removeEventListener('abort', onAbort)
+      done(() => rejectResponse(err))
+    })
+    req.end()
+  })
+}
+
+/**
+ * Fetches a public HTTPS URL with manual redirect + DNS-pinning IP validation so redirects can never reach
  * loopback, private, link-local, or cleartext HTTP hosts before validation runs.
  */
 export async function fetchPublicHttps(
@@ -140,12 +262,12 @@ export async function fetchPublicHttps(
   for (let hop = 0; hop <= maxRedirects; hop++) {
     let response: Response
     try {
-      response = await fetch(current.toString(), {
+      response = await pinnedHttpsFetch(current, {
         headers: { Accept: accept },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs)
+        timeoutMs
       })
-    } catch {
+    } catch (e) {
+      if (e instanceof SafeError && /private|local network|public HTTPS/i.test(e.message)) throw e
       throw new SafeError('Could not connect to download server. Check your internet connection and try again.')
     }
 
@@ -160,7 +282,7 @@ export async function fetchPublicHttps(
       } catch {
         throw new SafeError('Plugin download redirected to an insecure URL.')
       }
-      if (nextUrl.protocol !== 'https:') {
+      if (nextUrl.protocol !== 'https:' || nextUrl.username || nextUrl.password || (nextUrl.port && nextUrl.port !== '443')) {
         throw new SafeError('Plugin download redirected to an insecure URL.')
       }
       if (isPrivateOrLoopbackHost(nextUrl.hostname)) {
@@ -177,7 +299,7 @@ export async function fetchPublicHttps(
       await response.body?.cancel().catch(() => {})
       throw new SafeError('Plugin download redirected to an insecure URL.')
     }
-    if (finalUrl.protocol !== 'https:') {
+    if (finalUrl.protocol !== 'https:' || finalUrl.username || finalUrl.password || (finalUrl.port && finalUrl.port !== '443')) {
       await response.body?.cancel().catch(() => {})
       throw new SafeError('Plugin download redirected to an insecure URL.')
     }
@@ -337,6 +459,7 @@ export interface PluginManagerHooks {
 
 export class PluginManager {
   private readonly hosts = new Map<string, PluginHost>()
+  private readonly opsLock = new Mutex()
 
   constructor(
     readonly pluginsDir: string,
@@ -410,7 +533,11 @@ export class PluginManager {
   }
 
   /** Installs (or updates) a plugin from an unpacked local directory with atomic swap & rollback. */
-  async installFromFolder(folderPath: string): Promise<InstalledPluginInfo> {
+  installFromFolder(folderPath: string): Promise<InstalledPluginInfo> {
+    return this.opsLock.run(() => this.installFromFolderUnlocked(folderPath))
+  }
+
+  private async installFromFolderUnlocked(folderPath: string): Promise<InstalledPluginInfo> {
     if (!existsSync(folderPath) || !statSync(folderPath).isDirectory()) {
       throw new SafeError('Selected plugin folder does not exist.')
     }
@@ -505,7 +632,11 @@ export class PluginManager {
   }
 
   /** Installs (or updates) a plugin from a local `.avplugin` or `.zip` archive. */
-  async installFromZip(zipPath: string): Promise<InstalledPluginInfo> {
+  installFromZip(zipPath: string): Promise<InstalledPluginInfo> {
+    return this.opsLock.run(() => this.installFromZipUnlocked(zipPath))
+  }
+
+  private async installFromZipUnlocked(zipPath: string): Promise<InstalledPluginInfo> {
     if (!existsSync(zipPath) || !statSync(zipPath).isFile()) {
       throw new SafeError('Selected plugin file does not exist.')
     }
@@ -518,88 +649,102 @@ export class PluginManager {
     }
     const stage = mkdtempSync(join(tmpdir(), 'argusview-plugin-zip-'))
     try {
-      extractZipSafely(readFileSync(zipPath), stage)
-      return await this.installFromFolder(stage)
+      extractZipSafely(await readFile(zipPath), stage)
+      return await this.installFromFolderUnlocked(stage)
     } finally {
       removeDirWithRetry(stage)
     }
   }
 
   /** Downloads a plugin `.avplugin`/`.zip` from an HTTPS release URL (e.g. GitHub Releases) and installs it. */
-  async installFromUrl(rawUrl: string, expectedSha256?: string): Promise<InstalledPluginInfo> {
-    const parsed = validatePublicHttpsUrl(rawUrl)
-    const wantedHash = typeof expectedSha256 === 'string' && expectedSha256.trim() ? expectedSha256.trim().toLowerCase() : ''
-    if (wantedHash && !/^[a-f0-9]{64}$/.test(wantedHash)) {
-      throw new SafeError('Invalid plugin SHA-256 checksum.')
-    }
-
-    const stage = mkdtempSync(join(tmpdir(), 'argusview-plugin-url-'))
-    try {
-      const { response } = await fetchPublicHttps(parsed.toString(), 'application/zip, application/octet-stream', 30000)
-      if (!response.ok || !response.body) {
-        throw new SafeError(`Could not download plugin (HTTP ${response.status}).`)
+  installFromUrl(rawUrl: string, expectedSha256?: string): Promise<InstalledPluginInfo> {
+    return this.opsLock.run(async () => {
+      const parsed = validatePublicHttpsUrl(rawUrl)
+      const wantedHash = typeof expectedSha256 === 'string' && expectedSha256.trim() ? expectedSha256.trim().toLowerCase() : ''
+      if (wantedHash && !/^[a-f0-9]{64}$/.test(wantedHash)) {
+        throw new SafeError('Invalid plugin SHA-256 checksum.')
       }
-      const len = Number(response.headers.get('content-length') ?? '0')
-      if (len > MAX_ZIP_BYTES) throw new SafeError('Plugin download exceeds the 25 MB limit.')
 
-      const chunks: Uint8Array[] = []
-      let total = 0
-      const reader = response.body.getReader()
+      const stage = mkdtempSync(join(tmpdir(), 'argusview-plugin-url-'))
       try {
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          total += value.length
-          if (total > MAX_ZIP_BYTES) {
-            await reader.cancel()
-            throw new SafeError('Plugin download exceeds the 25 MB limit.')
+        const { response } = await fetchPublicHttps(parsed.toString(), 'application/zip, application/octet-stream', 30000)
+        if (!response.ok || !response.body) {
+          await response.body?.cancel().catch(() => {})
+          throw new SafeError(`Could not download plugin (HTTP ${response.status}).`)
+        }
+        const len = Number(response.headers.get('content-length') ?? '0')
+        if (len > MAX_ZIP_BYTES) {
+          await response.body.cancel().catch(() => {})
+          throw new SafeError('Plugin download exceeds the 25 MB limit.')
+        }
+
+        const chunks: Uint8Array[] = []
+        let total = 0
+        const reader = response.body.getReader()
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            total += value.length
+            if (total > MAX_ZIP_BYTES) {
+              await reader.cancel().catch(() => {})
+              throw new SafeError('Plugin download exceeds the 25 MB limit.')
+            }
+            chunks.push(value)
           }
-          chunks.push(value)
+        } catch (e) {
+          await reader.cancel().catch(() => {})
+          if (e instanceof SafeError) throw e
+          throw new SafeError('Plugin download was interrupted. Please try again.')
         }
-      } catch (e) {
-        if (e instanceof SafeError) throw e
-        throw new SafeError('Plugin download was interrupted. Please try again.')
-      }
-      const buf = Buffer.concat(chunks)
-      if (wantedHash) {
-        const actualHash = createHash('sha256').update(buf).digest('hex')
-        if (actualHash !== wantedHash) {
-          throw new SafeError('Plugin integrity check failed (SHA-256 mismatch). Refusing to install.')
+        const buf = Buffer.concat(chunks)
+        if (wantedHash) {
+          const actualHash = createHash('sha256').update(buf).digest('hex')
+          if (actualHash !== wantedHash) {
+            throw new SafeError('Plugin integrity check failed (SHA-256 mismatch). Refusing to install.')
+          }
         }
+        const zipFile = join(stage, 'plugin.zip')
+        await writeFile(zipFile, buf)
+        return await this.installFromZipUnlocked(zipFile)
+      } finally {
+        removeDirWithRetry(stage)
       }
-      const zipFile = join(stage, 'plugin.zip')
-      writeFileSync(zipFile, buf)
-      return await this.installFromZip(zipFile)
-    } finally {
-      removeDirWithRetry(stage)
-    }
+    })
   }
 
   /** Stops and removes an installed plugin package along with any saved sources belonging to it. */
-  async uninstall(pluginId: string): Promise<boolean> {
-    const clean = pluginId.trim().toLowerCase()
-    if (!PLUGIN_ID_RE.test(clean) || RESERVED_PLUGIN_IDS.has(clean)) return false
-    const dir = join(this.pluginsDir, clean)
-    if (!isContainedInside(this.pluginsDir, dir)) return false
+  uninstall(pluginId: string): Promise<boolean> {
+    return this.opsLock.run(async () => {
+      const clean = pluginId.trim().toLowerCase()
+      if (!PLUGIN_ID_RE.test(clean) || RESERVED_PLUGIN_IDS.has(clean)) return false
+      const dir = join(this.pluginsDir, clean)
+      if (!isContainedInside(this.pluginsDir, dir)) return false
 
-    const host = this.hosts.get(clean)
-    const hostDir = host?.pluginDir
-    if (host) {
-      await host.disposeAsync()
-      this.hosts.delete(clean)
-      this.hooks.onPluginUnloaded(clean)
-    }
-    const existed = !!host || existsSync(dir)
-    if (existed) {
-      for (const rec of this.sourceVault.byProvider(clean)) {
-        await this.sourceVault.remove(rec.instanceId)
+      const host = this.hosts.get(clean)
+      const hostDir = host?.pluginDir
+      if (host) {
+        await host.disposeAsync()
+        this.hosts.delete(clean)
+        this.hooks.onPluginUnloaded(clean)
       }
-      removeDirWithRetry(dir)
-      if (hostDir && resolve(hostDir) !== resolve(dir) && isContainedInside(this.pluginsDir, hostDir)) {
-        removeDirWithRetry(hostDir)
+      const existed = !!host || existsSync(dir)
+      if (existed) {
+        for (const rec of this.sourceVault.byProvider(clean)) {
+          await this.sourceVault.remove(rec.instanceId)
+        }
+        removeDirWithRetry(dir)
+        if (hostDir && resolve(hostDir) !== resolve(dir) && isContainedInside(this.pluginsDir, hostDir)) {
+          removeDirWithRetry(hostDir)
+        }
       }
-    }
-    return existed
+      return existed
+    })
+  }
+
+  /** Stops every running plugin worker (wiping in-RAM secrets on sign-out) without unregistering installed plugins. */
+  stopAllWorkers(): void {
+    for (const host of this.hosts.values()) host.dispose()
   }
 
   disposeAll(): void {

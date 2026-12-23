@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import type { CameraView } from '../../../shared/types'
 import { MsePlayer } from './mse'
@@ -65,20 +65,49 @@ function onNextFrame(element: HTMLVideoElement, callback: () => void): () => voi
  */
 export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
   const video = useRef<HTMLVideoElement>(null)
-  const still = useRef<HTMLImageElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const latest = useRef(props)
   latest.current = props
+  const [activeMedia, setActiveMedia] = useState<'video' | 'canvas'>('video')
+  const [stillSrc, setStillSrc] = useState<string | undefined>(() => stills.get(props.camera.key))
+  const [showStill, setShowStill] = useState<boolean>(() => stills.has(props.camera.key))
+  // Keep the open stream alive across mute/unmute toggles: only reconnect when enabling audio on a video-only stream.
+  const [audioStreamOn, setAudioStreamOn] = useState<boolean>(props.audio)
+  const activePlayerRef = useRef<MsePlayer | RawPlayer | WebRtcPlayer | null>(null)
+  const firstFrameShownRef = useRef(false)
 
   useEffect(() => {
-    if (props.paused) {
-      const cached = stills.get(props.camera.key)
-      if (still.current) {
-        if (cached) { still.current.src = cached; still.current.style.display = 'block' }
-        else still.current.style.display = 'none'
-      }
+    setAudioStreamOn(props.audio)
+  }, [props.camera.key, props.hd, props.mode, props.transcode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (props.audio && !audioStreamOn) {
+      setAudioStreamOn(true)
       return
     }
+    const el = video.current
+    if (el) {
+      el.muted = !props.audio
+      el.volume = props.audio ? 1 : 0
+    }
+    if (props.mode === 'single' && firstFrameShownRef.current) {
+      const p = activePlayerRef.current
+      if (p instanceof WebRtcPlayer) {
+        latest.current.onLabel('Live · WebRTC' + (props.audio ? (p.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
+      } else if (p instanceof MsePlayer) {
+        latest.current.onLabel('Live' + (props.audio ? (p.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
+      } else if (p instanceof RawPlayer) {
+        latest.current.onLabel(`Live · Compatibility playback${props.audio ? ' (no audio for this camera)' : ''}`, true)
+      }
+    }
+  }, [props.audio, props.mode, audioStreamOn])
+
+  useEffect(() => {
+    const cached = stills.get(props.camera.key)
+    setStillSrc(cached)
+    setShowStill(!!cached)
+    firstFrameShownRef.current = false
+    if (props.paused) return
     const element = video.current!
     const single = props.mode === 'single'
     const quality = props.hd ? 'HD' : 'SD'
@@ -92,27 +121,27 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     let cancelFrame: (() => void) | null = null
     const later = (fn: () => void, ms: number): void => { timers.push(window.setTimeout(fn, ms)) }
     const clearTimers = (): void => { timers.forEach(t => window.clearTimeout(t)); timers = [] }
-    const hideStill = (): void => { if (still.current) still.current.style.display = 'none' }
-    if (still.current) still.current.style.display = stills.has(props.camera.key) ? 'block' : 'none'
+    const hideStill = (): void => { if (!disposed) setShowStill(false) }
 
     const teardown = (): void => {
       clearTimers()
       cancelFrame?.(); cancelFrame = null
       // WebRtcPlayer.stop() closes the peer connection and its signaling session in main.
-      player?.stop(); player = null
-      if (streamId && !streamId.startsWith('webrtc:')) void api.closeStream(streamId)
+      player?.stop(); player = null; activePlayerRef.current = null; firstFrameShownRef.current = false
+      if (streamId && !streamId.startsWith('webrtc:')) void api.closeStream(streamId).catch(() => {})
       streamId = null
     }
     // Per-attempt record for diagnostics and safe reports (camera page: the whole sequence).
     const log: string[] = []
     const record = (line: string): void => {
+      if (disposed) return
       log.push(line)
-      if (single) void api.putDiagnostic('liveTiming', log.slice(-6).join('\n'))
+      if (single) void api.putDiagnostic('liveTiming', log.slice(-6).join('\n')).catch(() => {})
       else latest.current.onTiming?.(line)
     }
     // Records why a connection ended (sanitized FFmpeg error).
     const noteError = (id: string, attempt: number): void => {
-      void api.streamError(id).then(error => { if (error) record(`Attempt ${attempt + 1} (${quality}) ended: ${error}`) }, () => {})
+      void api.streamError(id).then(error => { if (!disposed && error) record(`Attempt ${attempt + 1} (${quality}) ended: ${error}`) }, () => {})
     }
 
     const reconnect = (attempt: number): void => {
@@ -146,7 +175,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
     const startDecoded = (url: string, id: string, attempt: number, attemptStarted: number): void => {
       const canvasEl = canvas.current!
       decodedTried = true
-      element.style.display = 'none'; canvasEl.style.display = 'block'
+      setActiveMedia('canvas')
       let frames = false, lastFrame = performance.now()
       // Smoothness over the first 3 s of pictures (same rule as the background HD check); a freeze
       // over 1 s decides at once.
@@ -173,8 +202,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
           if (frames) return
           frames = true
           mainShown = true
+          firstFrameShownRef.current = true
           hideStill()
-          if (single) latest.current.onLabel(`Live · Compatibility playback${props.audio ? ' (no audio for this camera)' : ''}`, true)
+          if (single) latest.current.onLabel(`Live · Compatibility playback${latest.current.audio ? ' (no audio for this camera)' : ''}`, true)
           else latest.current.onLabel('', false)
           const attemptMs = Math.round(lastFrame - attemptStarted)
           void api.streamTiming(id).then(s => s, () => '').then(source => {
@@ -183,6 +213,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         }
       })
       player = raw
+      activePlayerRef.current = raw
       raw.start()
       const monitor = (): void => {
         if (disposed || player !== raw) return
@@ -201,30 +232,32 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
 
     // WebRTC (WHEP / plugin signaling proxied through main): Chromium's native jitter buffer.
     const startWebRtc = (attempt: number, attemptStarted: number): void => {
-      element.style.display = ''
-      if (canvas.current) canvas.current.style.display = 'none'
+      setActiveMedia('video')
       let frames = false, previous = -1, lastFrame = performance.now()
       const fail = (reason: string): void => {
         if (disposed || player !== rtc) return
         record(`Attempt ${attempt + 1} (${quality}, WebRTC) ended: ${reason}`)
         reconnect(attempt)
       }
-      const rtc = new WebRtcPlayer(element, props.camera.key, props.hd, props.audio, {
+      const rtc = new WebRtcPlayer(element, props.camera.key, props.hd, audioStreamOn, {
         ready: () => { if (!frames && !disposed) latest.current.onLabel('Waiting for video…', true) },
+        onAudioTrack: () => { if (!disposed && player === rtc && frames && single && latest.current.audio) latest.current.onLabel('Live · WebRTC · Audio on', true) },
         failed: fail,
         ended: () => fail('connection closed')
       })
       player = rtc
-      element.muted = !props.audio
-      element.volume = props.audio ? 1 : 0
+      activePlayerRef.current = rtc
+      element.muted = !latest.current.audio
+      element.volume = latest.current.audio ? 1 : 0
       void rtc.start()
       cancelFrame = onNextFrame(element, () => {
         if (disposed || player !== rtc || frames) return
         frames = true
         lastFrame = performance.now()
         mainShown = true
+        firstFrameShownRef.current = true
         hideStill()
-        if (single) latest.current.onLabel('Live · WebRTC' + (props.audio ? (rtc.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
+        if (single) latest.current.onLabel('Live · WebRTC' + (latest.current.audio ? (rtc.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
         else latest.current.onLabel('', false)
         const attemptMs = Math.round(performance.now() - attemptStarted)
         latest.current.onFirstFrame?.({ hd: props.hd, attempt, confirmed: true, attemptMs, source: 'WebRTC' })
@@ -259,7 +292,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (!single) latest.current.onTiming?.(`Connecting · Attempt ${attempt + 1}`)
       let handle
       try {
-        handle = await api.openStream({ cameraKey: props.camera.key, hd, audio: props.audio, transcode, lowLatency: attempt === 0, deepProbe: attempt >= 2, purpose: props.mode })
+        handle = await api.openStream({ cameraKey: props.camera.key, hd, audio: audioStreamOn, transcode, lowLatency: attempt === 0, deepProbe: attempt >= 2, purpose: props.mode })
       } catch (e) {
         if (disposed) return
         const text = e instanceof Error ? e.message : ''
@@ -268,18 +301,17 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         reconnect(attempt)
         return
       }
-      if (disposed) { void api.closeStream(handle.id); return }
+      if (disposed) { void api.closeStream(handle.id).catch(() => {}); return }
       // The main process converts streams it remembers as not directly playable.
       if (handle.converted) transcode = true
       const id = handle.id
       streamId = id
-      const canvasEl = canvas.current!
       if (handle.transport === 'webrtc') { startWebRtc(attempt, attemptStarted); return }
       if (handle.decoded) { startDecoded(handle.url, id, attempt, attemptStarted); return }
-      element.style.display = ''; canvasEl.style.display = 'none'
+      setActiveMedia('video')
       let frames = false, output = false, outputAt = 0, previous = -1, lastFrame = performance.now()
       const liveLabel = (): void => {
-        if (single) latest.current.onLabel('Live' + (props.audio ? (mse.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
+        if (single) latest.current.onLabel('Live' + (latest.current.audio ? (mse.hasAudio() ? ' · Audio on' : ' · Audio requested') : ' · Muted'), true)
         else latest.current.onLabel('', false)
       }
       const firstFrame = (confirmed: boolean): void => {
@@ -288,6 +320,7 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         lastFrame = performance.now()
         const attemptMs = Math.round(lastFrame - attemptStarted)
         mainShown = true
+        firstFrameShownRef.current = true
         hideStill()
         liveLabel()
         void api.streamTiming(id).then(source => source, () => '').then(source => {
@@ -310,13 +343,14 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         // Converted video arrives in bursts; a tight live-latency limit would keep skipping ahead.
       }, transcode ? 3 : single ? 1.2 : 2)
       player = mse
-      element.muted = !props.audio
-      element.volume = props.audio ? 1 : 0
+      activePlayerRef.current = mse
+      element.muted = !latest.current.audio
+      element.volume = latest.current.audio ? 1 : 0
       mse.start()
       // The overlay clears on the first presented frame, not on the next poll.
       cancelFrame = onNextFrame(element, () => { if (!disposed && player === mse) firstFrame(true) })
-      if (props.audio && single) later(() => {
-        if (disposed || player !== mse || !frames) return
+      if (audioStreamOn && single) later(() => {
+        if (disposed || player !== mse || !frames || !latest.current.audio) return
         latest.current.onLabel(mse.hasAudio() ? 'Live · Audio on' : 'Live · No audio track reported by camera', true)
       }, 2500)
       // Stall detection: frames must keep advancing.
@@ -342,8 +376,9 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
         if (now - lastFrame > limit || undecodable) {
           if (!frames) {
             const state = mse.info()
-            void api.streamTiming(id).then(s => s, () => '').then(server =>
-              record(`Attempt ${attempt + 1} (${quality}${transcode ? ', converted' : ''}): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${state}${server ? ` · ${server}` : ''}`))
+            void api.streamTiming(id).then(s => s, () => '').then(server => {
+              if (!disposed) record(`Attempt ${attempt + 1} (${quality}${transcode ? ', converted' : ''}): no picture after ${Math.round((now - attemptStarted) / 1000)} s · ${state}${server ? ` · ${server}` : ''}`)
+            })
             // The stream arrives but this computer's player cannot show it (e.g. no keyframes):
             // decode it the way the TV does, for this camera stream only.
             if (output && !transcode) { switchToDecoding(attempt, 'Video arrives but the player shows no picture'); return }
@@ -365,14 +400,14 @@ export function LiveVideo(props: LiveVideoProps): React.JSX.Element {
       if (mainShown) rememberStill(props.camera.key, player instanceof RawPlayer && canvas.current ? canvas.current : element)
       teardown()
     }
-    // A new connection is made whenever the camera, quality, audio, transcode, or paused state changes.
+    // A new connection is made whenever the camera, quality, audio-track upgrade, transcode, or paused state changes.
+    // Muting/unmuting an already-audio-capable stream toggles video.muted directly with zero reconnect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.camera.key, props.hd, props.audio, props.mode, props.paused, props.transcode])
+  }, [props.camera.key, props.hd, audioStreamOn, props.mode, props.paused, props.transcode])
 
-  const picture = stills.get(props.camera.key)
   return <>
-    <video ref={video} className="live-video" autoPlay playsInline muted={!props.audio} disablePictureInPicture />
-    <canvas ref={canvas} className="live-video live-canvas" style={{ display: 'none' }} />
-    <img ref={still} className="live-video live-still" alt="" src={picture} style={{ display: picture ? 'block' : 'none' }} />
+    <video ref={video} className="live-video" autoPlay playsInline muted={!props.audio} disablePictureInPicture style={{ display: activeMedia === 'video' ? undefined : 'none' }} />
+    <canvas ref={canvas} className="live-video live-canvas" style={{ display: activeMedia === 'canvas' ? 'block' : 'none' }} />
+    <img className="live-video live-still" alt="" src={stillSrc} style={{ display: showStill && stillSrc ? 'block' : 'none' }} />
   </>
 }

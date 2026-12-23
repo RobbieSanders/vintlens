@@ -28,7 +28,8 @@ export const MAX_POLYGON_POINTS = 16
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
 const round3 = (x: number): number => Math.round(x * 1000) / 1000
 
-export function normalizeRect(rect: Partial<ZoneRect>): ZoneRect | null {
+export function normalizeRect(rect: Partial<ZoneRect> | null | undefined): ZoneRect | null {
+  if (!rect || typeof rect !== 'object') return null
   if (![rect.left, rect.top, rect.right, rect.bottom].every(v => typeof v === 'number' && Number.isFinite(v))) return null
   const left = clip(Math.min(rect.left!, rect.right!))
   const right = clip(Math.max(rect.left!, rect.right!))
@@ -77,6 +78,49 @@ function polygonArea(poly: ZonePolygon): number {
   return Math.abs(sum) / 2
 }
 
+/** True when all vertices lie within ~0.005 of a single line (flat/collapsed polygon). */
+function isCollinear(poly: ZonePolygon): boolean {
+  if (poly.length < 3) return true
+  let bestA = poly[0], bestB = poly[1], bestD2 = -1
+  for (let i = 0; i < poly.length; i++) {
+    for (let j = i + 1; j < poly.length; j++) {
+      const dx = poly[j].x - poly[i].x, dy = poly[j].y - poly[i].y
+      const d2 = dx * dx + dy * dy
+      if (d2 > bestD2) { bestD2 = d2; bestA = poly[i]; bestB = poly[j] }
+    }
+  }
+  if (bestD2 < 1e-6) return true
+  const len = Math.sqrt(bestD2)
+  const ux = (bestB.x - bestA.x) / len, uy = (bestB.y - bestA.y) / len
+  let maxDist = 0
+  for (const p of poly) {
+    const cross = Math.abs((p.x - bestA.x) * uy - (p.y - bestA.y) * ux)
+    if (cross > maxDist) maxDist = cross
+  }
+  return maxDist < 0.01
+}
+
+function segmentsCross(a: ZonePoint, b: ZonePoint, c: ZonePoint, d: ZonePoint): boolean {
+  const cross = (p: ZonePoint, q: ZonePoint, r: ZonePoint): number =>
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+  const d1 = cross(a, b, c), d2 = cross(a, b, d)
+  const d3 = cross(c, d, a), d4 = cross(c, d, b)
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+}
+
+function isSelfIntersecting(poly: ZonePolygon): boolean {
+  const n = poly.length
+  if (n < 4) return false
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n]
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue
+      if (segmentsCross(a, b, poly[j], poly[(j + 1) % n])) return true
+    }
+  }
+  return false
+}
+
 export function normalizePolygon(raw: unknown): ZonePolygon | null {
   if (!Array.isArray(raw)) return null
   const pts: ZonePolygon = []
@@ -94,7 +138,9 @@ export function normalizePolygon(raw: unknown): ZonePolygon | null {
     if (p.y < minY) minY = p.y
     if (p.y > maxY) maxY = p.y
   }
-  if (maxX - minX < 0.03 || maxY - minY < 0.03 || polygonArea(pts) < 0.0004) return null
+  if (maxX - minX < 0.03 || maxY - minY < 0.03) return null
+  // Signed shoelace area cancels to ~0 for symmetric self-intersecting bowtie polygons; allow them if non-collinear.
+  if (polygonArea(pts) < 0.0004 && (isCollinear(pts) || !isSelfIntersecting(pts))) return null
   return pts
 }
 
@@ -116,6 +162,11 @@ function polygonAsAxisRect(poly: ZonePolygon): ZoneRect | null {
     seen.add(`${onLeft ? 'L' : 'R'}${onTop ? 'T' : 'B'}`)
   }
   if (seen.size !== 4) return null
+  // Also require every edge to be horizontal or vertical (rejects diagonal/self-intersecting bowties).
+  for (let i = 0; i < 4; i++) {
+    const a = poly[i], b = poly[(i + 1) % 4]
+    if (Math.abs(a.x - b.x) > eps && Math.abs(a.y - b.y) > eps) return null
+  }
   return normalizeRect({ left: minX, top: minY, right: maxX, bottom: maxY })
 }
 
@@ -128,12 +179,23 @@ export function zoneShapes(zone: CameraZone): ZonePolygon[] {
   return [...zone.rects.map(rectToPolygon), ...(zone.polygons ?? [])].slice(0, MAX_ZONE_SHAPES)
 }
 
+function pointOnSegment(x: number, y: number, ax: number, ay: number, bx: number, by: number): boolean {
+  const eps = 1e-9
+  if (x < Math.min(ax, bx) - eps || x > Math.max(ax, bx) + eps || y < Math.min(ay, by) - eps || y > Math.max(ay, by) + eps) return false
+  const dx = bx - ax, dy = by - ay
+  const lenSq = dx * dx + dy * dy
+  if (lenSq <= eps) return Math.hypot(x - ax, y - ay) <= eps
+  const cross = Math.abs((x - ax) * dy - (y - ay) * dx)
+  return cross <= eps * Math.sqrt(lenSq)
+}
+
 export function pointInPolygon(x: number, y: number, poly: ZonePolygon): boolean {
   if (poly.length < 3) return false
   let inside = false
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const xi = poly[i].x, yi = poly[i].y
     const xj = poly[j].x, yj = poly[j].y
+    if (pointOnSegment(x, y, xi, yi, xj, yj)) return true
     const intersects = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)
     if (intersects) inside = !inside
   }
@@ -202,12 +264,22 @@ export function zoneFriendly(raw: string | null | undefined): string {
   return z.mode === 'include' ? `Watching ${n} ${n === 1 ? 'area' : 'areas'}` : `Ignoring ${n} ${n === 1 ? 'area' : 'areas'}`
 }
 
-/** True when a normalized bounding box is permitted by `zone` (evaluated at its anchor center). */
-export function boxAllowedByZone(box: { left: number; top: number; right: number; bottom: number }, zone: CameraZone): boolean {
+/**
+ * True when a normalized bounding box is permitted by `zone`.
+ * `anchor = 'center'` evaluates the box center; `anchor = 'ground'` evaluates the ground-plane feet
+ * point (bottom-center nudged 8% inward) so tall people/vehicles standing inside an active zone
+ * aren't missed when their upper torso extends above the zone's top edge.
+ */
+export function boxAllowedByZone(
+  box: { left: number; top: number; right: number; bottom: number },
+  zone: CameraZone,
+  anchor: 'center' | 'ground' = 'center'
+): boolean {
   if (zone.mode === 'full' || !zoneShapeCount(zone)) return true
-  const cx = (clip(box.left) + clip(box.right)) / 2
-  const cy = (clip(box.top) + clip(box.bottom)) / 2
-  const hitRect = zone.rects.some(r => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom)
+  const l = clip(box.left), r = clip(box.right), t = clip(box.top), b = clip(box.bottom)
+  const cx = (l + r) / 2
+  const cy = anchor === 'ground' ? Math.max(t, b - (b - t) * 0.08) : (t + b) / 2
+  const hitRect = zone.rects.some(rect => cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom)
   const hitPoly = !hitRect && (zone.polygons?.some(poly => pointInPolygon(cx, cy, poly)) ?? false)
   const hit = hitRect || hitPoly
   return zone.mode === 'include' ? hit : !hit

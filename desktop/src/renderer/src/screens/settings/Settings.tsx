@@ -38,7 +38,9 @@ export function Settings(): React.JSX.Element {
   const close = useCallback((): void => { app.setSettingsFocused(false); app.go({ name: 'grid' }) }, [app])
 
   useEffect(() => {
-    api.accessState().then(state => { if (state.settingsUntil <= Date.now()) app.go({ name: 'settingsPin', then: 'settings' }) }, () => {})
+    let alive = true
+    api.accessState().then(state => { if (alive && state.settingsUntil <= Date.now()) app.go({ name: 'settingsPin', then: 'settings' }) }, () => {})
+    return () => { alive = false }
   }, [app.prefs]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const key = (e: KeyboardEvent): void => { if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.backdrop')) close() }

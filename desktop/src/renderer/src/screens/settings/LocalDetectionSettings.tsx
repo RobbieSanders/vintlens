@@ -56,12 +56,21 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
 
   const selectedRef = useRef<string[]>([])
   const togglingRef = useRef<Promise<void>>(Promise.resolve())
+  const togglePendingCount = useRef(0)
+  const fetchSeqRef = useRef(0)
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const splitRef = useRef<HTMLDivElement>(null)
   const listCardRef = useRef<HTMLElement>(null)
   const detailCardRef = useRef<HTMLElement>(null)
   const selectedRowRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    api.localCameras().then(list => { selectedRef.current = list; setSelectedKeys(list) }, () => {})
+    if (togglePendingCount.current > 0) return
+    const seq = ++fetchSeqRef.current
+    api.localCameras().then(list => {
+      if (seq !== fetchSeqRef.current || togglePendingCount.current > 0) return
+      selectedRef.current = list
+      setSelectedKeys(list)
+    }, () => {})
   }, [app.prefs, app.allCameras])
   useEffect(() => { api.localEventsDir().then(setArchiveDir, () => {}) }, [])
   useEffect(() => { api.aiHardware().then(setHardware, () => {}) }, [])
@@ -147,27 +156,35 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
   const zoneFor = (key: string): string => str(a, 'aiZone:' + key, '') || str(a, 'aiZone', 'Full frame')
 
   const toggleCamera = (key: string): void => {
+    togglePendingCount.current++
+    fetchSeqRef.current++
     togglingRef.current = togglingRef.current.then(async () => {
-      const current = selectedRef.current
-      const activeSet = new Set(ordered.map(c => c.key))
-      const validCurrent = current.filter(k => activeSet.has(k))
-      const turningOn = !validCurrent.includes(key)
-      if (turningOn && validCurrent.length >= 6) {
-        app.setStatus('Smart detection can watch up to 6 cameras at once. Turn one off first.')
-        return
-      }
-      const next = turningOn ? [...validCurrent, key] : validCurrent.filter(k => k !== key)
-      selectedRef.current = next
-      setSelectedKeys(next)
-      if (turningOn) selectCamera(key)
       try {
+        const current = selectedRef.current
+        const activeSet = new Set(ordered.map(c => c.key))
+        const validCurrent = current.filter(k => activeSet.has(k))
+        const turningOn = !validCurrent.includes(key)
+        if (turningOn && validCurrent.length >= 6) {
+          app.setStatus('Smart detection can watch up to 6 cameras at once. Turn one off first.')
+          return
+        }
+        const next = turningOn ? [...validCurrent, key] : validCurrent.filter(k => k !== key)
+        selectedRef.current = next
+        setSelectedKeys(next)
+        if (turningOn) selectCamera(key)
         const p = await api.setLocalCameras(next)
         app.setPrefs(p)
-        const synced = await api.localCameras()
-        selectedRef.current = synced
-        setSelectedKeys(synced)
+        if (togglePendingCount.current <= 1) {
+          const synced = await api.localCameras()
+          if (togglePendingCount.current <= 1) {
+            selectedRef.current = synced
+            setSelectedKeys(synced)
+          }
+        }
       } catch (e) {
         app.setStatus(message(e))
+      } finally {
+        togglePendingCount.current = Math.max(0, togglePendingCount.current - 1)
       }
     })
   }
@@ -331,7 +348,7 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
             const badge = statusBadge(cam.key)
             const snoozed = num(a, 'snoozeCam:' + cam.key, 0) > Date.now()
             return (
-              <div key={cam.key} ref={selected ? selectedRowRef : undefined}
+              <div key={cam.key} ref={el => { if (el) rowRefs.current.set(cam.key, el); else rowRefs.current.delete(cam.key); if (selected) selectedRowRef.current = el }}
                 className={`manage-row clickable sd-cam-row${active ? '' : ' muted-row'}${selected ? ' selected-row' : ''}`}
                 role="button" tabIndex={0} aria-pressed={selected}
                 title={selected ? `Currently editing ${cam.name}` : `Edit ${cam.name} settings`}
@@ -339,8 +356,17 @@ export function LocalDetectionSettings({ kit }: { kit: Kit }): React.JSX.Element
                 onKeyDown={e => {
                   if (e.target !== e.currentTarget) return
                   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectCamera(cam.key) }
-                  else if (e.key === 'ArrowDown' && idx < ordered.length - 1) { e.preventDefault(); selectCamera(ordered[idx + 1].key) }
-                  else if (e.key === 'ArrowUp' && idx > 0) { e.preventDefault(); selectCamera(ordered[idx - 1].key) }
+                  else if (e.key === 'ArrowDown' && idx < ordered.length - 1) {
+                    e.preventDefault()
+                    const nextKey = ordered[idx + 1].key
+                    selectCamera(nextKey)
+                    rowRefs.current.get(nextKey)?.focus()
+                  } else if (e.key === 'ArrowUp' && idx > 0) {
+                    e.preventDefault()
+                    const prevKey = ordered[idx - 1].key
+                    selectCamera(prevKey)
+                    rowRefs.current.get(prevKey)?.focus()
+                  }
                 }}>
                 <span className={`cam-dot${active ? ' on' : ''}`} aria-hidden="true" />
                 <div className="manage-info">

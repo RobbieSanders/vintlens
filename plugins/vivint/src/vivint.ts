@@ -7,7 +7,7 @@ import * as EventClip from './eventClip'
 import * as EventTimestamp from './eventTimestamp'
 import * as HistoryClipApi from './historyClipApi'
 import { isObject, objectAt, optArray, optBoolean, optInt, optNumber, optObject, optString, parseObject, type Json } from './json'
-import { RecordingFields, formatMap } from './recordingFields'
+import { formatMap } from './recordingFields'
 import * as SecurityPolicy from './securityPolicy'
 import * as AlertLogic from './alertLogic'
 
@@ -78,7 +78,6 @@ export class EventStats {
   readonly formats = new Map<string, number>()
   assumedZone = 'UTC'
   knownTypesBeforeTime = 0; tooOld = 0; future = 0
-  readonly recordingFields = new RecordingFields()
   lastUnknownTime = 0; lastUnknownCategory = ''
   readonly recognizedTypes = new Map<string, number>()
   readonly unknownCategories = new Map<string, number>()
@@ -197,11 +196,11 @@ function streams(camera: Json, credentials: Json): Stream[] {
     if (!list) continue
     const label = key === 'cius' ? 'SD' : 'HD'
     for (const item of list) {
-      if (typeof item !== 'string') continue
+      if (typeof item !== 'string' || /[\x00-\x1f\x7f\s]/.test(item)) continue
       try {
         const raw = new URL(item)
         if (raw.protocol.toLowerCase() !== 'rtsp:' || !privateIpv4(raw.hostname) || raw.username || raw.password || raw.hash || item.includes('#')) continue
-        const address = item
+        const address = raw.toString()
         const suffix = address.lastIndexOf(',audio=opus')
         if (suffix >= 0 && suffix + ',audio=opus'.length === address.length) {
           const clean = address.substring(0, suffix)
@@ -337,7 +336,8 @@ export class VivintClient {
   private takeTokens(response: Json, previousRefresh: string | null): void {
     this.token = optString(response, 'access_token', '')
     if (!this.token) throw new SafeError('Authentication response did not contain an access token.')
-    this.refreshToken = optString(response, 'refresh_token', previousRefresh ?? '')
+    const returnedRefresh = optString(response, 'refresh_token', '').trim()
+    this.refreshToken = returnedRefresh || previousRefresh || ''
     const now = Date.now()
     const lifetime = optNumber(response, 'expires_in', 0)
     this.accessExpiry = now + Math.max(60, Math.min(lifetime > 0 ? lifetime : 300, 86400)) * 1000
@@ -502,11 +502,17 @@ export class VivintClient {
         }
       }
       let history: unknown[] | null
+      const isAuthOrRate = (e: unknown): boolean =>
+        AlertLogic.rateLimited(e) || /\bHTTP 401\b/.test(e instanceof Error ? e.message : String(e ?? ''))
       try {
         history = optArray(await this.get(`${API}/${panelId}/1/history?lim=100`, true), 'his')
           ?? optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his')
-      } catch {
-        try { history = optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his') } catch { result.historyAvailable = false; result.stats.historyFailures++; continue }
+      } catch (e) {
+        if (isAuthOrRate(e)) throw e
+        try { history = optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his') } catch (e2) {
+          if (isAuthOrRate(e2)) throw e2
+          result.historyAvailable = false; result.stats.historyFailures++; continue
+        }
       }
       if (!history) { result.historyAvailable = false; result.stats.historyFailures++; continue }
       result.stats.historyResponses++
@@ -527,7 +533,6 @@ export class VivintClient {
         }
         result.stats.recognize(eventKind, time)
         const system = eventKind.startsWith('System ')
-        if (!system) result.stats.recordingFields.inspect(event, eventKind)
         let camera = eventDevice(event), device = optString(event, 'did', '')
         if (!system) {
           const context = optObject(event, 'pnlctx')
@@ -695,7 +700,7 @@ export class VivintClient {
       }
       let list: unknown[] | null
       try { list = optArray(await this.get(`${API}/${panelId}/1/history?lim=30`, true), 'his') } catch (e) {
-        if (AlertLogic.rateLimited(e)) throw e
+        if (AlertLogic.rateLimited(e) || /\bHTTP 401\b/.test(e instanceof Error ? e.message : String(e ?? ''))) throw e
         batch.stats.historyFailures++; continue
       }
       if (!list) { batch.stats.historyFailures++; continue }
@@ -710,7 +715,6 @@ export class VivintClient {
         if (time <= 0) { batch.stats.invalidTime++; continue }
         if (eventKind === null) { batch.stats.unrecognized(event, time); continue }
         batch.stats.recognize(eventKind, time)
-        batch.stats.recordingFields.inspect(event, eventKind)
         const pnlctx = optObject(event, 'pnlctx')
         const rawDid = optString(event, 'did', '') || (pnlctx ? optString(pnlctx, 'did', '') : '')
         const matchedById = rawDid ? byId.get(rawDid) : undefined

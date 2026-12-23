@@ -17,3 +17,4 @@ desktop/resources/*.ico
 desktop/*.tsbuildinfo
 plugins/*/node_modules/
 plugins/*/dist/
+plugins/*/release/

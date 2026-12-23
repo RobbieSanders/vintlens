@@ -74,6 +74,7 @@ export class SourceManager {
   private readonly inventoryLock = new Mutex()
   private inventory: { session: string; version: string; until: number; cameras: Camera[] } | null = null
   private pendingPlugin: PendingPluginAuth | null = null
+  private authGen = 0
 
   constructor(
     private readonly vault: SessionVault,
@@ -198,12 +199,22 @@ export class SourceManager {
     return this.vault.sources.list().some(s => s.enabled)
   }
 
-  /** Active enabled sources whose provider supports cloud history/alert polling. */
+  /** Active enabled sources whose provider supports cloud history/overview lookups. */
   activeHistorySources(): SourceRecord[] {
     return this.vault.sources.list().filter(r => {
       if (!r.enabled || this.isRecordExpired(r)) return false
       const p = this.providers.get(r.providerId)
       if (!p?.fetchOverview) return false
+      return !(p instanceof PluginHost) || p.hasCapability('history')
+    })
+  }
+
+  /** Active enabled sources whose provider supports alert polling (matches pollAllAlerts). */
+  activePollSources(): SourceRecord[] {
+    return this.vault.sources.list().filter(r => {
+      if (!r.enabled || this.isRecordExpired(r)) return false
+      const p = this.providers.get(r.providerId)
+      if (!p?.pollAlerts) return false
       return !(p instanceof PluginHost) || p.hasCapability('history')
     })
   }
@@ -457,6 +468,7 @@ export class SourceManager {
   // ---- Generic declarative plugin connect / 2FA verify / per-source renew ----
 
   cancelAuth(): void {
+    this.authGen++
     const pending = this.pendingPlugin
     this.pendingPlugin = null
     if (pending) {
@@ -537,10 +549,15 @@ export class SourceManager {
     const provider = this.providers.get(pluginId)
     if (!provider) throw new SafeError(`Plugin "${pluginId}" is not installed.`)
     this.cancelAuth()
+    const gen = this.authGen
     const instanceId = `${pluginId}-${randomBytes(6).toString('hex')}`
     const cleanLabel = (label?.trim() || config.label?.trim() || provider.name).slice(0, 64)
     const secretsBag: Record<string, string> = {}
     const res = await provider.connect(instanceId, config, this.stagingSecretStore(secretsBag))
+    if (gen !== this.authGen) {
+      void provider.disconnect(instanceId).catch(() => {})
+      throw new SafeError('Sign-in was canceled.')
+    }
     if (res.status === 'error') throw new SafeError(res.message || `Could not connect ${provider.name}.`)
     if (res.status === 'mfa_required') {
       this.pendingPlugin = { mode: 'add', pluginId, instanceId, label: cleanLabel, secrets: secretsBag }
@@ -554,7 +571,12 @@ export class SourceManager {
     if (!pending || pending.mode !== 'add' || pending.pluginId !== pluginId) throw new SafeError('Start plugin sign-in again.')
     const provider = this.providers.get(pluginId)
     if (!provider || !provider.verify) throw new SafeError('This plugin does not support two-step verification.')
+    const gen = this.authGen
     const res = await provider.verify(pending.instanceId, code.trim(), this.stagingSecretStore(pending.secrets))
+    if (gen !== this.authGen) {
+      void provider.disconnect(pending.instanceId).catch(() => {})
+      throw new SafeError('Sign-in was canceled.')
+    }
     if (res.status === 'error') {
       const msg = res.message || 'Verification failed.'
       if (this.isFatalVerifyError(msg)) this.pendingPlugin = null
@@ -572,8 +594,12 @@ export class SourceManager {
     const provider = this.providers.get(existing.providerId)
     if (!provider) throw new SafeError(`Plugin "${existing.providerId}" is not installed. Re-install it in Settings → Camera sources.`)
     this.cancelAuth()
+    const gen = this.authGen
     const secretsBag: Record<string, string> = {}
     const res = await provider.connect(instanceId, config, this.stagingSecretStore(secretsBag))
+    if (gen !== this.authGen) {
+      throw new SafeError('Sign-in was canceled.')
+    }
     if (res.status === 'error') throw new SafeError(res.message || `Could not renew ${existing.label}.`)
     if (res.status === 'mfa_required') {
       this.pendingPlugin = { mode: 'renew', pluginId: existing.providerId, instanceId, label: existing.label, secrets: secretsBag }
@@ -587,7 +613,11 @@ export class SourceManager {
     if (!pending || pending.mode !== 'renew' || pending.instanceId !== instanceId) throw new SafeError('Start source renewal again.')
     const provider = this.providers.get(pending.pluginId)
     if (!provider || !provider.verify) throw new SafeError('This plugin does not support two-step verification.')
+    const gen = this.authGen
     const res = await provider.verify(instanceId, code.trim(), this.stagingSecretStore(pending.secrets))
+    if (gen !== this.authGen) {
+      throw new SafeError('Sign-in was canceled.')
+    }
     if (res.status === 'error') {
       const msg = res.message || 'Verification failed.'
       if (this.isFatalVerifyError(msg)) this.pendingPlugin = null
@@ -601,6 +631,14 @@ export class SourceManager {
 
   // ---- Built-in Manual RTSP / Stream URL provider ----
 
+  private sameUrlHost(a: string, b: string): boolean {
+    try {
+      const ua = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(a.trim()) ? a.trim() : `http://${a.trim()}`)
+      const ub = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(b.trim()) ? b.trim() : `http://${b.trim()}`)
+      return ua.hostname.toLowerCase() === ub.hostname.toLowerCase()
+    } catch { return false }
+  }
+
   testRtspStream(
     input: RtspCameraInput,
     existing?: { instanceId: string; cameraKey: string; clearPassword?: boolean }
@@ -613,7 +651,18 @@ export class SourceManager {
       }
       const camId = parsed ? parsed.cameraId : existing.cameraKey
       const savedPass = rec.secrets[`cam:${camId}:pass`]
-      if (savedPass) return this.rtsp.testConnection({ ...input, password: savedPass })
+      if (savedPass) {
+        // Only inject the saved password if the URL host still matches the saved camera host (prevents exfiltration to another host).
+        let savedUrl = ''
+        try {
+          const cfg = rec.providerId === 'rtsp' ? this.rtsp.getCameraConfig(existing.instanceId, camId)
+            : rec.providerId === 'onvif' ? this.onvif.getCameraConfig(existing.instanceId, camId) : null
+          savedUrl = cfg?.hdUrl ?? ''
+        } catch { /* ignore */ }
+        if (savedUrl && this.sameUrlHost(input.hdUrl, savedUrl) && (!input.sdUrl?.trim() || this.sameUrlHost(input.sdUrl, savedUrl))) {
+          return this.rtsp.testConnection({ ...input, password: savedPass })
+        }
+      }
     }
     return this.rtsp.testConnection(input)
   }
@@ -710,10 +759,12 @@ export class SourceManager {
     if (existing) {
       const rec = this.vault.sources.get(existing.instanceId)
       if (!rec || rec.providerId !== 'bridge') throw new SafeError('Stream bridge not found.')
+      const savedBase = rec.metadata.baseUrl ?? ''
+      const sameHost = savedBase !== '' && this.sameUrlHost(baseUrl, savedBase)
       const merged = {
         ...credentials,
-        password: existing.clearPassword ? '' : (credentials.password || rec.secrets.password || ''),
-        token: credentials.token?.trim() || rec.secrets.token || ''
+        password: existing.clearPassword ? '' : (credentials.password || (sameHost ? rec.secrets.password : '') || ''),
+        token: credentials.token?.trim() || (sameHost ? rec.secrets.token : '') || ''
       }
       return inspectBridge(kind, baseUrl, merged)
     }
