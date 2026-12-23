@@ -506,41 +506,53 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .meter > div { height: 100%; background: var(--accent); }
 canvas.sample { width: 100%; max-height: 260px; object-fit: contain; background: #000; border-radius: 8px; }
 .zone-modes { display: flex; gap: 6px; flex-wrap: wrap; }
-.zone-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #091018; border: 1px solid #354c63; border-radius: 10px; overflow: hidden; user-select: none; }
+.zone-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; flex: none; background: #091018; border: 1px solid #354c63; border-radius: 10px; overflow: hidden; overflow: clip; contain: layout paint; user-select: none; }
 .zone-stage.drawable { cursor: crosshair; }
-.zone-stage.pan-ready, .zone-stage.pan-ready .zone-box.editable, .zone-stage.pan-ready .zone-handle { cursor: grab; }
+.zone-stage.pan-ready, .zone-stage.pan-ready .zone-poly, .zone-stage.pan-ready .zone-vertex, .zone-stage.pan-ready .zone-midpoint { cursor: grab; }
 .zone-stage.panning, .zone-stage.panning * { cursor: grabbing !important; }
-.zone-canvas-wrap { position: relative; width: 100%; height: 100%; transform-origin: center center; will-change: transform; }
+.zone-canvas-wrap { position: absolute; inset: 0; transform-origin: center center; will-change: transform; }
 .zone-stage canvas { width: 100%; height: 100%; display: block; object-fit: contain; pointer-events: none; }
-.zone-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
-.zone-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(9, 16, 24, 0.7); border: 1px solid var(--panel-edge); margin-left: auto; }
-.zone-zoom-btn, .zone-zoom-reset { height: 26px; border: none; border-radius: 999px; background: transparent; color: var(--white); font: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background .15s ease, color .15s ease; }
+.zone-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; flex: none; }
+.zone-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(9, 16, 24, 0.7); border: 1px solid var(--panel-edge); margin-left: auto; flex: none; }
+.zone-zoom-btn, .zone-zoom-reset { height: 26px; border: none; border-radius: 999px; background: transparent; color: var(--white); font: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background .15s ease, color .15s ease, opacity .15s ease; }
 .zone-zoom-btn { width: 26px; font-size: 16px; font-weight: 600; line-height: 1; }
-.zone-zoom-reset { padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--accent); }
-.zone-zoom-btn:hover:not(:disabled), .zone-zoom-reset:hover { background: rgba(163, 221, 255, 0.14); }
+.zone-zoom-reset { padding: 0 9px; font-size: 12px; font-weight: 600; color: var(--accent); }
+.zone-zoom-btn:hover:not(:disabled), .zone-zoom-reset:hover:not(:disabled) { background: rgba(163, 221, 255, 0.14); }
 .zone-zoom-btn:focus-visible, .zone-zoom-reset:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.zone-zoom-btn:disabled { opacity: .35; cursor: default; }
-.zone-zoom-level { min-width: 42px; text-align: center; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); }
+.zone-zoom-btn:disabled, .zone-zoom-reset:disabled { opacity: .35; cursor: default; color: var(--muted); }
+.zone-zoom-level { min-width: 40px; text-align: center; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); }
 .zone-zoom-level.on { color: var(--accent-strong); }
-.zone-zoom-hint { align-self: flex-start; font-size: 12px; color: var(--accent); padding: 3px 10px; border-radius: 999px; background: rgba(163, 221, 255, 0.08); border: 1px solid rgba(163, 221, 255, 0.22); }
+.zone-zoom-hint { position: absolute; left: 10px; bottom: 10px; z-index: 2; pointer-events: none; white-space: nowrap; font-size: 11.5px; color: var(--accent-strong); padding: 4px 10px; border-radius: 999px; background: rgba(8, 14, 22, 0.82); border: 1px solid rgba(163, 221, 255, 0.25); backdrop-filter: blur(6px); opacity: 0; transition: opacity .15s ease; }
+.zone-zoom-hint.on { opacity: 1; }
 .zone-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-right: auto; }
-.zone-canvas-wrap .zone-box.include { border-width: calc(2px / var(--zone-zoom, 1)); }
-.zone-canvas-wrap .zone-box.exclude { border-width: calc(2px / var(--zone-zoom, 1)); }
-.zone-canvas-wrap .zone-box { border-radius: calc(4px / var(--zone-zoom, 1)); }
-.zone-canvas-wrap .zone-handle { transform: scale(calc(1 / var(--zone-zoom, 1))); }
-.zone-canvas-wrap .zone-del { transform: scale(calc(1 / var(--zone-zoom, 1))); transform-origin: top right; top: calc(3px / var(--zone-zoom, 1)); right: calc(3px / var(--zone-zoom, 1)); }
-.zone-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8, 14, 22, 0.55); }
-.zone-box { position: absolute; box-sizing: border-box; border-radius: 4px; pointer-events: none; }
-.zone-box.editable { pointer-events: auto; cursor: move; }
-.zone-box.include { background: rgba(110, 231, 135, 0.18); border: 2px solid #6ee787; }
-.zone-box.exclude { background: rgba(255, 92, 92, 0.28); border: 2px dashed #ff7b7b; }
-.zone-handle { position: absolute; width: 10px; height: 10px; border-radius: 2px; background: #fff; border: 1.5px solid #0a121b; pointer-events: auto; }
-.zone-handle.nw { top: -5px; left: -5px; cursor: nwse-resize; }
-.zone-handle.ne { top: -5px; right: -5px; cursor: nesw-resize; }
-.zone-handle.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
-.zone-handle.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
-.zone-del { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(10, 18, 27, 0.85); color: #fff; font-weight: 700; line-height: 1; cursor: pointer; pointer-events: auto; display: flex; align-items: center; justify-content: center; }
-.zone-del:hover { background: #c93b3b; }
+.zone-loading { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; background: rgba(8, 14, 22, 0.55); }
+/* Polygon mask layer: stretched to the picture; strokes stay a crisp 2px on screen at every zoom level. */
+.zone-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; pointer-events: none; }
+.zone-dim { fill: rgba(4, 8, 14, 0.55); pointer-events: none; }
+.zone-poly { stroke-width: calc(2px / var(--zone-zoom, 1)); stroke-linejoin: round; pointer-events: none; transition: fill .12s ease, stroke .12s ease; }
+.zone-poly.editable { pointer-events: visiblePainted; cursor: move; }
+.zone-poly.include { fill: rgba(110, 231, 135, 0.12); stroke: rgba(110, 231, 135, 0.8); }
+.zone-poly.exclude { fill: rgba(255, 92, 92, 0.2); stroke: rgba(255, 123, 123, 0.8); stroke-dasharray: calc(7px / var(--zone-zoom, 1)) calc(5px / var(--zone-zoom, 1)); }
+.zone-poly.include.active, .zone-poly.include.draft { fill: rgba(110, 231, 135, 0.2); stroke: #6ee787; }
+.zone-poly.exclude.active, .zone-poly.exclude.draft { fill: rgba(255, 92, 92, 0.3); stroke: #ff7b7b; }
+.zone-poly.editable:hover { filter: brightness(1.12); }
+/* HTML handles positioned in picture space, counter-scaled so they keep a constant on-screen size. */
+.zone-vertex, .zone-midpoint, .zone-del { position: absolute; box-sizing: border-box; pointer-events: auto; transform: translate(-50%, -50%) scale(calc(1 / var(--zone-zoom, 1))); transform-origin: center center; }
+.zone-vertex { z-index: 2; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2.5px solid #6ee787; box-shadow: 0 0 0 1px rgba(5, 10, 16, 0.75), 0 1px 4px rgba(0, 0, 0, 0.5); cursor: grab; transition: box-shadow .12s ease, width .12s ease, height .12s ease, opacity .12s ease; }
+.zone-vertex.exclude { border-color: #ff7b7b; }
+.zone-vertex.dim { opacity: .7; }
+.zone-vertex::before, .zone-midpoint::before { content: ''; position: absolute; inset: -7px; border-radius: 50%; }
+.zone-vertex:hover, .zone-vertex.dragging { width: 15px; height: 15px; opacity: 1; box-shadow: 0 0 0 1px rgba(5, 10, 16, 0.75), 0 0 0 5px rgba(110, 231, 135, 0.3), 0 1px 4px rgba(0, 0, 0, 0.5); }
+.zone-vertex.exclude:hover, .zone-vertex.exclude.dragging { box-shadow: 0 0 0 1px rgba(5, 10, 16, 0.75), 0 0 0 5px rgba(255, 123, 123, 0.3), 0 1px 4px rgba(0, 0, 0, 0.5); }
+.zone-vertex.dragging, .zone-stage .zone-vertex:active { cursor: grabbing; }
+.zone-midpoint { z-index: 1; width: 13px; height: 13px; border-radius: 50%; background: rgba(8, 14, 22, 0.7); border: 1px solid rgba(255, 255, 255, 0.55); color: #fff; font-size: 11px; font-weight: 700; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: copy; opacity: .5; transition: opacity .12s ease, background .12s ease, border-color .12s ease; }
+.zone-midpoint.dim { opacity: .28; }
+.zone-midpoint:hover { opacity: 1; background: rgba(8, 14, 22, 0.92); border-color: #fff; }
+.zone-midpoint.include:hover { border-color: #6ee787; color: #b9f5c6; }
+.zone-midpoint.exclude:hover { border-color: #ff7b7b; color: #ffd0c9; }
+.zone-del { z-index: 3; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(10, 18, 27, 0.88); color: #fff; font: inherit; font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45); transform: translate(-50%, -50%) scale(calc(1 / var(--zone-zoom, 1))) translate(var(--dx, 0px), var(--dy, 0px)); transition: background .12s ease, border-color .12s ease; }
+.zone-del:hover { background: #c93b3b; border-color: #ffb4a8; }
+.zone-del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Popup */
 html:has(body.popup-body), body.popup-body, body.popup-body #root { height: auto; }

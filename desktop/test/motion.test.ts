@@ -462,4 +462,32 @@ describe('custom camera detection zones', () => {
     expect(kept.added).toBe(false)
     expect(kept.serialized).toBe(includeRaw)
   })
+
+  it('supports fine-tuned polygon masks (angled driveway trapezoids & concave cutouts)', () => {
+    // Angled driveway trapezoid: narrow at top (street), wide at bottom (garage).
+    const driveway = [
+      { x: 0.35, y: 0.25 },
+      { x: 0.65, y: 0.25 },
+      { x: 0.92, y: 0.95 },
+      { x: 0.08, y: 0.95 }
+    ]
+    const raw = serializeZone({ mode: 'include', rects: [], polygons: [driveway] })
+    expect(zoneSummary(raw)).toBe('1 active zone')
+    const parsed = parseZone(raw)
+    expect(parsed.polygons?.length).toBe(1)
+    expect(parsed.rects.length).toBe(0)
+    // Center of driveway is allowed; top-left yard outside the angled edge is rejected.
+    expect(boxAllowedByZone({ left: 0.45, top: 0.5, right: 0.55, bottom: 0.7 }, parsed)).toBe(true)
+    expect(boxAllowedByZone({ left: 0.1, top: 0.25, right: 0.2, bottom: 0.4 }, parsed)).toBe(false)
+    // Axis-aligned 4-point polygon round-trips cleanly as a compact rect.
+    const boxPoly = [
+      { x: 0.1, y: 0.2 },
+      { x: 0.5, y: 0.2 },
+      { x: 0.5, y: 0.6 },
+      { x: 0.1, y: 0.6 }
+    ]
+    const compact = parseZone(serializeZone({ mode: 'exclude', rects: [], polygons: [boxPoly] }))
+    expect(compact.rects.length).toBe(1)
+    expect(compact.polygons).toBeUndefined()
+  })
 })

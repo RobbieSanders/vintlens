@@ -1,5 +1,5 @@
 import type { DetectionBox } from '../../../shared/types'
-import type { CameraZone } from '../../../shared/zones'
+import { zoneShapes, type CameraZone, type ZonePolygon } from '../../../shared/zones'
 
 const COLORS: Record<string, string> = {
   person: '#77ccff',
@@ -13,38 +13,45 @@ const LABELS: Record<string, string> = {
   animal: 'Animal'
 }
 
+function tracePoly(ctx: CanvasRenderingContext2D, poly: ZonePolygon, W: number, H: number): void {
+  if (poly.length < 3) return
+  ctx.moveTo(poly[0].x * W, poly[0].y * H)
+  for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x * W, poly[i].y * H)
+  ctx.closePath()
+}
+
 /** Draws active (green) or masked (red) user-defined detection zones onto a camera canvas. */
 export function drawZone(ctx: CanvasRenderingContext2D, zone: CameraZone): void {
-  if (zone.mode === 'full' || !zone.rects.length) return
+  const shapes = zoneShapes(zone)
+  if (zone.mode === 'full' || !shapes.length) return
   const W = ctx.canvas.width, H = ctx.canvas.height
   ctx.save()
   if (zone.mode === 'include') {
-    // Dim everything outside the active rectangles using evenodd fill so the video pixels inside remain visible.
+    // Dim everything outside the active polygons using evenodd fill so the video pixels inside remain visible.
     ctx.beginPath()
     ctx.rect(0, 0, W, H)
-    for (const r of zone.rects) {
-      const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
-      ctx.rect(x, y, w, h)
-    }
+    for (const poly of shapes) tracePoly(ctx, poly, W, H)
     ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
     ctx.fill('evenodd')
     ctx.strokeStyle = '#6ee787'
     ctx.fillStyle = 'rgba(110, 231, 135, 0.14)'
     ctx.lineWidth = Math.max(2, W / 240)
-    for (const r of zone.rects) {
-      const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
-      ctx.fillRect(x, y, w, h)
-      ctx.strokeRect(x, y, w, h)
+    for (const poly of shapes) {
+      ctx.beginPath()
+      tracePoly(ctx, poly, W, H)
+      ctx.fill()
+      ctx.stroke()
     }
   } else {
     ctx.fillStyle = 'rgba(255, 92, 92, 0.28)'
     ctx.strokeStyle = '#ff7b7b'
     ctx.lineWidth = Math.max(2, W / 240)
     ctx.setLineDash([8, 5])
-    for (const r of zone.rects) {
-      const x = r.left * W, y = r.top * H, w = (r.right - r.left) * W, h = (r.bottom - r.top) * H
-      ctx.fillRect(x, y, w, h)
-      ctx.strokeRect(x, y, w, h)
+    for (const poly of shapes) {
+      ctx.beginPath()
+      tracePoly(ctx, poly, W, H)
+      ctx.fill()
+      ctx.stroke()
     }
   }
   ctx.restore()

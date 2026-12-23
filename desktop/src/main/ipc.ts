@@ -905,7 +905,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
   handle('prefs:get', () => snapshot(), 'viewer')
   handle('prefs:set', (_e, scope: PrefScope, key: unknown, value: PrefValue) => {
     const k = str(key, 300)
-    const maxLen = k === 'webhookUrl' ? 2048 : 1024
+    const maxLen = k.startsWith('localDetectionZone') ? 4096 : k === 'webhookUrl' ? 2048 : 1024
     if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > maxLen)) throw new SafeError('Invalid request.')
     if (scope === 'layout' && VIEW_LAYOUT_KEYS.test(k)) access.requireView()
     else if (scope === 'app' && VIEW_APP_KEYS.test(k)) access.requireView()
@@ -929,7 +929,7 @@ export function registerIpc(deps: IpcDeps): { releaseMainMedia: (owner?: number 
     const clean: Record<string, PrefValue> = {}
     for (const [key, value] of entries) {
       const k = str(key, 300)
-      const maxLen = k === 'webhookUrl' ? 2048 : 1024
+      const maxLen = k.startsWith('localDetectionZone') ? 4096 : k === 'webhookUrl' ? 2048 : 1024
       if (!['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'string' && value.length > maxLen)) throw new SafeError('Invalid request.')
       if (scope === 'alerts' && k === 'enabled' && value === true && !appLock.exists()) throw new SafeError('Set up your PIN first.')
       clean[k] = value as PrefValue

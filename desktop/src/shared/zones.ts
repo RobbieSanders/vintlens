@@ -1,6 +1,6 @@
 // Custom per-camera detection zone parsing and point-in-zone evaluation.
-// Supports legacy presets ('Full frame', 'Ignore top 20%', 'Ignore top 35%') and
-// user-drawn include/exclude rectangles in normalized [0..1] coordinates.
+// Supports legacy presets ('Full frame', 'Ignore top 20%', 'Ignore top 35%'),
+// user-drawn rectangles, and fine-tuned polygon masks in normalized [0..1] coordinates.
 
 export interface ZoneRect {
   left: number
@@ -9,12 +9,24 @@ export interface ZoneRect {
   bottom: number
 }
 
+export interface ZonePoint {
+  x: number
+  y: number
+}
+
+export type ZonePolygon = ZonePoint[]
+
 export interface CameraZone {
   mode: 'full' | 'include' | 'exclude'
   rects: ZoneRect[]
+  polygons?: ZonePolygon[]
 }
 
+export const MAX_ZONE_SHAPES = 6
+export const MAX_POLYGON_POINTS = 16
+
 const clip = (x: number): number => Math.max(0, Math.min(1, x))
+const round3 = (x: number): number => Math.round(x * 1000) / 1000
 
 export function normalizeRect(rect: Partial<ZoneRect>): ZoneRect | null {
   if (![rect.left, rect.top, rect.right, rect.bottom].every(v => typeof v === 'number' && Number.isFinite(v))) return null
@@ -24,11 +36,108 @@ export function normalizeRect(rect: Partial<ZoneRect>): ZoneRect | null {
   const bottom = clip(Math.max(rect.top!, rect.bottom!))
   if (right - left < 0.03 || bottom - top < 0.03) return null
   return {
-    left: Math.round(left * 1000) / 1000,
-    top: Math.round(top * 1000) / 1000,
-    right: Math.round(right * 1000) / 1000,
-    bottom: Math.round(bottom * 1000) / 1000
+    left: round3(left),
+    top: round3(top),
+    right: round3(right),
+    bottom: round3(bottom)
   }
+}
+
+export function rectToPolygon(r: ZoneRect): ZonePolygon {
+  return [
+    { x: r.left, y: r.top },
+    { x: r.right, y: r.top },
+    { x: r.right, y: r.bottom },
+    { x: r.left, y: r.bottom }
+  ]
+}
+
+function parsePoint(raw: unknown): ZonePoint | null {
+  if (Array.isArray(raw) && raw.length >= 2) {
+    const [x, y] = raw
+    if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+      return { x: round3(clip(x)), y: round3(clip(y)) }
+    }
+    return null
+  }
+  if (raw && typeof raw === 'object') {
+    const { x, y } = raw as { x?: unknown; y?: unknown }
+    if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+      return { x: round3(clip(x)), y: round3(clip(y)) }
+    }
+  }
+  return null
+}
+
+function polygonArea(poly: ZonePolygon): number {
+  let sum = 0
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    sum += (poly[j].x + poly[i].x) * (poly[j].y - poly[i].y)
+  }
+  return Math.abs(sum) / 2
+}
+
+export function normalizePolygon(raw: unknown): ZonePolygon | null {
+  if (!Array.isArray(raw)) return null
+  const pts: ZonePolygon = []
+  for (const item of raw) {
+    if (pts.length >= MAX_POLYGON_POINTS) break
+    const p = parsePoint(item)
+    if (!p) return null
+    pts.push(p)
+  }
+  if (pts.length < 3) return null
+  let minX = 1, maxX = 0, minY = 1, maxY = 0
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  if (maxX - minX < 0.03 || maxY - minY < 0.03 || polygonArea(pts) < 0.0004) return null
+  return pts
+}
+
+/** If a 4-vertex polygon is an axis-aligned rectangle, return it as a compact ZoneRect. */
+function polygonAsAxisRect(poly: ZonePolygon): ZoneRect | null {
+  if (poly.length !== 4) return null
+  const xs = poly.map(p => p.x), ys = poly.map(p => p.y)
+  const minX = Math.min(...xs), maxX = Math.max(...xs)
+  const minY = Math.min(...ys), maxY = Math.max(...ys)
+  const eps = 0.0015
+  // Every vertex must sit on one of the 4 bounding corners and all 4 corners must be distinct.
+  const seen = new Set<string>()
+  for (const p of poly) {
+    const onLeft = Math.abs(p.x - minX) <= eps
+    const onRight = Math.abs(p.x - maxX) <= eps
+    const onTop = Math.abs(p.y - minY) <= eps
+    const onBottom = Math.abs(p.y - maxY) <= eps
+    if ((!onLeft && !onRight) || (!onTop && !onBottom)) return null
+    seen.add(`${onLeft ? 'L' : 'R'}${onTop ? 'T' : 'B'}`)
+  }
+  if (seen.size !== 4) return null
+  return normalizeRect({ left: minX, top: minY, right: maxX, bottom: maxY })
+}
+
+export function zoneShapeCount(zone: CameraZone): number {
+  return zone.rects.length + (zone.polygons?.length ?? 0)
+}
+
+/** Unified list of polygon shapes (both rects and custom polygons) for rendering & editing. */
+export function zoneShapes(zone: CameraZone): ZonePolygon[] {
+  return [...zone.rects.map(rectToPolygon), ...(zone.polygons ?? [])].slice(0, MAX_ZONE_SHAPES)
+}
+
+export function pointInPolygon(x: number, y: number, poly: ZonePolygon): boolean {
+  if (poly.length < 3) return false
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y
+    const xj = poly[j].x, yj = poly[j].y
+    const intersects = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)
+    if (intersects) inside = !inside
+  }
+  return inside
 }
 
 export function parseZone(raw: string | null | undefined): CameraZone {
@@ -37,42 +146,70 @@ export function parseZone(raw: string | null | undefined): CameraZone {
   if (raw === 'Ignore top 35%') return { mode: 'exclude', rects: [{ left: 0, top: 0, right: 1, bottom: 0.35 }] }
   if (raw.startsWith('{')) {
     try {
-      const parsed = JSON.parse(raw) as { mode?: string; rects?: Partial<ZoneRect>[] }
+      const parsed = JSON.parse(raw) as { mode?: string; rects?: Partial<ZoneRect>[]; polygons?: unknown[] }
       const mode = parsed.mode === 'include' || parsed.mode === 'exclude' ? parsed.mode : 'full'
-      const rects = Array.isArray(parsed.rects) ? parsed.rects.map(normalizeRect).filter((r): r is ZoneRect => r !== null).slice(0, 6) : []
-      return rects.length && mode !== 'full' ? { mode, rects } : { mode: 'full', rects: [] }
+      const rects = Array.isArray(parsed.rects)
+        ? parsed.rects.map(normalizeRect).filter((r): r is ZoneRect => r !== null).slice(0, MAX_ZONE_SHAPES)
+        : []
+      const remaining = Math.max(0, MAX_ZONE_SHAPES - rects.length)
+      const polygons = Array.isArray(parsed.polygons)
+        ? parsed.polygons.map(normalizePolygon).filter((p): p is ZonePolygon => p !== null).slice(0, remaining)
+        : []
+      if ((rects.length || polygons.length) && mode !== 'full') {
+        return polygons.length ? { mode, rects, polygons } : { mode, rects }
+      }
+      return { mode: 'full', rects: [] }
     } catch { /* fall through to full */ }
   }
   return { mode: 'full', rects: [] }
 }
 
 export function serializeZone(zone: CameraZone): string {
-  const rects = zone.rects.map(normalizeRect).filter((r): r is ZoneRect => r !== null).slice(0, 6)
-  if (zone.mode === 'full' || !rects.length) return 'Full frame'
-  return JSON.stringify({ mode: zone.mode, rects })
+  const rects: ZoneRect[] = []
+  const polygons: [number, number][][] = []
+  for (const r of zone.rects) {
+    if (rects.length + polygons.length >= MAX_ZONE_SHAPES) break
+    const clean = normalizeRect(r)
+    if (clean) rects.push(clean)
+  }
+  for (const poly of zone.polygons ?? []) {
+    if (rects.length + polygons.length >= MAX_ZONE_SHAPES) break
+    const clean = normalizePolygon(poly)
+    if (!clean) continue
+    const asRect = polygonAsAxisRect(clean)
+    if (asRect) rects.push(asRect)
+    else polygons.push(clean.map(p => [p.x, p.y]))
+  }
+  if (zone.mode === 'full' || (!rects.length && !polygons.length)) return 'Full frame'
+  const out: { mode: 'include' | 'exclude'; rects?: ZoneRect[]; polygons?: [number, number][][] } = { mode: zone.mode }
+  if (rects.length) out.rects = rects
+  if (polygons.length) out.polygons = polygons
+  return JSON.stringify(out)
 }
 
 export function zoneSummary(raw: string | null | undefined): string {
   const z = parseZone(raw)
-  if (z.mode === 'full' || !z.rects.length) return 'Full frame'
-  const n = z.rects.length
+  const n = zoneShapeCount(z)
+  if (z.mode === 'full' || !n) return 'Full frame'
   return z.mode === 'include' ? `${n} active ${n === 1 ? 'zone' : 'zones'}` : `${n} masked ${n === 1 ? 'zone' : 'zones'}`
 }
 
 /** Plain-language zone summary for settings screens. */
 export function zoneFriendly(raw: string | null | undefined): string {
   const z = parseZone(raw)
-  if (z.mode === 'full' || !z.rects.length) return 'Whole picture'
-  const n = z.rects.length
+  const n = zoneShapeCount(z)
+  if (z.mode === 'full' || !n) return 'Whole picture'
   return z.mode === 'include' ? `Watching ${n} ${n === 1 ? 'area' : 'areas'}` : `Ignoring ${n} ${n === 1 ? 'area' : 'areas'}`
 }
 
 /** True when a normalized bounding box is permitted by `zone` (evaluated at its anchor center). */
 export function boxAllowedByZone(box: { left: number; top: number; right: number; bottom: number }, zone: CameraZone): boolean {
-  if (zone.mode === 'full' || !zone.rects.length) return true
+  if (zone.mode === 'full' || !zoneShapeCount(zone)) return true
   const cx = (clip(box.left) + clip(box.right)) / 2
   const cy = (clip(box.top) + clip(box.bottom)) / 2
-  const hit = zone.rects.some(r => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom)
+  const hitRect = zone.rects.some(r => cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom)
+  const hitPoly = !hitRect && (zone.polygons?.some(poly => pointInPolygon(cx, cy, poly)) ?? false)
+  const hit = hitRect || hitPoly
   return zone.mode === 'include' ? hit : !hit
 }
 
@@ -99,7 +236,7 @@ export function addMaskedBox(
   }
   const cx = (rect.left + rect.right) / 2
   const cy = (rect.top + rect.bottom) / 2
-  const alreadyCovered = current.rects.some(r => {
+  const alreadyCoveredByRect = current.rects.some(r => {
     if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) return false
     const ix = Math.max(0, Math.min(r.right, rect.right) - Math.max(r.left, rect.left))
     const iy = Math.max(0, Math.min(r.bottom, rect.bottom) - Math.max(r.top, rect.top))
@@ -107,12 +244,13 @@ export function addMaskedBox(
     const rectArea = (rect.right - rect.left) * (rect.bottom - rect.top)
     return rectArea > 0 && inter / rectArea >= 0.7
   })
-  if (alreadyCovered) return { serialized: currentSerialized, added: false, reason: 'This spot is already being ignored.' }
-  if (current.rects.length >= 6) {
-    return { serialized: currentSerialized, added: false, reason: 'This camera already ignores 6 areas, the most allowed.' }
+  const alreadyCoveredByPoly = !alreadyCoveredByRect && (current.polygons?.some(p => pointInPolygon(cx, cy, p)) ?? false)
+  if (alreadyCoveredByRect || alreadyCoveredByPoly) return { serialized: currentSerialized, added: false, reason: 'This spot is already being ignored.' }
+  if (zoneShapeCount(current) >= MAX_ZONE_SHAPES) {
+    return { serialized: currentSerialized, added: false, reason: `This camera already ignores ${MAX_ZONE_SHAPES} areas, the most allowed.` }
   }
   return {
-    serialized: serializeZone({ mode: 'exclude', rects: [...current.rects, rect] }),
+    serialized: serializeZone({ mode: 'exclude', rects: [...current.rects, rect], polygons: current.polygons }),
     added: true
   }
 }
