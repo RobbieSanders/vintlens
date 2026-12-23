@@ -115,7 +115,7 @@ export class LocalMotionMonitor {
   takeEventPreview(): LocalEventPreview | null { const p = this.eventPreview; this.eventPreview = null; return p }
   private clearEventPreview(): void { this.eventPreview?.close(); this.eventPreview = null }
   private report(value: string): void {
-    if (value === this.lastReport && (this.ctx.visible() || value === this.d.str('motionBackground53', ''))) return
+    if (value === this.lastReport && this.d.str('localMotion', '') === value && (this.ctx.visible() || value === this.d.str('motionBackground53', ''))) return
     this.lastReport = value
     this.d.set('localMotion', value)
     if (!this.ctx.visible()) this.d.set('motionBackground53', value)

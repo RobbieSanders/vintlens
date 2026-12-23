@@ -61,6 +61,7 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
     let open = true
     let timer: number | null = null
     const tick = async (): Promise<void> => {
+      let hasSample = false
       try {
         const d = await api.diagnostics()
         if (!open) return
@@ -69,6 +70,7 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
         const last = n(d, 'motionLastFrame'), movement = n(d, prefix + 'Last')
         const sample = await api.motionSample()
         if (!open) return
+        hasSample = !!sample
         const counts = { person: 0, vehicle: 0, animal: 0 }
         for (const b of sample?.boxes ?? []) counts[b.label ?? 'person']++
         const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
@@ -91,17 +93,24 @@ export function MotionTest(props: { cameraKey: string; camera: string; zoneRaw?:
             + `\nSource: ${v(d, 'aiSource52', 'Waiting')} · ${v(d, 'aiNightState52', 'Pending')}` : '')
           + (v(d, 'motionActiveError53', 'None') !== 'None' ? `\nError: ${v(d, 'motionActiveError53', 'None')}` : ''))
         const c = canvas.current
-        if (!open || !c) return
-        const ctx = c.getContext('2d')!
-        if (!sample) { ctx.clearRect(0, 0, c.width, c.height); return }
-        if (c.width !== sample.width || c.height !== sample.height) { c.width = sample.width; c.height = sample.height }
-        const image = ctx.createImageData(sample.width, sample.height)
-        for (let i = 0, j = 0; i < sample.pixels.length; i += 3, j += 4) { image.data[j] = sample.pixels[i]; image.data[j + 1] = sample.pixels[i + 1]; image.data[j + 2] = sample.pixels[i + 2]; image.data[j + 3] = 255 }
-        ctx.putImageData(image, 0, 0)
-        drawZone(ctx, zone)
-        drawBoxes(ctx, sample.boxes)
-      } catch (e) { if (open) setError(message(e)) }
-      if (open) timer = window.setTimeout(() => void tick(), 1000)
+        if (open && c) {
+          const ctx = c.getContext('2d')!
+          if (!sample) {
+            ctx.clearRect(0, 0, c.width, c.height)
+          } else {
+            if (c.width !== sample.width || c.height !== sample.height) { c.width = sample.width; c.height = sample.height }
+            const image = ctx.createImageData(sample.width, sample.height)
+            for (let i = 0, j = 0; i < sample.pixels.length; i += 3, j += 4) { image.data[j] = sample.pixels[i]; image.data[j + 1] = sample.pixels[i + 1]; image.data[j + 2] = sample.pixels[i + 2]; image.data[j + 3] = 255 }
+            ctx.putImageData(image, 0, 0)
+            drawZone(ctx, zone)
+            drawBoxes(ctx, sample.boxes)
+          }
+        }
+      } catch (e) {
+        if (open) setError(message(e))
+      } finally {
+        if (open) timer = window.setTimeout(() => void tick(), hasSample ? 1000 : 350)
+      }
     }
     void (async () => {
       try {
