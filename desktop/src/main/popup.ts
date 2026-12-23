@@ -38,8 +38,12 @@ export class PopupManager {
   }
 
   private width(size: string, area: WorkArea): number {
-    const fraction = size === 'Small' ? 0.2 : size === 'Large' ? 0.32 : 0.26
-    return Math.min(400, Math.max(220, Math.round(area.width * fraction)))
+    const [fraction, minW, maxW] = size === 'Small'
+      ? [0.18, 240, 320]
+      : size === 'Large'
+        ? [0.32, 420, 600]
+        : [0.24, 320, 440]
+    return Math.min(maxW, Math.max(minW, Math.round(area.width * fraction)), Math.max(240, area.width - 48))
   }
 
   private bounds(width: number, height: number, position: string, area: WorkArea): Electron.Rectangle {

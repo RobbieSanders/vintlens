@@ -21,6 +21,53 @@ interface TileDrag {
 }
 const DRAG_MIME = 'application/x-argusview-camera'
 
+/** Builds a compact off-screen canvas preview so dragging a large Spotlight tile doesn't obscure the side rail. */
+function buildDragGhost(tileEl: HTMLElement, label: string, width: number, height: number): HTMLCanvasElement | null {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  canvas.style.position = 'fixed'
+  canvas.style.left = '-9999px'
+  canvas.style.top = '-9999px'
+  canvas.style.pointerEvents = 'none'
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const r = 12
+  ctx.save()
+  ctx.beginPath()
+  ctx.roundRect(0, 0, width, height, r)
+  ctx.clip()
+  ctx.fillStyle = '#0b1420'
+  ctx.fillRect(0, 0, width, height)
+  const src = activeFrameSource(tileEl) ?? tileEl.querySelector<HTMLImageElement>('img.live-video')
+  if (src) {
+    const sw = src instanceof HTMLVideoElement ? src.videoWidth : src instanceof HTMLCanvasElement ? src.width : src.naturalWidth
+    const sh = src instanceof HTMLVideoElement ? src.videoHeight : src instanceof HTMLCanvasElement ? src.height : src.naturalHeight
+    if (sw > 0 && sh > 0) {
+      const scale = Math.max(width / sw, height / sh)
+      const dw = sw * scale
+      const dh = sh * scale
+      try { ctx.drawImage(src, (width - dw) / 2, (height - dh) / 2, dw, dh) } catch { /* fallback to dark card */ }
+    }
+  }
+  const grad = ctx.createLinearGradient(0, height - 48, 0, height)
+  grad.addColorStop(0, 'rgba(7, 13, 21, 0)')
+  grad.addColorStop(1, 'rgba(7, 13, 21, 0.88)')
+  ctx.fillStyle = grad
+  ctx.fillRect(0, height - 48, width, 48)
+  ctx.font = '600 13px "Segoe UI", system-ui, sans-serif'
+  ctx.fillStyle = '#f2f7fc'
+  ctx.textBaseline = 'bottom'
+  ctx.fillText(label, 12, height - 10, width - 24)
+  ctx.restore()
+  ctx.strokeStyle = 'rgba(122, 198, 255, 0.85)'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.roundRect(1, 1, width - 2, height - 2, r - 1)
+  ctx.stroke()
+  return canvas
+}
+
 /** Scrollable Spotlight side rail with top/bottom edge fades, "more" pills, and viewport-aware streaming. */
 function SpotlightRail(props: {
   cameras: CameraView[]
@@ -539,6 +586,19 @@ export function Grid(): React.JSX.Element {
       e.dataTransfer.effectAllowed = 'move'
       e.dataTransfer.setData(DRAG_MIME, camera.key)
       e.dataTransfer.setData('text/plain', camera.name)
+      const tileEl = e.currentTarget as HTMLElement
+      if (isMain || tileEl.offsetWidth > 440) {
+        const gridEl = tileEl.closest('.grid')
+        const sideEl = gridEl?.querySelector<HTMLElement>('.tile:not(.spotlight-main)') ?? null
+        const w = sideEl && sideEl.offsetWidth > 0 ? Math.round(Math.max(280, Math.min(440, sideEl.offsetWidth * 1.15))) : 360
+        const h = sideEl && sideEl.offsetHeight > 0 ? Math.round(Math.max(158, Math.min(250, sideEl.offsetHeight * 1.15))) : Math.round(w * 9 / 16)
+        const ghost = buildDragGhost(tileEl, camera.name, w, h)
+        if (ghost) {
+          document.body.appendChild(ghost)
+          e.dataTransfer.setDragImage(ghost, Math.round(w / 2), Math.round(h / 2))
+          window.requestAnimationFrame(() => ghost.remove())
+        }
+      }
       setDragKey(camera.key)
     },
     onDragEnd: () => { dragEndedAt.current = performance.now(); setDragKey(null); setOverKey(null) },

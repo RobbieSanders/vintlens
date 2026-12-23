@@ -30,16 +30,19 @@ function usePlugins(initial?: InstalledPluginInfo[]): [InstalledPluginInfo[], (l
   return [plugins, setPlugins]
 }
 
-/** Sign-in lifetime as a compact metadata chip: loud when due, quiet when there's plenty of time. */
+/** Sign-in lifetime as a compact metadata chip: clearly labeled as sign-in renewal, loud when due soon. */
 const expiryChip = (s: SourceSummary): { text: string; tone: 'danger' | 'warn' | 'calm'; title: string } | null => {
   const by = s.expiresAt ? new Date(s.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''
   if (s.status === 'expired') return { text: 'Sign-in expired', tone: 'danger', title: 'Renew to see these cameras again' }
   if (typeof s.daysRemaining === 'number') {
     const d = s.daysRemaining
-    const text = d <= 0 ? 'Expires today' : `${plural(d, 'day')} left`
-    return { text, tone: s.status === 'expiring' || d <= 7 ? 'warn' : 'calm', title: `Sign-in renews${by ? ` by ${by}` : ''} — ${text.toLowerCase()}` }
+    const due = s.status === 'expiring' || d <= 7
+    const text = d <= 0 ? 'Sign-in expires today'
+      : due ? `Sign-in expires in ${plural(d, 'day')}`
+      : by ? `Sign-in valid until ${by}` : `Sign-in valid for ${plural(d, 'day')}`
+    return { text, tone: due ? 'warn' : 'calm', title: `Sign-in renews${by ? ` by ${by}` : ''} (${plural(Math.max(0, d), 'day')} remaining)` }
   }
-  if (by) return { text: `Renew by ${by}`, tone: s.status === 'expiring' ? 'warn' : 'calm', title: 'Time-limited sign-in' }
+  if (by) return { text: `Sign-in valid until ${by}`, tone: s.status === 'expiring' ? 'warn' : 'calm', title: 'Time-limited sign-in' }
   return null
 }
 

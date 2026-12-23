@@ -575,8 +575,11 @@ export class AlertService {
       const now = Date.now()
       for (let i = 0; i < candidates.length; i++) {
         const { key, event, captured } = candidates[i]
-        this.recentLocalAlerts.set(key, now)
-        for (const [k, at] of this.recentLocalAlerts) if (now - at > 120000) this.recentLocalAlerts.delete(k)
+        const allowPopup = this.options.popupAllowedFor(event)
+        if (allowPopup) {
+          this.recentLocalAlerts.set(key, now)
+          for (const [k, at] of this.recentLocalAlerts) if (now - at > 120000) this.recentLocalAlerts.delete(k)
+        }
         let savedId: string | undefined
         const clipBeforeDeliver = captured?.clip ?? null
         if (this.options.saveLocalEvents()) {
@@ -594,11 +597,12 @@ export class AlertService {
           if (this.savedLocalEventIds.size > 16) this.savedLocalEventIds.delete(this.savedLocalEventIds.keys().next().value!)
         }
 
-        if (i !== primaryIdx) {
-          // Secondary simultaneous detection: still archive its clip & fire webhook, without stealing the primary popup.
+        if (i !== primaryIdx || !allowPopup) {
+          // Secondary simultaneous detection or silent archive (popupSource = 'camera'): still archive clip & fire webhook without popping up.
           if (savedId && clipBeforeDeliver && this.options.saveLocalEvents()) {
             this.archiveClip(savedId, captured!.detachClip()!, true)
           }
+          if (!allowPopup) this.deps.extras.record(event.kind, 'Saved to Activity (popups set to camera events only)', event.camera)
           const hook = this.options.webhookConfig()
           if (hook.enabled && hook.url.trim()) {
             const snap = savedId && hook.includeSnapshot ? this.deps.localEvents.snapshotDataUrl(savedId) : null
@@ -644,6 +648,18 @@ export class AlertService {
     if (!this.running || !this.deps.awake() || !this.options.enabled() || !this.options.matches(event) || !this.deps.vault.appLock.exists()
       || (local && !this.options.localMotionMatches(event, this.deps.vault.sessionMarker()))) {
       this.diag('delivery', 'Event suppressed before popup: service, screen, preferences or session changed')
+      return
+    }
+    if (!this.options.popupAllowedFor(event)) {
+      this.diag('delivery', local ? 'Smart detection saved silently (popups set to camera events only)' : 'Camera event kept in Activity (popups set to Smart detection only)')
+      this.deps.extras.record(event.kind, local ? 'Saved to Activity (popups set to camera events only)' : 'Kept in Activity (popups set to Smart detection only)', event.camera)
+      const hook = this.options.webhookConfig()
+      if (hook.enabled && hook.url.trim()) {
+        const eventCamKey = alertCameraKey(event)
+        void sendWebhook(hook, {
+          kind: event.kind, camera: event.camera, cameraKey: eventCamKey, arm: event.arm, time: event.time, source, confidence: 0, snapshotDataUrl: null
+        }).then(res => this.diag('webhookStatus', res.ok ? `OK (${res.status}) · ${EventTimestamp.display(Date.now())}` : `Failed: ${res.detail}`))
+      }
       return
     }
     if (this.deps.access.visible() && !this.deps.access.foregroundAlertAllowed()) {

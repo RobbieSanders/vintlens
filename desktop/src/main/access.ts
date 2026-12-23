@@ -362,7 +362,7 @@ export class AccessController {
   motionForegroundAllowed(): boolean {
     if (!this.visible() || this.motionSettingsAllowed()) return true
     const now = Date.now()
-    return this.alerts.bool('localRunOnDashboard', false) && this.screen === 'grid' && this.sessionUntil > now && this.viewUntil > now
+    return this.alerts.bool('localRunOnDashboard', false) && ['grid', 'list', 'activity', 'recordings'].includes(this.screen) && this.sessionUntil > now && this.viewUntil > now
   }
 
   foregroundAlertAllowed(): boolean {

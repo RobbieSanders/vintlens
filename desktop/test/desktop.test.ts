@@ -485,6 +485,29 @@ describe('alert snooze', () => {
     opts.setPreviewMode('Text only')
     expect(opts.localPreviewMode()).toBe('Text only')
   })
+  it('filters popups by source while keeping doorbell rings active in Smart detection mode', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vl-popupsrc-'))
+    const store = new Store(join(dir, 'alerts.json'))
+    const opts = new AlertPreferences(store)
+    const aiAlert = { key: '1:10:local-motion:1', camera: 'Driveway', kind: 'Person seen', arm: 'Disarmed', time: Date.now(), history: null }
+    const camAlert = { key: '1:evt-1', camera: 'Driveway', kind: 'Person seen', arm: 'Disarmed', time: Date.now(), history: null }
+    const doorbellAlert = { key: '1:evt-2', camera: 'Doorbell', kind: 'Doorbell pressed', arm: 'Disarmed', time: Date.now(), history: null }
+
+    expect(opts.popupSource()).toBe('both')
+    expect(opts.popupAllowedFor(aiAlert)).toBe(true)
+    expect(opts.popupAllowedFor(camAlert)).toBe(true)
+    expect(opts.popupAllowedFor(doorbellAlert)).toBe(true)
+
+    store.set('popupSource', 'ai')
+    expect(opts.popupAllowedFor(aiAlert)).toBe(true)
+    expect(opts.popupAllowedFor(camAlert)).toBe(false)
+    expect(opts.popupAllowedFor(doorbellAlert)).toBe(true)
+
+    store.set('popupSource', 'camera')
+    expect(opts.popupAllowedFor(aiAlert)).toBe(false)
+    expect(opts.popupAllowedFor(camAlert)).toBe(true)
+    expect(opts.popupAllowedFor(doorbellAlert)).toBe(true)
+  })
 })
 
 describe('MediaRegistry malformed URLs', () => {

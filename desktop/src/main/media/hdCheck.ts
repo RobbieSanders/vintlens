@@ -11,9 +11,9 @@ const COPY_MS = 12000
 // TV-style check: first picture within 10 s, then smooth pictures for 3 s.
 const DECODE_MS = 10000
 const WINDOW_MS = 3000
-// Smooth, not just playing: allow 4+ FPS battery/doorbell HD streams without excessive stalls.
-export const MIN_FPS = 4
-export const MAX_GAP_MS = 1200
+// Smooth, not just playing: at least 8 pictures per second and no pause longer than 0.75 s (matching LiveVideo).
+export const MIN_FPS = 8
+export const MAX_GAP_MS = 750
 const MAX_PENDING_BYTES = 16 * 1024 * 1024
 
 export interface HdCheck { result: Promise<HdStatus | null>; cancel(): void }
@@ -77,7 +77,7 @@ function copyCheck(stream: Stream, cancelled: () => boolean): { result: Promise<
           clearTimeout(timer)
           windowTimer = setTimeout(() => {
             const tailGap = Date.now() - lastMdatAt
-            const steady = postIdrFragments >= 3 && Math.max(maxGap, tailGap) <= 2000
+            const steady = postIdrFragments >= 6 && Math.max(maxGap, tailGap) <= 1500
             finish(steady ? 'ok' : 'nokey')
           }, WINDOW_MS)
         }
@@ -114,7 +114,7 @@ function decodeCheck(stream: Stream, cancelled: () => boolean): { result: Promis
       if (!firstAt) { firstAt = lastAt = now; clearTimeout(timer); window = setTimeout(() => finish(enough()), WINDOW_MS); continue }
       maxGap = Math.max(maxGap, now - lastAt); lastAt = now
       frames++
-      if (maxGap > 1500) { finish(false); return }
+      if (maxGap > 1000) { finish(false); return }
     }
     tail = buf.length > 5 ? Buffer.from(buf.subarray(buf.length - 5)) : Buffer.from(buf)
   })

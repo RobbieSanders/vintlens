@@ -54,6 +54,18 @@ export class AlertPreferences {
   position(): string { return this.prefs.str('popupPosition', 'Top right') }
   size(): string { return this.prefs.str('popupSize', 'Medium') }
   display(): string { return this.prefs.str('popupDisplay', 'Primary display') }
+  popupSource(): 'both' | 'camera' | 'ai' {
+    const v = this.prefs.str('popupSource', 'both')
+    return v === 'camera' || v === 'ai' ? v : 'both'
+  }
+  /** Whether an alert may open a popup / system notification under the user's popupSource setting. */
+  popupAllowedFor(event: Alert): boolean {
+    const src = this.popupSource()
+    if (src === 'both') return true
+    const local = AlertPreferences.isLocalMotion(event)
+    if (src === 'ai') return local || event.kind === 'Doorbell pressed'
+    return !local
+  }
   profile(): string { return this.prefs.str('profile', 'Custom') }
   quietStart(): number { return this.prefs.num('quietStart', 22 * 60) }
   quietEnd(): number { return this.prefs.num('quietEnd', 7 * 60) }

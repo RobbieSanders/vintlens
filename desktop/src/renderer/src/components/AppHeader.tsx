@@ -212,16 +212,17 @@ export function AppHeader(): React.JSX.Element {
         }
       }
     }
-    const foregroundAllowed = name === 'settings' || (onGrid && localOnDash)
+    const onBrowseScreen = ['grid', 'list', 'activity', 'recordings'].includes(name)
+    const foregroundAllowed = name === 'settings' || (onBrowseScreen && localOnDash)
     if (!foregroundAllowed) {
       return {
         label: 'AI paused · Viewing',
         accent: false,
         category: 'AI camera settings',
         tab: 'speed',
-        title: onGrid
-          ? 'Smart detection pauses while watching the dashboard — click to change'
-          : 'Smart detection pauses while viewing a camera or other screens — resumes when ArgusView is minimized'
+        title: onBrowseScreen
+          ? 'Smart detection pauses while the app is open — click to change'
+          : 'Smart detection pauses while playing a camera or recording — resumes when ArgusView returns to the dashboard or is minimized'
       }
     }
     return {

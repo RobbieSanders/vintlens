@@ -11,6 +11,8 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
   const app = useApp()
   const duration = num(kit.a, 'popupDuration', 180)
   const mode = previewMode(kit.a)
+  const rawPopupSource = str(kit.a, 'popupSource', 'both')
+  const popupSource = rawPopupSource === 'camera' || rawPopupSource === 'ai' ? rawPopupSource : 'both'
   const [testCameraKey, setTestCameraKey] = useState('')
   const chosenCamera = app.allCameras.find(c => c.key === testCameraKey) ?? app.allCameras[0] ?? null
 
@@ -25,6 +27,19 @@ export function PopupSettings({ kit }: { kit: Kit }): React.JSX.Element {
   return <>
     <SettingsCard icon="window" title="What the popup shows" description="Applies to every alert — from smart detection and from your camera sources.">
       {kit.toggle('Show popups on top of other apps', 'overlay', false, 'Off uses a regular Windows notification instead.')}
+      <SegmentRow title="Pop up for"
+        subtitle={popupSource === 'ai'
+          ? 'Only Smart detection alerts pop up (doorbell rings still pop up). Other camera events stay in Activity.'
+          : popupSource === 'camera'
+            ? 'Only events from your cameras & plugins pop up. Smart detection still saves clips to Activity.'
+            : 'Both camera/plugin events and Smart detection alerts can pop up (duplicates are filtered automatically).'}
+        value={popupSource}
+        options={[
+          { value: 'both', label: 'Both' },
+          { value: 'camera', label: 'Camera events' },
+          { value: 'ai', label: 'Smart detection' }
+        ]}
+        onChange={v => kit.set('alerts', 'popupSource', v)} />
       <SettingRow title="Popup shows" value={previewLabel(mode)}
         onClick={() => {
           const modes = [LIVE, RECORDING, SNAPSHOT, TEXT]

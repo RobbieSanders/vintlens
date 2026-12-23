@@ -58,7 +58,7 @@ export class LocalMotionMonitor {
   private readonly tracking = new Tracker()
   private readonly scene = new SceneBackground()
   private previousAiConfig = ''
-  private hdFallback = false; private hdStallCount = 0; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private liveRecordFailedAt = 0; private systemLowMemory = false
+  private hdFallback = false; private liveFallback = false; private liveGuard = false; private liveRecordFailed = false; private liveRecordFailedAt = 0; private systemLowMemory = false
   private generation = 0
   private aiCrashCount = 0
   private gpuFallbackCpu = false
@@ -177,17 +177,13 @@ export class LocalMotionMonitor {
   }
 
   private fallbackLive(reason: string, now: number): void {
-    // If HD stalled/failed on a camera that also has SD, fall back to SD for this session;
-    // only mark HD permanently unavailable (30 days) after 3 repeated stalls so transient blips don't ban HD.
+    // If HD stalled/failed on a camera that also has SD, mark HD unavailable and keep the fast Live engine on SD.
     const cam = this.camera
     const active = this.activeStream
     if (cam && active && active.label.startsWith('HD') && cam.streams.some(s => !s.label.startsWith('HD'))) {
       this.hdFallback = true
-      this.hdStallCount++
-      if (this.hdStallCount >= 3) {
-        setHdStatus(active, 'unavailable')
-        this.ctx.onHdUnavailable?.()
-      }
+      setHdStatus(active, 'unavailable')
+      this.ctx.onHdUnavailable?.()
       this.error(reason)
       this.pause('HD stream stalled · Recovering with SD')
       this.retryAt = now + 1000
@@ -291,7 +287,7 @@ export class LocalMotionMonitor {
     const config = [quality, night, zone, confirmation, framing, classes.join(','), alwaysAlert, ignoreStatic, sensitivity, wantLive, this.options.localPreviewMode(), modelMode, gpuMode, clipSec, this.options.saveLocalEvents()].join(':')
     if (identity !== this.presenceKey || mode !== this.previousMode || test !== this.previousTest || config !== this.previousAiConfig) {
       if (config !== this.previousAiConfig || mode !== this.previousMode || identity !== this.presenceKey) {
-        this.hdFallback = false; this.hdStallCount = 0; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
+        this.hdFallback = false; this.liveFallback = false; this.liveRecordFailed = false; this.retryAt = 0
         this.gpuFallbackCpu = false
         this.ai?.resetSlowFallback()
         this.pause('Detection settings changed')
