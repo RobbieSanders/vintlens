@@ -1,5 +1,5 @@
 // Settings shell: category navigation plus a clear way back to the cameras.
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { api } from '../../api'
 import { Button, Heading } from '../../components/ui'
 import { Icon } from '../../components/Icon'
@@ -28,7 +28,46 @@ const CATEGORIES = [
   { id: 'Account', label: 'App & updates', icon: 'info', subtitle: 'Reset this PC, app updates and information about ArgusView.' }
 ] as const
 
+// Soft ambient glow that trails the pointer. Settings-only (never mounted on live video screens),
+// one passive listener, rAF-throttled, and skipped entirely for reduced-motion users.
+function useCursorGlow(): React.RefObject<HTMLDivElement | null> {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    let frame = 0
+    let x = 0
+    let y = 0
+    const paint = (): void => {
+      frame = 0
+      const el = ref.current
+      if (!el) return
+      el.style.setProperty('--cursor-x', `${x}px`)
+      el.style.setProperty('--cursor-y', `${y}px`)
+      el.classList.add('on')
+    }
+    const move = (e: PointerEvent): void => {
+      x = e.clientX
+      y = e.clientY
+      if (!frame) frame = requestAnimationFrame(paint)
+    }
+    const leave = (): void => {
+      if (frame) { cancelAnimationFrame(frame); frame = 0 }
+      ref.current?.classList.remove('on')
+    }
+    const root = document.documentElement
+    window.addEventListener('pointermove', move, { passive: true })
+    root.addEventListener('pointerleave', leave, { passive: true })
+    return () => {
+      window.removeEventListener('pointermove', move)
+      root.removeEventListener('pointerleave', leave)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [])
+  return ref
+}
+
 export function Settings(): React.JSX.Element {
+  const glow = useCursorGlow()
   const app = useApp()
   const { kit, dialogs } = useKit()
   const category = app.settingsCategory
@@ -61,7 +100,8 @@ export function Settings(): React.JSX.Element {
   // First run: just the Add-a-camera wizard, centered on its own (same 'settings' screen, so the PIN timer still applies).
   if (app.settingsFocused && active.id === 'Sources') {
     return (
-      <div className="page first-run-page">
+      <div className="page first-run-page glow-host">
+        <div ref={glow} className="cursor-glow" aria-hidden="true" />
         <div className="first-run">
           <div className="first-run-intro">
             <span className="first-run-kicker"><Icon name="sparkles" size={13} /> Getting started</span>
@@ -85,7 +125,8 @@ export function Settings(): React.JSX.Element {
   }
 
   return (
-    <div className="page">
+    <div className="page glow-host">
+      <div ref={glow} className="cursor-glow" aria-hidden="true" />
       <Heading title="Settings" status={app.status || 'Manage your cameras, privacy and notifications'} back={{ label: 'Back to cameras', onClick: close, onMouseEnter: app.prewarmDashboard }}
         actions={<div className="actions"><Button primary onClick={close} onMouseEnter={app.prewarmDashboard}>Done</Button></div>} />
       <div className="settings">

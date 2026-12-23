@@ -233,6 +233,17 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .loading-stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #101923; border: 1px solid var(--panel-edge); border-radius: var(--radius); font-size: 18px; }
 
 /* Settings */
+/* Settings-only ambient glow that softly trails the pointer (mounted by Settings.tsx; never on video screens).
+   Layer sits at z-index 0; page children become positioned (z-index auto, so no new stacking context and
+   modal .backdrop z-index stays global) and paint above it in DOM order. :where() keeps specificity at 0
+   so any element that already declares its own position (fixed dialogs, popovers) keeps it. */
+.cursor-glow { position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 420ms ease;
+  background: radial-gradient(580px circle at var(--cursor-x, 50vw) var(--cursor-y, 30vh), rgba(119, 204, 255, 0.065), rgba(119, 204, 255, 0.022) 35%, transparent 65%);
+  contain: strict; }
+.cursor-glow.on { opacity: 1; }
+:where(.glow-host > *) { position: relative; }
+@media (prefers-reduced-motion: reduce) { .cursor-glow { display: none; } }
+
 .settings { flex: 1; display: flex; gap: 22px; min-height: 0; width: 100%; }
 .settings nav { width: 220px; display: flex; flex-direction: column; gap: 4px; flex: none; padding-top: 2px; }
 .nav-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; min-height: 40px; border-radius: 10px; border: 1px solid transparent;
