@@ -110,8 +110,10 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.publish }}
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+          BRIDGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ vars.ARGUSVIEW_UPDATE_REPO || github.repository }}
+          SOURCE_REPO: ${{ github.repository }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tag = "v$version"
@@ -120,14 +122,30 @@ jobs:
           if (-not ($files -contains $exe) -or -not ($files -contains "dist/latest.yml")) {
             throw "Expected installer and latest.yml in dist/, found: $($files -join ', ')"
           }
-          $notes = "ArgusView for Windows $version (built from $env:GITHUB_SHA)`n`nUniversal multi-camera & local AI viewer (RTSP, ONVIF, Home Assistant, Frigate, go2rtc, and 1-click community plugins under Add camera -> Cloud & brand plugins)."
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "ArgusView for Windows $version" --notes $notes --target $env:GITHUB_SHA --latest
-          } else {
-            gh release edit $tag --title "ArgusView for Windows $version" --notes $notes --draft=false --prerelease=false --latest
+          $notes = "ArgusView for Windows $version`n`nUniversal multi-camera & local AI viewer (RTSP/RTSPS, ONVIF, Home Assistant, Frigate, go2rtc, and 1-click community plugins under Add camera -> Cloud & brand plugins)."
+
+          function Publish-ToRepo([string]$repo, [string]$token, [string]$target) {
+            $env:GH_TOKEN = $token
+            $env:GH_REPO = $repo
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -ne 0) {
+              gh release create $tag --title "ArgusView for Windows $version" --notes $notes --target $target --latest
+            } else {
+              gh release edit $tag --title "ArgusView for Windows $version" --notes $notes --draft=false --prerelease=false --latest
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create/update release $tag in $repo" }
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets to $repo" }
           }
-          gh release upload $tag @files --clobber
+
+          # 1. Publish to primary releases repository (public argusview-releases when ARGUSVIEW_UPDATE_REPO is set).
+          $primaryTarget = if ($env:TARGET_REPO -eq $env:SOURCE_REPO) { $env:GITHUB_SHA } else { "main" }
+          Publish-ToRepo $env:TARGET_REPO $env:GH_TOKEN $primaryTarget
+
+          # 2. Mirror onto the source repo so existing testers automatically migrate onto the new app-update.yml.
+          if ($env:TARGET_REPO -ne $env:SOURCE_REPO) {
+            Publish-ToRepo $env:SOURCE_REPO $env:BRIDGE_TOKEN $env:GITHUB_SHA
+          }
       - name: Mark older releases as outdated
         if: ${{ github.event_name == 'push' || inputs.publish }}
         env:
